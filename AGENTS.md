@@ -36,13 +36,11 @@ Verify worst-case timing and resource behavior under load, not just average FPS.
 Known time-coherence failures block release; policy adoption is not proof that
 the current implementation meets the requirement.
 
-Historical completion and child-team handoff records are ignored local
-provenance. They are not required public documentation links or build inputs.
-
-Current downstream-facing SDK contracts are defined by the installed public
-headers, `README.md`, `ARCHITECTURE.md`, and `docs/SUPPORT_MATRIX.md`.
-Historical FourTrack handoffs remain local provenance and retain their original
-identifiers and claims.
+Current downstream-facing SDK contracts are the installed public headers,
+`README.md`, `ARCHITECTURE.md`, and `docs/SUPPORT_MATRIX.md`. Historical
+completion and child-team handoff records (including the FourTrack handoffs)
+are ignored local provenance that keeps its original identifiers and claims;
+they are not public documentation links or build inputs.
 
 ## Sources of truth
 
@@ -99,14 +97,11 @@ ones your change touches before pushing:
   `{ std::lock_guard g(m); }` (use `m.lock(); m.unlock();`), and wrap long
   declarations by hand within the 100-column limit the way 14 does.
 - Version contract: `python3 tools/version_contract.py --check`.
-- Linux TSan (Debug, `-fsanitize=thread`, extended tests on, ABI dynamic and
-  shared core off) builds and runs only `command_ingress_test`,
-  `voice_state_tsan_test`, `callback_loss_telemetry_test`,
-  `realtime_harness_test`, `streaming_seek_test`, `performance_monitor_test`,
-  `performance_integration_test`, `realtime_diagnostics_test`, and
-  `callback_queue_stress_test`, with
+- Linux TSan (job `linux-tsan`): Debug with `-fsanitize=thread`; it builds and
+  runs only the focused targets named in the workflow, with
   `TSAN_OPTIONS=halt_on_error=1:exitcode=66 ORP_SANITIZED_BUILD=1` and
-  `ctest -j 1 --timeout 300`.
+  `ctest -j 1 --timeout 300`. Reproduce it for changes to ingress, voice state,
+  telemetry or streaming.
 - GCC rejects a direct `std::atomic_thread_fence` under `-fsanitize=thread`
   (`-Wtsan` with `-Werror`). Use the helpers in
   `src/core/common/seqlock_fence.h` instead of calling the fence directly.
@@ -150,16 +145,6 @@ for Windows or real-device evidence.
   runtime failure distinguishable.
 - Prefer a clean cutover: migrate every in-repository caller and remove obsolete
   paths rather than leaving aliases or shims.
-
-Documented installed targets include:
-
-- `Orpheus::core`
-- `Orpheus::diagnostics`
-- `Orpheus::audio_utils`
-- `Orpheus::audio_io`
-- `Orpheus::audio_driver_manager`
-- `Orpheus::routing`
-- `Orpheus::transport`
 
 Treefall compatibility rules:
 
@@ -235,17 +220,15 @@ and real error paths over source-text or plumbing assertions.
 
 ## Private documentation trail
 
-This repository is public; the engineering record is not. This section
-overrides the workspace "Automatic Documentation Protocol" for this repo.
+This repository is public; the engineering record is not. This section applies
+the workspace `companion` docs mode and overrides the workspace Documentation
+section where they differ.
 
-- ORP records, sprint/session reports, and progress logs live in a separate
-  private docs repository checked out beside this one. `docs/ORP` here is a
-  gitignored symlink into it. Commit and push them there (through the symlink:
-  `git -C docs/ORP`), not in this repository.
-- Start of session: `git -C docs/ORP pull --ff-only`. End of session: stage
-  `docs/ORP` with `git -C docs/ORP add -A .`, commit, and push before
-  yielding. Pick new ORP numbers with the workspace `next-prefix.sh ORP`, never
-  by guessing.
+- ORP records, sprint/session reports and progress logs live in the private
+  companion docs repository checked out beside this one. `docs/ORP` here is a
+  gitignored symlink into it: pull before work, then commit and push there
+  (`git -C docs/ORP ...`) before yielding. Pick new ORP numbers with the
+  workspace `next-prefix.sh ORP`.
 - Never track `docs/orp`, `docs/ORP` (file, directory or symlink), or
   `.claude/implementation_progress.md` here; `tools/docs_path_audit.py` fails
   the build if they are tracked.
@@ -277,11 +260,7 @@ proof.
 
 ## Git delivery
 
-Use focused commits with the repository format:
-
-```text
-type(scope): imperative description
-```
-Keep the working tree clean, update documentation as part of completion, and
-verify that the intended commit reached `origin/main` when the task requires a
-mainline delivery.
+Use focused commits in the workspace format (`type(scope): imperative
+description`). Keep the working tree clean, update documentation as part of
+completion, and verify that the intended commit reached `origin/main` when the
+task requires a mainline delivery.
