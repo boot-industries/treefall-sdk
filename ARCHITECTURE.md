@@ -3,7 +3,7 @@
 # Architecture Overview
 
 **Document Version:** 2.1
-**Last Updated:** September 10, 2026
+**Last Updated:** November 28, 2026
 **Status:** Authoritative
 
 Treefall is a professional audio SDK built around a deterministic, host-neutral C++20 core library with optional adapter layers for different integration scenarios. “Orpheus” remains the native-library, executable, and canonical C++ compatibility identity. The architecture prioritizes offline-first operation, sample-accurate determinism, and broadcast-safe real-time processing.
@@ -929,7 +929,7 @@ Treefall SDK has been extended with 7 major features for professional workflows:
 
 ### Application Documentation
 
-- [Clip Composer repo](https://github.com/chrislyons/clip-composer) – application source, OCC docs, and release history (external)
+- [Clip Composer repo](https://github.com/boot-industries/clip-composer) – application source, OCC docs, and release history (external)
 
 ### Developer Tools
 
@@ -940,4 +940,4 @@ Treefall SDK has been extended with 7 major features for professional workflows:
 **Document Status:** Authoritative
 **Maintained By:** SDK Core Team
 **Next Review:** After v1.0.0 stable release
-**Last Updated:** September 10, 2026
+**Last Updated:** November 28, 2026
