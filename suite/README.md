@@ -10,6 +10,21 @@ Operational identifiers remain `orpheus-suite`, `orpheus-sdk`,
 `ORPHEUS_SUITE_WORKSPACE`, and `.orpheus-suite-workspace`; schema, graph IDs,
 package/API names, and historical snapshots are compatibility identities.
 
+## Development synchronization
+
+Development status separates checkout drift from dependency and artifact
+drift. Different consumer pins are not inherently wrong: Clip Composer and
+FourTrack carry reviewed SDK gitlinks, FreqFinder resolves explicitly selected
+source trees or an installed SDK, and FourTrack imports generated Swift tokens.
+When an import is deliberately older than upstream, retain its recorded
+revision and hashes; `source-changed` means the generated upstream output has
+changed, not that the imported files are corrupt.
+
+Clip Composer's private ShmUI gitlink is tracked independently of its SDK
+gitlink. Older snapshots record neither that dependency nor its pin. Snapshot
+status and sync use only pins recorded in the selected snapshot, never today's
+development pin for a dependency absent from that snapshot.
+
 ## 2026-10-20 development-channel convergence
 
 `ORP-SUITE-20261020-001` converged the five-repository suite to the state

@@ -685,6 +685,8 @@ def snapshot_status(
         expected_pins = snapshot.get("repositories", {}).get(repo_id, {}).get("dependency_pins", {}) if snapshot else {}
         for pin in repo.get("dependency_pins", []):
             dependency = pin.get("dependency")
+            if snapshot is not None and dependency not in expected_pins:
+                continue
             dependency_repo = repositories.get(dependency)
             if pin.get("kind") == "git-submodule":
                 target = path / pin["path"]
@@ -932,7 +934,9 @@ def snapshot_dependency_operations(
         repo = repositories[repo_id]
         expected_pins = snapshot["repositories"][repo_id].get("dependency_pins", {})
         for pin in repo.get("dependency_pins", []):
-            revision = expected_pins.get(pin["dependency"], pin["revision"])
+            if pin["dependency"] not in expected_pins:
+                continue
+            revision = expected_pins[pin["dependency"]]
             if pin.get("kind") == "git-submodule":
                 path = repo_path(workspace, repo) / pin["path"]
             else:

@@ -528,10 +528,23 @@ class SuiteToolTest(unittest.TestCase):
                 follow_remote=SUITE.channel_follows_remote(manifest, "development", None),
             )
             pins = {pin["kind"]: pin for pin in status["repositories"][0]["dependency_pins"]}
+            snapshot = manifest["snapshots"]["candidate"]
+            self.assertEqual(
+                SUITE.snapshot_status(manifest, workspace, snapshot)["repositories"][0][
+                    "dependency_pins"
+                ],
+                [],
+            )
+            self.assertEqual(
+                SUITE.snapshot_dependency_operations(manifest, workspace, snapshot, ["repo"]), []
+            )
+            snapshot["repositories"]["repo"]["dependency_pins"] = {
+                "dependency": pinned_revision,
+            }
             pinned_snapshot_status = SUITE.snapshot_status(
                 manifest,
                 workspace,
-                manifest["snapshots"]["candidate"],
+                snapshot,
                 follow_remote=True,
             )
             pinned_snapshot_pins = {
