@@ -356,7 +356,7 @@ struct TransportUnderrun {
 };
 
 /// Callback interface for transport events
-/// All callbacks are invoked on the UI thread (NOT audio thread)
+/// Callbacks run on the non-audio thread that calls processCallbacks().
 class ITransportCallback {
 public:
   virtual ~ITransportCallback() = default;
@@ -458,8 +458,10 @@ static_assert(std::is_trivially_copyable_v<TransportTimeReference>);
 ///   setClipLoopMode(), updateClipMetadata(), restartClip(), seekClip(), and the
 ///   indirect seekToCuePoint() path use bounded MPSC admission.
 /// - **Whole control calls are not realtime-safe.** Registry-dependent
-///   preparation is internally serialized and can allocate, lock, or perform
-///   file I/O. Reclaiming a reused command payload is also control-side work.
+///   preparation can allocate, lock, or perform file I/O. Registration,
+///   preparation and playback start share the registry lock, so moving file
+///   work to a worker does not prevent another control call from waiting on
+///   it. Reclaiming a reused command payload is also control-side work.
 ///   Only ownership acquisition/publication and audio consumption are bounded
 ///   nonblocking primitives; this is not a wall-clock wait-free guarantee.
 /// - **255 usable nodes; at most 32 publication CAS attempts.** Admission order
@@ -487,7 +489,8 @@ public:
   /// Start playback of a specific clip.
   ///
   /// The calling control thread resolves registered-source preparation
-  /// synchronously before publishing the next-render-boundary command. A
+  /// synchronously before publishing the next-render-boundary command. This
+  /// can require work even after an earlier prepareClipAudio() call. A
   /// registered streaming source whose trim-IN page cannot be prepared returns
   /// that error; it never falls back to the source-less historical default.
   /// The audio thread consumes only prepared PCM and remains allocation-, lock-,
@@ -651,7 +654,8 @@ public:
   /// @param callback Callback interface (pass nullptr to unregister)
   ///
   /// @note This function must be called from the UI thread only
-  /// @note Callbacks are invoked on the UI thread, not the audio thread
+  /// @note The host must pump processCallbacks() on its UI thread if its callback
+  ///       implementation requires that thread. The SDK does not dispatch there.
   virtual void setCallback(ITransportCallback* callback) = 0;
 
   /// Register an audio file for a clip handle.

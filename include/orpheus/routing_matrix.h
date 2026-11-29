@@ -266,7 +266,9 @@ enum class MeterPeakDefinition : uint8_t {
 /// groups[g].lane_meters[l] is logical lane l of RoutingGroupIndex g. Only
 /// l < logical_lane_count is configured; its routing-matrix output lane is
 /// routing_output_start + l. routing_output_start is not a device-physical
-/// channel index. raw_block_frames is the most recent completed internal
+/// channel index. Lanes are measured after group gain and effective mute
+/// (including solo suppression), before summing into the master output.
+/// raw_block_frames is the most recent completed internal
 /// processRoutingBlock() slice, never an accumulated telemetry window.
 struct GroupOutputMeterFrame {
   RoutingOutputIndex routing_output_start{0};
@@ -562,7 +564,8 @@ public:
   virtual AudioMeter getChannelMeter(RoutingChannelIndex channel_index) const = 0;
 
   /// Get legacy aggregate group meter before group controls.
-  /// Values retain the legacy signal point and LUFS proxy behavior.
+  /// Measures the first two lanes of the summed group buffer before group gain
+  /// and effective mute. LUFS retains its historical proxy behavior.
   /// @param group_index Group index [0, num_groups)
   /// @return Audio meter
   virtual AudioMeter getGroupMeter(RoutingGroupIndex group_index) const = 0;

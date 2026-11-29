@@ -546,12 +546,13 @@ The Treefall SDK provides deterministic session/transport control for profession
 
 **Package status (one authoritative sentence each):**
 
-- `packages/occ-app-platform` — **active** C++ application-platform helpers
-  (session recovery, preferences, health telemetry) consumed by the external
-  Clip Composer repo through its SDK submodule.
-- The former **ShmUI-JUCE package** (`packages/shmui-juce`) has been decoupled to
-  `boot-industries/shmui` per SHM028/SHM029; downstream applications consume
-  it directly.
+- `packages/occ-app-platform` — **active**, source-only C++ helpers for session
+  recovery, preferences and health telemetry. Clip Composer builds this target
+  from its SDK submodule and supplies JUCE and SQLite; the installed SDK
+  package does not export it.
+- ShmUI is a separate private source tree. Its native consumers supply JUCE and
+  add ShmUI's `juce/` subdirectory directly; the Treefall SDK neither builds nor
+  exports ShmUI.
 - The former **TypeScript** packages (`@orpheus/engine-*`, `@orpheus/client`,
   `@orpheus/shmui`) are **archived** as part of the C++ SDK focus; they are not
   part of this repository.
@@ -582,11 +583,27 @@ Planned backends are not shipped capabilities.
    ctest --test-dir build --output-on-failure
    ```
 
-   These commands produce the `orpheus_core` static library, build the
-   `orpheus_minhost` adapter, and run the GoogleTest suite by default.
+   These commands build the SDK libraries and `orpheus_minhost` adapter and run
+   the GoogleTest suite. `Treefall::core` and `Orpheus::core` are interface
+   targets that link the component libraries, not an `orpheus_core` archive.
    The required specialized gates are the same three listed under
    "Required specialized gates" in the quick start above; run them after the
    full-suite pass.
+
+### Linkage and app distribution
+
+`ORP_BUILD_ABI_DYNAMIC` defaults to `ON` and forces `ORP_BUILD_SHARED_CORE=ON`.
+For static SDK libraries, set both `-DORP_BUILD_ABI_DYNAMIC=OFF` and
+`-DORP_BUILD_SHARED_CORE=OFF`. Set both explicitly in a reused build directory:
+disabling the first option does not clear a cached shared-core setting.
+
+SDK linkage does not select the linkage of libsndfile or its codec dependencies.
+`ORPHEUS_SNDFILE_PROVIDER=None` disables audio-file I/O; it is not a
+drop-in packaging alternative for apps that need file playback. An installed
+SDK or a static SDK build does not make an application self-contained. For
+distribution, inspect the final application's transitive runtime dependencies
+and package them as needed. On macOS, verify install names, runtime search
+paths and launch on a machine without the build tree or development packages.
 
 ### Optional Targets
 
