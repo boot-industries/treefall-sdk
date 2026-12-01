@@ -358,6 +358,13 @@ transport->restartClip(handle);
 
 // Sample-accurate seek for waveform scrubbing
 transport->seekClip(handle, position);
+
+// Click-free pause and resume: 10 ms declick, exact position held
+transport->pauseClip(handle);
+transport->resumeClip(handle);
+
+// Driver swap at the same sample rate: change the output count, keep every voice
+transport->setOutputChannelCount(64);
 ```
 
 ### 🎛️ ORP109 Professional Features
