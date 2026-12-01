@@ -2276,3 +2276,64 @@ TEST_F(RoutingMatrixTest, MalformedOutputShapeIsNoTouch) {
     EXPECT_FLOAT_EQ(sample, 0.0f);
   }
 }
+
+// ============================================================================
+// Transport output resize
+// ============================================================================
+
+TEST_F(RoutingMatrixTest, OutputResizeIsRefusedWhileAGroupRouteDoesNotFit) {
+  config.num_outputs = 8;
+  ASSERT_EQ(matrix->initialize(config), SessionGraphError::OK);
+  auto& concrete = static_cast<RoutingMatrix&>(*matrix);
+  ASSERT_EQ(matrix->setChannelRoute(0, 0, 0), SessionGraphError::OK);
+  for (RoutingChannelIndex channel = 1; channel < 4; ++channel) {
+    ASSERT_EQ(matrix->setChannelGroup(channel, UNASSIGNED_GROUP), SessionGraphError::OK);
+  }
+  ASSERT_EQ(matrix->setGroupOutputRoute(0, 0, 2), SessionGraphError::OK);
+  ASSERT_EQ(matrix->setGroupOutputRoute(1, 6, 2), SessionGraphError::OK);
+
+  EXPECT_EQ(concrete.resizeOutputsForTransport(2), SessionGraphError::InvalidParameter);
+  EXPECT_EQ(matrix->getConfig().num_outputs, 8u);
+
+  ASSERT_EQ(matrix->setGroupOutputRoute(1, 0, 2), SessionGraphError::OK);
+  EXPECT_EQ(concrete.resizeOutputsForTransport(2), SessionGraphError::OK);
+  EXPECT_EQ(matrix->getConfig().num_outputs, 2u);
+
+  auto inputs = createTestInputs(4, BUFFER_SIZE, 0.5f);
+  auto inputPointers = toPointerArray(inputs);
+  std::vector<std::vector<float>> outputs(2, std::vector<float>(BUFFER_SIZE, 0.0f));
+  auto outputPointers = toPointerArray(outputs);
+  float peak = 0.0f;
+  for (int block = 0; block < 4; ++block) {
+    ASSERT_EQ(matrix->processRouting(inputPointers.data(), outputPointers.data(), BUFFER_SIZE),
+              SessionGraphError::OK);
+    for (const auto& output : outputs) {
+      for (const float sample : output) {
+        ASSERT_TRUE(std::isfinite(sample));
+        peak = std::max(peak, std::fabs(sample));
+      }
+    }
+  }
+  EXPECT_GT(peak, 0.01f);
+}
+
+TEST_F(RoutingMatrixTest, GroupRoutesAreValidatedAgainstTheResizedWidth) {
+  config.num_outputs = 8;
+  ASSERT_EQ(matrix->initialize(config), SessionGraphError::OK);
+  auto& concrete = static_cast<RoutingMatrix&>(*matrix);
+  ASSERT_EQ(matrix->setGroupOutputRoute(0, 0, 2), SessionGraphError::OK);
+  ASSERT_EQ(matrix->setGroupOutputRoute(1, 0, 2), SessionGraphError::OK);
+  ASSERT_EQ(concrete.resizeOutputsForTransport(2), SessionGraphError::OK);
+
+  auto snapshot = matrix->getRoutingControlSnapshot();
+  snapshot.groups[0].output_start = 4;
+  snapshot.groups[0].output_width = 2;
+  EXPECT_EQ(matrix->setGroupOutputRoute(0, 4, 2), SessionGraphError::InvalidParameter);
+  EXPECT_EQ(matrix->applyGroupControlSnapshot(snapshot), SessionGraphError::InvalidParameter);
+  EXPECT_EQ(matrix->getRoutingControlSnapshot().groups[0].output_start, 0u);
+
+  ASSERT_EQ(concrete.resizeOutputsForTransport(8), SessionGraphError::OK);
+  EXPECT_EQ(matrix->setGroupOutputRoute(0, 4, 2), SessionGraphError::OK);
+  EXPECT_EQ(matrix->applyGroupControlSnapshot(snapshot), SessionGraphError::OK);
+  EXPECT_EQ(matrix->getRoutingControlSnapshot().groups[0].output_start, 4u);
+}

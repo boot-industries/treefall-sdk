@@ -593,3 +593,76 @@ TEST_F(VoiceStateTsanTest, EightProducersSaturateIngressAt96k64) {
   EXPECT_EQ(RtGuardState::allocViolations(), 0u);
   EXPECT_EQ(RtGuardState::deallocViolations(), 0u);
 }
+
+// setOutputChannelCount() against a free-running render: it never waits and never races. A change
+// attempted during a render returns NotReady; with the render parked outside processAudio() it
+// succeeds.
+TEST_F(VoiceStateTsanTest, OutputWidthChangeNeverRacesRender) {
+  constexpr size_t kNumFrames = 256;
+  TransportController transport(nullptr, TransportConfig{.sampleRate = 48000, .outputChannels = 4});
+  for (RoutingGroupIndex group = 0; group < 4; ++group) {
+    ASSERT_EQ(transport.setGroupOutputBus(group, OutputBusRoute{0, 2}), SessionGraphError::OK);
+  }
+  for (ClipHandle handle = 1; handle <= 4; ++handle) {
+    const std::string path = writeSineWav(m_tempDir, "width_" + std::to_string(handle) + ".wav",
+                                          220.0f * static_cast<float>(handle), 1.0f);
+    ASSERT_EQ(transport.registerClipAudio(handle, path), SessionGraphError::OK);
+    ASSERT_EQ(transport.setClipLoopMode(handle, true), SessionGraphError::OK);
+    ASSERT_EQ(transport.startClip(handle), SessionGraphError::OK);
+  }
+
+  std::vector<std::vector<float>> buffers(4, std::vector<float>(kNumFrames, 0.0f));
+  std::array<float*, 4> pointers{};
+  for (size_t channel = 0; channel < pointers.size(); ++channel) {
+    pointers[channel] = buffers[channel].data();
+  }
+  transport.processAudio(pointers.data(), 4, kNumFrames);
+  ASSERT_EQ(transport.getTotalActiveVoiceCount(), 4u);
+
+  std::atomic<bool> stop{false};
+  std::atomic<bool> park{false};
+  std::atomic<bool> parked{false};
+  std::thread audioThread([&]() {
+    while (!stop.load()) {
+      if (park.load()) {
+        parked.store(true);
+        while (park.load() && !stop.load()) {
+          std::this_thread::yield();
+        }
+        parked.store(false);
+        continue;
+      }
+      transport.processAudio(pointers.data(), transport.getRenderConfig().outputChannels,
+                             kNumFrames);
+    }
+  });
+
+  size_t refused = 0;
+  for (int iteration = 0; iteration < 500; ++iteration) {
+    const uint32_t count = iteration % 2 == 0 ? 2u : 4u;
+    if (iteration % 10 == 0) {
+      park.store(true);
+      while (!parked.load()) {
+        std::this_thread::yield();
+      }
+      EXPECT_EQ(transport.setOutputChannelCount(count), SessionGraphError::OK);
+      park.store(false);
+      while (parked.load()) {
+        std::this_thread::yield();
+      }
+      continue;
+    }
+    const SessionGraphError result = transport.setOutputChannelCount(count);
+    EXPECT_TRUE(result == SessionGraphError::OK || result == SessionGraphError::NotReady);
+    refused += result == SessionGraphError::NotReady ? 1u : 0u;
+  }
+  stop.store(true);
+  audioThread.join();
+
+  EXPECT_EQ(transport.setOutputChannelCount(2), SessionGraphError::OK);
+  const int64_t before = transport.getCurrentPosition().samples;
+  transport.processAudio(pointers.data(), 2, kNumFrames);
+  EXPECT_EQ(transport.getCurrentPosition().samples, before + static_cast<int64_t>(kNumFrames));
+  EXPECT_EQ(transport.getTotalActiveVoiceCount(), 4u);
+  RecordProperty("refused_while_rendering", std::to_string(refused));
+}
