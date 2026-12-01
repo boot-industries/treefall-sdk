@@ -329,6 +329,7 @@ public:
   void processCallbacks() override;
   SessionGraphError pauseClip(ClipHandle handle) override;
   SessionGraphError resumeClip(ClipHandle handle) override;
+  SessionGraphError setOutputChannelCount(uint32_t outputChannels) override;
 
   // ITransportController interface
   SessionGraphError startClip(ClipHandle handle, StartRequestTag requestTag = 0) override;
@@ -618,8 +619,14 @@ private:
 
   // Configuration
   core::SessionGraph* m_sessionGraph;
-  TransportConfig m_config;
+  TransportConfig m_config; // construction config; outputChannels is the initial count only
   uint32_t m_sampleRate;
+  // Planar buffers processAudio() requires; changed by setOutputChannelCount().
+  std::atomic<uint32_t> m_outputChannels;
+  // Render and setOutputChannelCount() exclude each other without waiting: each raises its own
+  // flag, then backs off if it sees the other's. Sequentially consistent on both sides.
+  std::atomic<bool> m_renderActive{false};
+  std::atomic<bool> m_outputReconfiguring{false};
   ITransportCallback* m_callback; // User-provided callback
 
   // Lock-free command queue (UI → Audio thread)

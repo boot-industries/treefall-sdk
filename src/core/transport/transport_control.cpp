@@ -42,7 +42,8 @@ std::pair<float, float> panGains(float pan, uint16_t numChannels) noexcept {
 TransportController::TransportController(core::SessionGraph* sessionGraph,
                                          const TransportConfig& config)
     : m_sessionGraph(sessionGraph), m_config(config), m_sampleRate(config.sampleRate),
-      m_callback(nullptr), m_sourceRegistry(config.sampleRate, config, m_groupOutputWidths.data()) {
+      m_outputChannels(config.outputChannels), m_callback(nullptr),
+      m_sourceRegistry(config.sampleRate, config, m_groupOutputWidths.data()) {
   m_fadeOutSamples =
       static_cast<size_t>((FADE_OUT_DURATION_MS / 1000.0f) * static_cast<float>(m_sampleRate));
   m_restartCrossfadeSamples = static_cast<size_t>((RESTART_CROSSFADE_DURATION_MS / 1000.0f) *
@@ -1004,12 +1005,15 @@ SessionGraphError TransportController::updateClipMetadata(ClipHandle handle,
 
 SessionGraphError TransportController::setGroupOutputBus(RoutingGroupIndex group,
                                                          const OutputBusRoute& route) {
-  if (group >= m_config.numGroups || route.channelCount == 0 ||
-      static_cast<uint32_t>(route.outputStart) + route.channelCount > m_config.outputChannels) {
+  if (group >= m_config.numGroups || route.channelCount == 0) {
     return SessionGraphError::InvalidParameter;
   }
 
+  // The registry lock serialises this against setOutputChannelCount().
   std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
+  if (static_cast<uint32_t>(route.outputStart) + route.channelCount > m_outputChannels.load()) {
+    return SessionGraphError::InvalidParameter;
+  }
   for (const auto& [handle, entry] : m_sourceRegistry.entries()) {
     (void)handle;
     if (entry.routingGroup == group && entry.metadata.num_channels > route.channelCount) {
@@ -1023,6 +1027,48 @@ SessionGraphError TransportController::setGroupOutputBus(RoutingGroupIndex group
   }
   m_groupOutputWidths[group].store(route.channelCount, std::memory_order_release);
   return SessionGraphError::OK;
+}
+
+SessionGraphError TransportController::setOutputChannelCount(uint32_t outputChannels) {
+  if (outputChannels == 0 || outputChannels > kRoutingMaxOutputs) {
+    return SessionGraphError::InvalidParameter;
+  }
+  // Registration, metadata admission and setGroupOutputBus() check clip widths and routes
+  // against the output count under this lock.
+  std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
+  if (outputChannels == m_outputChannels.load()) {
+    return SessionGraphError::OK;
+  }
+  if (m_config.sourceChannelPolicy == SourceChannelPolicy::Discrete) {
+    for (const auto& [handle, entry] : m_sourceRegistry.entries()) {
+      (void)handle;
+      if (entry.metadata.num_channels > outputChannels) {
+        return SessionGraphError::InvalidParameter;
+      }
+    }
+  }
+
+  // Never waits for the audio thread: a render in progress refuses the change, and a render
+  // that begins while it is applied returns without touching anything (see processAudio()).
+  m_outputReconfiguring.store(true);
+  if (m_renderActive.load()) {
+    m_outputReconfiguring.store(false);
+    return SessionGraphError::NotReady;
+  }
+  const SessionGraphError result =
+      m_routingMatrix->resizeOutputsForTransport(static_cast<RoutingOutputIndex>(outputChannels));
+  if (result == SessionGraphError::OK) {
+    m_outputChannels.store(outputChannels);
+    m_sourceRegistry.setOutputChannelsLocked(outputChannels);
+    // A group's clip-admission width never exceeds the outputs; it never grows here.
+    for (RoutingGroupIndex group = 0; group < m_config.numGroups; ++group) {
+      const uint16_t width = m_groupOutputWidths[group].load(std::memory_order_relaxed);
+      m_groupOutputWidths[group].store(std::min(width, static_cast<uint16_t>(outputChannels)),
+                                       std::memory_order_release);
+    }
+  }
+  m_outputReconfiguring.store(false);
+  return result;
 }
 
 void TransportController::setSessionDefaults(const SessionDefaults& defaults) {

@@ -20,6 +20,23 @@ namespace orpheus {
 
 namespace {
 
+/// Marks a render call in progress for the lifetime of the scope; setOutputChannelCount()
+/// refuses while it is set. Sequentially consistent, paired with m_outputReconfiguring.
+class RenderActiveScope {
+public:
+  explicit RenderActiveScope(std::atomic<bool>& active) noexcept : m_active(active) {
+    m_active.store(true);
+  }
+  ~RenderActiveScope() {
+    m_active.store(false);
+  }
+  RenderActiveScope(const RenderActiveScope&) = delete;
+  RenderActiveScope& operator=(const RenderActiveScope&) = delete;
+
+private:
+  std::atomic<bool>& m_active;
+};
+
 uint64_t incrementSaturated(uint64_t value) noexcept {
   return value == std::numeric_limits<uint64_t>::max() ? value : value + 1;
 }
@@ -171,12 +188,20 @@ void TransportController::consumeTimeReference(size_t numFrames) noexcept {
 
 void TransportController::processAudio(float* const* outputBuffers, size_t numChannels,
                                        size_t numFrames) noexcept {
+  // First, before any transport state is read or written: an output-count change in progress
+  // makes this call no-touch, like a malformed shape below.
+  const RenderActiveScope renderActive(m_renderActive);
+  if (m_outputReconfiguring.load()) {
+    m_pendingTimeReference = TransportTimeReference{};
+    return;
+  }
   consumeTimeReference(numFrames);
-  if (outputBuffers == nullptr || numChannels != m_config.outputChannels ||
+  const uint32_t outputChannels = m_outputChannels.load();
+  if (outputBuffers == nullptr || numChannels != outputChannels ||
       numFrames > m_config.maxBlockFrames) {
     return;
   }
-  for (size_t channel = 0; channel < m_config.outputChannels; ++channel) {
+  for (size_t channel = 0; channel < outputChannels; ++channel) {
     if (outputBuffers[channel] == nullptr) {
       return;
     }

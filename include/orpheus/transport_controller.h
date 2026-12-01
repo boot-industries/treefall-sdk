@@ -231,12 +231,13 @@ struct TransportCommandIngressTelemetry {
 static_assert(std::is_trivially_copyable_v<TransportCommandIngressTelemetry>);
 static_assert(std::is_standard_layout_v<TransportCommandIngressTelemetry>);
 static_assert(std::is_standard_layout_v<ActiveVoiceSnapshot>);
-/// Immutable construction contract for the transport renderer.
+/// Construction contract for the transport renderer.
 ///
-/// All capacities are validated by createTransportController() and remain fixed
-/// for the controller lifetime. outputChannels is the exact number of writable
-/// planar buffers required by processAudio(). maxSourceChannels is the largest
-/// registered file width accepted by the renderer.
+/// All capacities are validated by createTransportController(). outputChannels is
+/// the initial number of writable planar buffers required by processAudio();
+/// setOutputChannelCount() changes it. Every other capacity is fixed for the
+/// controller lifetime. maxSourceChannels is the largest registered file width
+/// accepted by the renderer.
 struct TransportConfig {
   uint32_t sampleRate = 48000;
   uint32_t outputChannels = 2;
@@ -698,7 +699,7 @@ public:
   /// caller stops/drains, unregisters, and performs a clean re-registration.
   ///
   /// Source width must satisfy TransportConfig::maxSourceChannels and, for
-  /// SourceChannelPolicy::Discrete, TransportConfig::outputChannels. This
+  /// SourceChannelPolicy::Discrete, the current getRenderConfig().outputChannels. This
   /// defaults-only registration does not check the group's admission width;
   /// registerClipAudioWithMetadata() and updateClipMetadata() check it when
   /// applying explicit routing-group metadata. Matrix geometry and routing
@@ -917,8 +918,10 @@ public:
   ///
   /// On success, updates both the routing matrix's group geometry and the
   /// group's clip-admission width. The latter is initially
-  /// TransportConfig::outputChannels and retains the width last accepted here;
-  /// direct matrix edits and routing snapshot recalls never change it.
+  /// TransportConfig::outputChannels and retains the width last accepted here,
+  /// clamped to the output count by setOutputChannelCount(); direct matrix edits
+  /// and routing snapshot recalls never change it. The route must fit the current
+  /// getRenderConfig().outputChannels.
   /// Returns InvalidParameter if the group or output range is invalid, the
   /// width is zero, or any registered clip assigned to the group has more
   /// source channels than the requested width. Rejection changes neither
@@ -1157,12 +1160,13 @@ public:
   /// Hosts must not retain the pointer after destroying the controller.
   virtual RealtimeTelemetry* getRealtimeTelemetry() noexcept = 0;
 
-  /// Query the immutable audio-render contract.
+  /// Query the audio-render contract.
   ///
   /// Control-thread query. The returned value is a copy; no SDK-owned storage
-  /// escapes. The transport's capacities and routing topology are fixed after
-  /// construction: hosts must not reinitialize the routing matrix while this
-  /// controller is in use.
+  /// escapes. outputChannels reports the current buffer count, which
+  /// setOutputChannelCount() changes; every other capacity and the routing
+  /// topology are fixed after construction: hosts must not reinitialize the
+  /// routing matrix while this controller is in use.
   virtual TransportConfig getRenderConfig() const noexcept = 0;
 
   /// Render one transport block into planar output buffers.
@@ -1171,7 +1175,8 @@ public:
   /// control-to-audio MPSC command pool. It is non-reentrant and must be called
   /// by exactly one audio thread. The host must supply exactly
   /// getRenderConfig().outputChannels writable buffers and no more than
-  /// getRenderConfig().maxBlockFrames frames per call.
+  /// getRenderConfig().maxBlockFrames frames per call. A call with any other
+  /// shape returns without touching its buffers or any transport state.
   ///
   /// Real-time contract: no allocation, locks, blocking, I/O, or host callbacks.
   /// This entry point carries no backend clock reference: telemetry reports the
@@ -1324,6 +1329,37 @@ public:
   /// Same return values as pauseClip(); resuming a playing clip is an idempotent OK. The default
   /// returns NotSupported. Adding this virtual requires a C++ rebuild.
   virtual SessionGraphError resumeClip(ClipHandle /*handle*/) {
+    return SessionGraphError::NotSupported;
+  }
+
+  /// Change how many planar output buffers processAudio() requires, keeping every voice.
+  ///
+  /// For a driver swap at an unchanged sample rate: call it between stopping one driver and
+  /// starting the next. Every voice (playing, paused, stopping) keeps its identity and position;
+  /// registrations, clip metadata, group gain, mute and solo and every group's output route are
+  /// untouched. sampleRate and maxBlockFrames never change; a sample-rate change needs a new
+  /// controller.
+  ///
+  /// Control-thread call that never waits for the audio thread. It returns NotReady and changes
+  /// nothing while a render call is in progress; a render call that begins while the change is
+  /// applied returns without touching its buffers or any transport state.
+  ///
+  /// Returns InvalidParameter for 0 or more than kRoutingMaxOutputs, when any group's committed
+  /// output route does not fit (output_start + output_width > outputChannels, including groups
+  /// never routed, whose initial route spans every output), and under
+  /// SourceChannelPolicy::Discrete when a registered clip has more channels than outputChannels;
+  /// NotReady as above; InternalError on allocation failure; OK otherwise, also for an unchanged
+  /// count. Failure is atomic. On success getRenderConfig().outputChannels and the routing
+  /// matrix's num_outputs report the new count, each group's clip-admission width becomes the
+  /// smaller of its previous width and the new count, output meters and output clip counts
+  /// restart, and render calls that still pass the old buffer count are no-touch.
+  ///
+  /// Narrowing: re-route every group into the new range first, then narrow. Widening: widen
+  /// first, then re-route.
+  ///
+  /// The default returns NotSupported. Adding this virtual requires a C++ rebuild; an old
+  /// prebuilt subclass must not receive this call. The stable C ABI tables are unchanged.
+  virtual SessionGraphError setOutputChannelCount(uint32_t /*outputChannels*/) {
     return SessionGraphError::NotSupported;
   }
 };
