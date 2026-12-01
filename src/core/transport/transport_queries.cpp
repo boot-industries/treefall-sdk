@@ -116,7 +116,7 @@ int64_t TransportController::getClipPosition(ClipHandle handle) const {
     }
 
     int64_t position = entry.newestPosition.samples;
-    if (entry.newestVoiceStopping != 0) {
+    if (entry.newestVoiceStopping != 0 || entry.state == PlaybackState::Paused) {
       const int64_t maxValidPosition = entry.newestTrimOutSamples - 1;
       position = std::min(position, maxValidPosition);
     }

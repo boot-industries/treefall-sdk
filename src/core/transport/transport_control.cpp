@@ -114,6 +114,20 @@ TransportController::TransportController(core::SessionGraph* sessionGraph,
   m_concealmentFade.front() = 0.0f;
   m_concealmentFade.back() = 1.0f;
 
+  // Pause and resume declick, a raised cosine 0.5 - 0.5 * cos(pi * k / N): zero slope at both
+  // ends, exactly silent at 0 and unity at N.
+  m_pauseRampFrames =
+      std::max<int64_t>(1, std::llround(kClipPauseRampSeconds * static_cast<double>(m_sampleRate)));
+  m_pauseRamp.resize(static_cast<size_t>(m_pauseRampFrames) + 1);
+  for (size_t index = 0; index < m_pauseRamp.size(); ++index) {
+    m_pauseRamp[index] = static_cast<float>(
+        0.5 - 0.5 * orpheus::pinned::cos(static_cast<double>(index) *
+                                         (2.0 * static_cast<double>(M_PI_2) /
+                                          static_cast<double>(m_pauseRampFrames))));
+  }
+  m_pauseRamp.front() = 0.0f;
+  m_pauseRamp.back() = 1.0f;
+
   m_clipChannelBuffers.resize(routingLaneCount);
   for (auto& buffer : m_clipChannelBuffers) {
     buffer.resize(m_config.maxBlockFrames, 0.0f);
@@ -386,6 +400,32 @@ SessionGraphError TransportController::stopClip(ClipHandle handle) {
   return postCommand(cmd);
 }
 
+SessionGraphError TransportController::postHoldCommand(ClipHandle handle,
+                                                       TransportCommand::Type type) {
+  if (handle == 0) {
+    return SessionGraphError::InvalidHandle;
+  }
+  // The published snapshot is a lock-free read. A voice can still end before the audio thread
+  // consumes the command; the consumer then finds nothing to hold and the command is a no-op.
+  const PlaybackState state = getClipState(handle);
+  if (state == PlaybackState::Stopped || state == PlaybackState::Stopping) {
+    return SessionGraphError::NotReady;
+  }
+
+  TransportCommand cmd{};
+  cmd.type = type;
+  cmd.handle = handle;
+  return postCommand(cmd);
+}
+
+SessionGraphError TransportController::pauseClip(ClipHandle handle) {
+  return postHoldCommand(handle, TransportCommand::Type::Pause);
+}
+
+SessionGraphError TransportController::resumeClip(ClipHandle handle) {
+  return postHoldCommand(handle, TransportCommand::Type::Resume);
+}
+
 SessionGraphError TransportController::stopAllClips() {
   TransportCommand cmd{};
   cmd.type = TransportCommand::Type::StopAll;
@@ -580,6 +620,14 @@ void TransportController::processCallbacks() {
       case TransportEventType::ActiveClipLimitReached:
         m_callback->onActiveClipLimitReached(event.handle, event.requestTag, event.position);
         break;
+      case TransportEventType::ClipPaused:
+        m_callback->onClipPaused(event.handle, event.requestTag, event.voiceId, event.position,
+                                 event.sourceFrame);
+        break;
+      case TransportEventType::ClipResumed:
+        m_callback->onClipResumed(event.handle, event.requestTag, event.voiceId, event.position,
+                                  event.sourceFrame);
+        break;
       }
     }
     readIdx = (readIdx + 1) & (CALLBACK_QUEUE_SIZE - 1);
@@ -605,8 +653,9 @@ SessionGraphError TransportController::prepareClipAudio(ClipHandle handle) {
   }
 
   // A live voice evicts any unpinned page outside its own window, so a live clip pins its restart
-  // window instead of prefilling the steady one.
-  const bool live = isClipPlaying(handle);
+  // window instead of prefilling the steady one. A paused voice is live: it resumes from its own
+  // window.
+  const bool live = countActiveVoicesSnapshot(handle) != 0;
 
   std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
   auto it = m_sourceRegistry.entries().find(handle);
@@ -627,9 +676,10 @@ SessionGraphError TransportController::unregisterClipAudio(ClipHandle handle) {
   // Refuse while voices are live: an active voice holds its own shared_ptr to
   // the source, so erasing the registry entry would not free it immediately and
   // — more importantly — the host may then re-register the same handle and race
-  // its still-playing tail. Require the caller to stop/panic first. Reads the
-  // published snapshot (safe from the control thread; no audio-array access).
-  if (isClipPlaying(handle)) {
+  // its still-playing tail. A paused voice is live too. Require the caller to
+  // stop/panic first. Reads the published snapshot (safe from the control
+  // thread; no audio-array access).
+  if (countActiveVoicesSnapshot(handle) != 0) {
     return SessionGraphError::NotReady;
   }
 

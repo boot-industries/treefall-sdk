@@ -39,9 +39,16 @@ enum class FadeCurve : uint8_t {
 enum class PlaybackState : uint8_t {
   Stopped = 0, ///< Clip is not playing
   Playing = 1, ///< Clip is actively playing
-  Paused = 2,  ///< Clip is paused (reserved for future use)
+  Paused = 2,  ///< Clip is held by pauseClip(): silent, position retained
   Stopping = 3 ///< Clip is fading out before stop
 };
+
+/// Length of the pause and resume declick ramp, in seconds of output time.
+///
+/// pauseClip() and resumeClip() ramp a voice over max(1, llround(kClipPauseRampSeconds *
+/// sampleRate)) output frames along a raised cosine, 0.5 - 0.5 * cos(pi * k / N), the same shape
+/// in both directions. The ramp is independent of the clip's fades and playback rate.
+inline constexpr double kClipPauseRampSeconds = 0.010;
 
 /// Voice allocation policy for a clip (ORP127 G5).
 ///
@@ -150,7 +157,8 @@ struct TransportCallbackTelemetry {
 /// when starts share that sample, the later accepted start wins even when its
 /// voice ID wrapped. newestVoiceId and newestStartRequestTag always describe
 /// that same accepted start. state is Playing when any voice for the handle is
-/// playing and Stopping only when all of them are stopping.
+/// neither stopping nor paused, otherwise Paused when any voice that is not
+/// stopping is paused, and Stopping only when all of them are stopping.
 struct ActiveVoiceSnapshotEntry {
   ClipHandle handle = 0;
   uint32_t activeVoiceCount = 0;
@@ -420,6 +428,29 @@ public:
   /// Called immediately after onBufferUnderrun() for the same miss, with its cause, clip, voice
   /// and extent. Appended to the interface: rebuild consumers and subclasses with these headers.
   virtual void onClassifiedUnderrun(const TransportUnderrun& /*underrun*/) {}
+
+  /// Called when a voice paused by ITransportController::pauseClip() reaches silence.
+  ///
+  /// Not posted when the pause is reversed by resumeClip() before silence, nor when a stop ends
+  /// the voice during the ramp. onClipPaused() and onClipResumed() strictly alternate per voice.
+  /// Appended to the interface: rebuild consumers and subclasses with these headers.
+  /// @param requestTag Identity copied from the paused voice
+  /// @param voiceId SDK identity of the paused voice
+  /// @param position Current transport position
+  /// @param clipPositionSamples Held source frame: the first frame resumeClip() plays
+  virtual void onClipPaused(ClipHandle /*handle*/, StartRequestTag /*requestTag*/,
+                            uint32_t /*voiceId*/, TransportPosition /*position*/,
+                            int64_t /*clipPositionSamples*/) {}
+
+  /// Called when the audio thread resumes a paused voice that had reached silence.
+  ///
+  /// Not posted for a reversal before silence, nor when the voice is held at or past the end of
+  /// a program that does not loop: that resume ends the voice through onClipStopped().
+  /// Appended to the interface: rebuild consumers and subclasses with these headers.
+  /// @param clipPositionSamples Source frame the voice resumes from
+  virtual void onClipResumed(ClipHandle /*handle*/, StartRequestTag /*requestTag*/,
+                             uint32_t /*voiceId*/, TransportPosition /*position*/,
+                             int64_t /*clipPositionSamples*/) {}
 };
 
 /// Backend clock reference for one transport render block.
@@ -455,8 +486,8 @@ static_assert(std::is_trivially_copyable_v<TransportTimeReference>);
 /// - **Concurrent control producers need no external dispatcher or mutex.**
 ///   startClip(), startClipWithGroupChoke(), stopClip(), stopAllClips(), panic(),
 ///   stopOtherClips(), updateClipTrimPoints(), updateClipFades(), updateClipGain(),
-///   setClipLoopMode(), updateClipMetadata(), restartClip(), seekClip(), and the
-///   indirect seekToCuePoint() path use bounded MPSC admission.
+///   setClipLoopMode(), updateClipMetadata(), restartClip(), seekClip(), pauseClip(),
+///   resumeClip(), and the indirect seekToCuePoint() path use bounded MPSC admission.
 /// - **Whole control calls are not realtime-safe.** Registry-dependent
 ///   preparation can allocate, lock, or perform file I/O. Registration,
 ///   preparation and playback start share the registry lock, so moving file
@@ -600,13 +631,13 @@ public:
   /// @return Current playback state
   virtual PlaybackState getClipState(ClipHandle handle) const = 0;
 
-  /// Check if a clip is currently playing
+  /// Check if a clip is currently playing or fading out
   ///
-  /// This is a convenience function equivalent to:
-  /// `getClipState(handle) == PlaybackState::Playing`
+  /// Equivalent to `getClipState(handle) == PlaybackState::Playing ||
+  /// getClipState(handle) == PlaybackState::Stopping`: false while Paused or Stopped.
   ///
   /// @param handle The clip to query
-  /// @return true if playing, false otherwise
+  /// @return true if playing or stopping, false otherwise
   virtual bool isClipPlaying(ClipHandle handle) const = 0;
 
   /// Get the current transport position
@@ -801,7 +832,9 @@ public:
   /// Get current playback position of a clip
   ///
   /// @param handle Clip handle
-  /// @return Current position in samples (relative to file start), or -1 if clip not playing
+  /// @return Current position in samples (relative to file start), or -1 if clip not playing.
+  ///         A paused clip returns its held position; a position held at or past trim OUT
+  ///         reports OUT - 1.
   ///
   /// Thread-safe: Can be called from any thread.
   /// Performance: <100 CPU cycles (atomic read).
@@ -1248,6 +1281,50 @@ public:
   virtual void processAudioWithTimeReference(float* const* outputs, size_t channels, size_t frames,
                                              const TransportTimeReference&) noexcept {
     processAudio(outputs, channels, frames);
+  }
+
+  /// Pause every voice of a clip with a click-free ramp and hold its position.
+  ///
+  /// Each voice that is not stopping ramps to silence over kClipPauseRampSeconds of output
+  /// time, starting on the first frame of the block that consumes the command, and then holds:
+  /// it keeps its voice ID, ClipHandle, start tag and voice slot, renders exact silence, does no
+  /// decode work, never reaches natural-end or loop handling, and never posts a start or stop.
+  /// The ramp reads through trim OUT of a program that does not loop, so a pause near the end
+  /// always holds. getClipState() reports Paused from the block that consumes the command.
+  /// onClipPaused() is posted when the voice reaches silence.
+  ///
+  /// Returns InvalidHandle for handle 0; NotReady when the handle has no voice or only
+  /// stopping voices, or when the command pool refuses admission (ingress telemetry tells the
+  /// two apart); OK otherwise, which means queued. Pausing a paused clip is an idempotent OK.
+  ///
+  /// While paused: stopClip(), stopAllClips(), stopOtherClips(), group choke and
+  /// stop-others-on-play retire the silent voice in the block that consumes them, with
+  /// onClipStopped(); during the ramp the stop fade multiplies the pause ramp. panic() is
+  /// unchanged. seekClip() moves the held position. Trim, fade, gain, mute, pan, rate, loop and
+  /// routing updates apply to the held voice; a gain or mute change takes effect on resume
+  /// without a glide. restartClip() and an in-place re-fire (MonoWithFadeOverlap, MonoStrict)
+  /// clear the pause and play from the program start. A controller rebuild carries no voices:
+  /// call stopAllClips() or panic() and pump one block for a reported stop beforehand.
+  ///
+  /// Thread-safe control call (bounded MPSC admission). The default returns NotSupported.
+  /// Adding this virtual requires a C++ rebuild; an old prebuilt subclass must not receive this
+  /// call. The stable C ABI tables are unchanged.
+  virtual SessionGraphError pauseClip(ClipHandle /*handle*/) {
+    return SessionGraphError::NotSupported;
+  }
+
+  /// Resume every paused voice of a clip from its held position with a click-free ramp.
+  ///
+  /// The voice plays on from the exact source position where its output reached silence, so
+  /// neither ramp replays nor skips audio and repeated cycles do not drift. A request during
+  /// the pause ramp reverses it from the current gain without a callback. A voice held at or
+  /// past the end of a program that does not loop ends as a natural end (onClipStopped(), no
+  /// onClipResumed()). getClipState() reports Playing from the block that consumes the command.
+  ///
+  /// Same return values as pauseClip(); resuming a playing clip is an idempotent OK. The default
+  /// returns NotSupported. Adding this virtual requires a C++ rebuild.
+  virtual SessionGraphError resumeClip(ClipHandle /*handle*/) {
+    return SessionGraphError::NotSupported;
   }
 };
 
