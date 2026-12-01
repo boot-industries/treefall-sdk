@@ -384,6 +384,8 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
                 "applyDownmixRight",
                 "getCurrentPosition",
                 "positionAtSamples",
+                "resumeVoice",
+                "advancePauseRamp",
             ),
         ),
         TargetRow(
@@ -400,6 +402,10 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
                 "advancePlaybackWindow",
                 "nextPlaybackWindowStart",
                 "voiceProgram",
+                "voiceHeldSilent",
+                "programEndsAtWindowEnd",
+                "voiceWrapsAtWindowEnd",
+                "voiceReadsToWindowEnd",
             ),
         ),
         TargetRow(
@@ -412,6 +418,7 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
                 "publishVoiceSnapshot",
                 "reportPageMiss",
                 "publishCallbackTelemetry",
+                "postHoldEvent",
             ),
         ),
         # ORP273 F-15: the registered-source lifetime helpers live in the

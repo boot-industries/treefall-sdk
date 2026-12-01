@@ -38,7 +38,9 @@ bool TransportController::isClipPlaying(ClipHandle handle) const {
 }
 
 TransportConfig TransportController::getRenderConfig() const noexcept {
-  return m_config;
+  TransportConfig config = m_config;
+  config.outputChannels = m_outputChannels.load();
+  return config;
 }
 
 size_t TransportController::countActiveVoicesSnapshot(ClipHandle handle) const {
@@ -116,7 +118,7 @@ int64_t TransportController::getClipPosition(ClipHandle handle) const {
     }
 
     int64_t position = entry.newestPosition.samples;
-    if (entry.newestVoiceStopping != 0) {
+    if (entry.newestVoiceStopping != 0 || entry.state == PlaybackState::Paused) {
       const int64_t maxValidPosition = entry.newestTrimOutSamples - 1;
       position = std::min(position, maxValidPosition);
     }

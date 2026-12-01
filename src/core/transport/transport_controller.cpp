@@ -20,6 +20,23 @@ namespace orpheus {
 
 namespace {
 
+/// Marks a render call in progress for the lifetime of the scope; setOutputChannelCount()
+/// refuses while it is set. Sequentially consistent, paired with m_outputReconfiguring.
+class RenderActiveScope {
+public:
+  explicit RenderActiveScope(std::atomic<bool>& active) noexcept : m_active(active) {
+    m_active.store(true);
+  }
+  ~RenderActiveScope() {
+    m_active.store(false);
+  }
+  RenderActiveScope(const RenderActiveScope&) = delete;
+  RenderActiveScope& operator=(const RenderActiveScope&) = delete;
+
+private:
+  std::atomic<bool>& m_active;
+};
+
 uint64_t incrementSaturated(uint64_t value) noexcept {
   return value == std::numeric_limits<uint64_t>::max() ? value : value + 1;
 }
@@ -82,6 +99,16 @@ int64_t nextPlaybackWindowStart(const ActiveClip& clip, bool loopEnabled) noexce
   return loopEnabled ? clip.trimInSamples : -1;
 }
 
+/// True when a paused voice has reached silence: it renders nothing until it resumes.
+bool voiceHeldSilent(const ActiveClip& clip) noexcept {
+  return clip.pauseHold && clip.pauseRampIndex == 0;
+}
+
+/// True when the voice's program ends at its current window: no loop and no next segment.
+bool programEndsAtWindowEnd(const ActiveClip& clip) noexcept {
+  return nextPlaybackWindowStart(clip, clip.loopEnabled) < 0;
+}
+
 struct VoiceProgram {
   int64_t windowEnd;
   int64_t jumpTarget;
@@ -98,11 +125,12 @@ bool voiceWrapsAtWindowEnd(const ActiveClip& clip, bool loopEnabled) noexcept {
 
 /// True when the voice's render loop must stop at its window end and hand over to
 /// handlePlaybackBoundary. A playing voice always does, also for the end of a program that does
-/// not loop. A stopping voice only does when its program has a next window: the last window of a
-/// segment program without looping has nothing to wrap to, so the fade reads through it.
+/// not loop. A stopping or pausing voice only does when its program has a next window: the last
+/// window of a program without looping has nothing to wrap to, so the fade or the pause ramp
+/// reads through it, and a pause near the end of the program holds instead of ending.
 bool voiceReadsToWindowEnd(const ActiveClip& clip, bool loopEnabled) noexcept {
-  return !clip.isStopping || (voiceWrapsAtWindowEnd(clip, loopEnabled) &&
-                              nextPlaybackWindowStart(clip, loopEnabled) >= 0);
+  return !(clip.isStopping || clip.pauseHold) || (voiceWrapsAtWindowEnd(clip, loopEnabled) &&
+                                                  nextPlaybackWindowStart(clip, loopEnabled) >= 0);
 }
 
 /// What a voice will read after its cursor. A voice whose program wraps reads up to its window
@@ -160,12 +188,20 @@ void TransportController::consumeTimeReference(size_t numFrames) noexcept {
 
 void TransportController::processAudio(float* const* outputBuffers, size_t numChannels,
                                        size_t numFrames) noexcept {
+  // First, before any transport state is read or written: an output-count change in progress
+  // makes this call no-touch, like a malformed shape below.
+  const RenderActiveScope renderActive(m_renderActive);
+  if (m_outputReconfiguring.load()) {
+    m_pendingTimeReference = TransportTimeReference{};
+    return;
+  }
   consumeTimeReference(numFrames);
-  if (outputBuffers == nullptr || numChannels != m_config.outputChannels ||
+  const uint32_t outputChannels = m_outputChannels.load();
+  if (outputBuffers == nullptr || numChannels != outputChannels ||
       numFrames > m_config.maxBlockFrames) {
     return;
   }
-  for (size_t channel = 0; channel < m_config.outputChannels; ++channel) {
+  for (size_t channel = 0; channel < outputChannels; ++channel) {
     if (outputBuffers[channel] == nullptr) {
       return;
     }
@@ -241,6 +277,12 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
     if (panMonoToStereo != clip.routingPansMonoToStereo) {
       configureVoiceRouting(voiceIndex, clip.routingGroup, clip.numChannels, panMonoToStereo);
     }
+    // A held voice renders nothing: its lanes keep the block's zero fill and its cursor, delay
+    // countdown and per-frame envelopes freeze. The routing reconcile above still runs, so a
+    // re-route made while paused applies on resume.
+    if (voiceHeldSilent(clip)) {
+      continue;
+    }
     float* const clipReadBuffer = m_clipReadBuffers[voiceIndex].data();
     const size_t clipReadBufferSize = m_clipReadBuffers[voiceIndex].size();
 
@@ -305,6 +347,10 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
         const size_t outputFramesToOut =
             static_cast<size_t>(std::max(1.0, std::ceil(sourceFramesToOut / playbackRate)));
         segmentFrames = std::min(segmentFrames, outputFramesToOut);
+      }
+      if (clip.pauseHold) {
+        // A pausing voice renders up to silence in this segment, then holds.
+        segmentFrames = std::min(segmentFrames, static_cast<size_t>(clip.pauseRampIndex));
       }
 
       const int64_t readStart = static_cast<int64_t>(std::floor(clip.sourcePosition));
@@ -379,6 +425,7 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
           clip.source->setDemand(activeWindowStart);
         }
       }
+      const bool pauseRamping = clip.pauseHold || clip.pauseRampIndex < m_pauseRampFrames;
 
       for (size_t frame = 0; frame < segmentFrames; ++frame) {
         if (clip.gainCurrent < clipGainTarget) {
@@ -404,6 +451,15 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
                   static_cast<float>(activeStopFadeSamples),
               0.0f, 1.0f);
           gain *= std::max(0.0f, 1.0f - calculateFadeGain(stopFadePosition, activeStopFadeCurve));
+        }
+        if (pauseRamping) {
+          // Down-ramp gains run table[index - 1] .. table[0], up-ramp table[index + 1] ..
+          // table[N], so a reversal continues from the current gain without a step.
+          const int64_t rampFrame = static_cast<int64_t>(frame) + 1;
+          const int64_t rampIndex =
+              clip.pauseHold ? clip.pauseRampIndex - rampFrame
+                             : std::min(m_pauseRampFrames, clip.pauseRampIndex + rampFrame);
+          gain *= m_pauseRamp[static_cast<size_t>(rampIndex)];
         }
 
         const double frameSourcePosition =
@@ -513,6 +569,10 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
         clip.stopFadeFramesElapsed += static_cast<int64_t>(segmentFrames);
       }
       outputFrame += segmentFrames;
+      advancePauseRamp(clip, segmentFrames);
+      if (voiceHeldSilent(clip)) {
+        break;
+      }
     }
   }
 
@@ -520,7 +580,7 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
   // stop envelopes moving without introducing a fake render source.
   for (size_t voiceIndex = 0; voiceIndex < m_activeClipCount; ++voiceIndex) {
     ActiveClip& clip = m_activeClips[voiceIndex];
-    if (clip.source) {
+    if (clip.source || voiceHeldSilent(clip)) {
       continue;
     }
     size_t activeFrames = numFrames;
@@ -530,12 +590,16 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
       clip.playDelayFramesRemaining -= static_cast<int64_t>(delayedFrames);
       activeFrames -= delayedFrames;
     }
+    if (clip.pauseHold) {
+      activeFrames = std::min(activeFrames, static_cast<size_t>(clip.pauseRampIndex));
+    }
     const double playbackRate = clip.playbackRate;
     clip.sourcePosition += playbackRate * static_cast<double>(activeFrames);
     clip.currentSample = static_cast<int64_t>(std::floor(clip.sourcePosition));
     if (clip.isStopping) {
       clip.stopFadeFramesElapsed += static_cast<int64_t>(activeFrames);
     }
+    advancePauseRamp(clip, activeFrames);
   }
 
   // Process routing matrix: clips → groups → master output.
@@ -560,7 +624,8 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
         stopFadeSamples = static_cast<int64_t>(m_fadeOutSamples);
       }
 
-      if (clip.stopFadeFramesElapsed >= stopFadeSamples) {
+      // A held voice is already silent: a stop retires it in the block that consumes it.
+      if (voiceHeldSilent(clip) || clip.stopFadeFramesElapsed >= stopFadeSamples) {
         const ClipHandle stoppedHandle = clip.handle;
         const StartRequestTag stoppedRequestTag = clip.startRequestTag;
         const uint32_t stoppedVoiceId = clip.voiceId;
@@ -578,7 +643,8 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
       continue;
     }
 
-    if (clip.currentSample >= playbackWindowEnd(clip)) {
+    // A paused voice never reaches natural-end or loop handling while it is held.
+    if (!clip.pauseHold && clip.currentSample >= playbackWindowEnd(clip)) {
       (void)handlePlaybackBoundary(clip, clip.loopEnabled);
     }
     ++i;
@@ -675,6 +741,56 @@ void TransportController::postVoiceEvent(TransportEventType type, ClipHandle han
   event.voiceId = voiceId;
   event.position = position;
   postTransportEvent(event);
+}
+
+void TransportController::postHoldEvent(TransportEventType type, const ActiveClip& clip) noexcept {
+  TransportEvent event{};
+  event.type = type;
+  event.handle = clip.handle;
+  event.requestTag = clip.startRequestTag;
+  event.voiceId = clip.voiceId;
+  event.position = getCurrentPosition();
+  event.sourceFrame = static_cast<int64_t>(std::floor(clip.sourcePosition));
+  postTransportEvent(event);
+}
+
+void TransportController::advancePauseRamp(ActiveClip& clip, size_t frames) noexcept {
+  const auto rendered = static_cast<int64_t>(frames);
+  if (!clip.pauseHold) {
+    clip.pauseRampIndex = std::min(m_pauseRampFrames, clip.pauseRampIndex + rendered);
+    return;
+  }
+  const bool wasAudible = clip.pauseRampIndex > 0;
+  clip.pauseRampIndex = std::max<int64_t>(0, clip.pauseRampIndex - rendered);
+  // A stop that ends the voice during the ramp reports the stop, not a pause.
+  if (wasAudible && clip.pauseRampIndex == 0 && !clip.isStopping) {
+    postHoldEvent(TransportEventType::ClipPaused, clip);
+  }
+}
+
+void TransportController::resumeVoice(ActiveClip& clip) noexcept {
+  if (programEndsAtWindowEnd(clip) &&
+      clip.sourcePosition >= static_cast<double>(playbackWindowEnd(clip))) {
+    // Held at or past the end of a program that does not loop: this is its natural end. A held
+    // voice retires in this block; one still ramping down finishes the ramp as its tail.
+    clip.isStopping = true;
+    clip.isNaturalEnding = true;
+    clip.endedNaturally = true;
+    clip.stopFadeFramesElapsed = 0;
+    return;
+  }
+  clip.pauseHold = false;
+  if (clip.pauseRampIndex != 0) {
+    return; // reversed before silence: no pause was reported, so no resume is
+  }
+  // A gain or mute change made in silence takes effect without a glide.
+  clip.gainCurrent = clip.muted ? 0.0f : clip.gainLinear;
+  if (clip.playDelayFramesRemaining > 0) {
+    // Paused during its play delay: nothing was audible, and the clip's own start follows the
+    // remaining delay.
+    clip.pauseRampIndex = m_pauseRampFrames;
+  }
+  postHoldEvent(TransportEventType::ClipResumed, clip);
 }
 
 void TransportController::reportPageMiss(const ActiveClip& clip, int64_t sourceFrame,
@@ -1284,6 +1400,32 @@ void TransportController::processCommands() {
       }
       break;
 
+    case TransportCommand::Type::Pause:
+      for (size_t i = 0; i < m_activeClipCount; ++i) {
+        ActiveClip& voice = m_activeClips[i];
+        if (voice.handle != cmd.handle || voice.isStopping || voice.pauseHold) {
+          continue;
+        }
+        voice.pauseHold = true;
+        if (voice.playDelayFramesRemaining > 0) {
+          // Nothing is audible yet: hold at once; the delay countdown freezes with the voice.
+          voice.pauseRampIndex = 0;
+        }
+        if (voice.pauseRampIndex == 0) {
+          postHoldEvent(TransportEventType::ClipPaused, voice);
+        }
+      }
+      break;
+
+    case TransportCommand::Type::Resume:
+      for (size_t i = 0; i < m_activeClipCount; ++i) {
+        ActiveClip& voice = m_activeClips[i];
+        if (voice.handle == cmd.handle && voice.pauseHold && !voice.isStopping) {
+          resumeVoice(voice);
+        }
+      }
+      break;
+
     default:
       break;
     }
@@ -1451,6 +1593,8 @@ int64_t TransportController::restartVoiceInPlace(ActiveClip& clip) {
   // Broadcast-safe restart crossfade to avoid a click at the reset point.
   clip.isRestarting = true;
   clip.restartFadeFramesRemaining = static_cast<int64_t>(m_restartCrossfadeSamples);
+  clip.pauseHold = false;
+  clip.pauseRampIndex = m_pauseRampFrames;
   return startPosition;
 }
 
@@ -1518,6 +1662,8 @@ TransportController::startVoiceWithMode(const std::shared_ptr<ClipPlaybackContex
     primary->isRestarting = false;
     primary->restartFadeFramesRemaining = 0;
     primary->voiceMode = mode;
+    primary->pauseHold = false;
+    primary->pauseRampIndex = m_pauseRampFrames;
     return primary->voiceId;
   }
 
@@ -1698,6 +1844,8 @@ bool TransportController::addActiveClip(const std::shared_ptr<ClipPlaybackContex
   clip.isNaturalEnding = false;
   clip.endedNaturally = false;
   clip.restartFadeFramesRemaining = 0;
+  clip.pauseHold = false;
+  clip.pauseRampIndex = m_pauseRampFrames;
 
   // ORP097 Bug 7 Fix: Initialize loop state
   clip.hasLoopedOnce = false;
@@ -1804,8 +1952,10 @@ void TransportController::publishVoiceSnapshot() noexcept {
 
     ActiveVoiceSnapshotEntry& entry = snapshot.entries[entryIndex];
     ++entry.activeVoiceCount;
-    if (!voice.isStopping) {
+    if (!voice.isStopping && !voice.pauseHold) {
       entry.state = PlaybackState::Playing;
+    } else if (!voice.isStopping && entry.state != PlaybackState::Playing) {
+      entry.state = PlaybackState::Paused;
     }
 
     if (!m_voiceSnapshotHasNewest[entryIndex] || voice.startSample > entry.newestStartSample ||

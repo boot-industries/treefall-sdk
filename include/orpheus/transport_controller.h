@@ -39,9 +39,16 @@ enum class FadeCurve : uint8_t {
 enum class PlaybackState : uint8_t {
   Stopped = 0, ///< Clip is not playing
   Playing = 1, ///< Clip is actively playing
-  Paused = 2,  ///< Clip is paused (reserved for future use)
+  Paused = 2,  ///< Clip is held by pauseClip(): silent, position retained
   Stopping = 3 ///< Clip is fading out before stop
 };
+
+/// Length of the pause and resume declick ramp, in seconds of output time.
+///
+/// pauseClip() and resumeClip() ramp a voice over max(1, llround(kClipPauseRampSeconds *
+/// sampleRate)) output frames along a raised cosine, 0.5 - 0.5 * cos(pi * k / N), the same shape
+/// in both directions. The ramp is independent of the clip's fades and playback rate.
+inline constexpr double kClipPauseRampSeconds = 0.010;
 
 /// Voice allocation policy for a clip (ORP127 G5).
 ///
@@ -150,7 +157,8 @@ struct TransportCallbackTelemetry {
 /// when starts share that sample, the later accepted start wins even when its
 /// voice ID wrapped. newestVoiceId and newestStartRequestTag always describe
 /// that same accepted start. state is Playing when any voice for the handle is
-/// playing and Stopping only when all of them are stopping.
+/// neither stopping nor paused, otherwise Paused when any voice that is not
+/// stopping is paused, and Stopping only when all of them are stopping.
 struct ActiveVoiceSnapshotEntry {
   ClipHandle handle = 0;
   uint32_t activeVoiceCount = 0;
@@ -223,12 +231,13 @@ struct TransportCommandIngressTelemetry {
 static_assert(std::is_trivially_copyable_v<TransportCommandIngressTelemetry>);
 static_assert(std::is_standard_layout_v<TransportCommandIngressTelemetry>);
 static_assert(std::is_standard_layout_v<ActiveVoiceSnapshot>);
-/// Immutable construction contract for the transport renderer.
+/// Construction contract for the transport renderer.
 ///
-/// All capacities are validated by createTransportController() and remain fixed
-/// for the controller lifetime. outputChannels is the exact number of writable
-/// planar buffers required by processAudio(). maxSourceChannels is the largest
-/// registered file width accepted by the renderer.
+/// All capacities are validated by createTransportController(). outputChannels is
+/// the initial number of writable planar buffers required by processAudio();
+/// setOutputChannelCount() changes it. Every other capacity is fixed for the
+/// controller lifetime. maxSourceChannels is the largest registered file width
+/// accepted by the renderer.
 struct TransportConfig {
   uint32_t sampleRate = 48000;
   uint32_t outputChannels = 2;
@@ -420,6 +429,29 @@ public:
   /// Called immediately after onBufferUnderrun() for the same miss, with its cause, clip, voice
   /// and extent. Appended to the interface: rebuild consumers and subclasses with these headers.
   virtual void onClassifiedUnderrun(const TransportUnderrun& /*underrun*/) {}
+
+  /// Called when a voice paused by ITransportController::pauseClip() reaches silence.
+  ///
+  /// Not posted when the pause is reversed by resumeClip() before silence, nor when a stop ends
+  /// the voice during the ramp. onClipPaused() and onClipResumed() strictly alternate per voice.
+  /// Appended to the interface: rebuild consumers and subclasses with these headers.
+  /// @param requestTag Identity copied from the paused voice
+  /// @param voiceId SDK identity of the paused voice
+  /// @param position Current transport position
+  /// @param clipPositionSamples Held source frame: the first frame resumeClip() plays
+  virtual void onClipPaused(ClipHandle /*handle*/, StartRequestTag /*requestTag*/,
+                            uint32_t /*voiceId*/, TransportPosition /*position*/,
+                            int64_t /*clipPositionSamples*/) {}
+
+  /// Called when the audio thread resumes a paused voice that had reached silence.
+  ///
+  /// Not posted for a reversal before silence, nor when the voice is held at or past the end of
+  /// a program that does not loop: that resume ends the voice through onClipStopped().
+  /// Appended to the interface: rebuild consumers and subclasses with these headers.
+  /// @param clipPositionSamples Source frame the voice resumes from
+  virtual void onClipResumed(ClipHandle /*handle*/, StartRequestTag /*requestTag*/,
+                             uint32_t /*voiceId*/, TransportPosition /*position*/,
+                             int64_t /*clipPositionSamples*/) {}
 };
 
 /// Backend clock reference for one transport render block.
@@ -455,8 +487,8 @@ static_assert(std::is_trivially_copyable_v<TransportTimeReference>);
 /// - **Concurrent control producers need no external dispatcher or mutex.**
 ///   startClip(), startClipWithGroupChoke(), stopClip(), stopAllClips(), panic(),
 ///   stopOtherClips(), updateClipTrimPoints(), updateClipFades(), updateClipGain(),
-///   setClipLoopMode(), updateClipMetadata(), restartClip(), seekClip(), and the
-///   indirect seekToCuePoint() path use bounded MPSC admission.
+///   setClipLoopMode(), updateClipMetadata(), restartClip(), seekClip(), pauseClip(),
+///   resumeClip(), and the indirect seekToCuePoint() path use bounded MPSC admission.
 /// - **Whole control calls are not realtime-safe.** Registry-dependent
 ///   preparation can allocate, lock, or perform file I/O. Registration,
 ///   preparation and playback start share the registry lock, so moving file
@@ -600,13 +632,13 @@ public:
   /// @return Current playback state
   virtual PlaybackState getClipState(ClipHandle handle) const = 0;
 
-  /// Check if a clip is currently playing
+  /// Check if a clip is currently playing or fading out
   ///
-  /// This is a convenience function equivalent to:
-  /// `getClipState(handle) == PlaybackState::Playing`
+  /// Equivalent to `getClipState(handle) == PlaybackState::Playing ||
+  /// getClipState(handle) == PlaybackState::Stopping`: false while Paused or Stopped.
   ///
   /// @param handle The clip to query
-  /// @return true if playing, false otherwise
+  /// @return true if playing or stopping, false otherwise
   virtual bool isClipPlaying(ClipHandle handle) const = 0;
 
   /// Get the current transport position
@@ -667,7 +699,7 @@ public:
   /// caller stops/drains, unregisters, and performs a clean re-registration.
   ///
   /// Source width must satisfy TransportConfig::maxSourceChannels and, for
-  /// SourceChannelPolicy::Discrete, TransportConfig::outputChannels. This
+  /// SourceChannelPolicy::Discrete, the current getRenderConfig().outputChannels. This
   /// defaults-only registration does not check the group's admission width;
   /// registerClipAudioWithMetadata() and updateClipMetadata() check it when
   /// applying explicit routing-group metadata. Matrix geometry and routing
@@ -801,7 +833,9 @@ public:
   /// Get current playback position of a clip
   ///
   /// @param handle Clip handle
-  /// @return Current position in samples (relative to file start), or -1 if clip not playing
+  /// @return Current position in samples (relative to file start), or -1 if clip not playing.
+  ///         A paused clip returns its held position; a position held at or past trim OUT
+  ///         reports OUT - 1.
   ///
   /// Thread-safe: Can be called from any thread.
   /// Performance: <100 CPU cycles (atomic read).
@@ -884,8 +918,10 @@ public:
   ///
   /// On success, updates both the routing matrix's group geometry and the
   /// group's clip-admission width. The latter is initially
-  /// TransportConfig::outputChannels and retains the width last accepted here;
-  /// direct matrix edits and routing snapshot recalls never change it.
+  /// TransportConfig::outputChannels and retains the width last accepted here,
+  /// clamped to the output count by setOutputChannelCount(); direct matrix edits
+  /// and routing snapshot recalls never change it. The route must fit the current
+  /// getRenderConfig().outputChannels.
   /// Returns InvalidParameter if the group or output range is invalid, the
   /// width is zero, or any registered clip assigned to the group has more
   /// source channels than the requested width. Rejection changes neither
@@ -1124,12 +1160,13 @@ public:
   /// Hosts must not retain the pointer after destroying the controller.
   virtual RealtimeTelemetry* getRealtimeTelemetry() noexcept = 0;
 
-  /// Query the immutable audio-render contract.
+  /// Query the audio-render contract.
   ///
   /// Control-thread query. The returned value is a copy; no SDK-owned storage
-  /// escapes. The transport's capacities and routing topology are fixed after
-  /// construction: hosts must not reinitialize the routing matrix while this
-  /// controller is in use.
+  /// escapes. outputChannels reports the current buffer count, which
+  /// setOutputChannelCount() changes; every other capacity and the routing
+  /// topology are fixed after construction: hosts must not reinitialize the
+  /// routing matrix while this controller is in use.
   virtual TransportConfig getRenderConfig() const noexcept = 0;
 
   /// Render one transport block into planar output buffers.
@@ -1138,7 +1175,8 @@ public:
   /// control-to-audio MPSC command pool. It is non-reentrant and must be called
   /// by exactly one audio thread. The host must supply exactly
   /// getRenderConfig().outputChannels writable buffers and no more than
-  /// getRenderConfig().maxBlockFrames frames per call.
+  /// getRenderConfig().maxBlockFrames frames per call. A call with any other
+  /// shape returns without touching its buffers or any transport state.
   ///
   /// Real-time contract: no allocation, locks, blocking, I/O, or host callbacks.
   /// This entry point carries no backend clock reference: telemetry reports the
@@ -1248,6 +1286,81 @@ public:
   virtual void processAudioWithTimeReference(float* const* outputs, size_t channels, size_t frames,
                                              const TransportTimeReference&) noexcept {
     processAudio(outputs, channels, frames);
+  }
+
+  /// Pause every voice of a clip with a click-free ramp and hold its position.
+  ///
+  /// Each voice that is not stopping ramps to silence over kClipPauseRampSeconds of output
+  /// time, starting on the first frame of the block that consumes the command, and then holds:
+  /// it keeps its voice ID, ClipHandle, start tag and voice slot, renders exact silence, does no
+  /// decode work, never reaches natural-end or loop handling, and never posts a start or stop.
+  /// The ramp reads through trim OUT of a program that does not loop, so a pause near the end
+  /// always holds. getClipState() reports Paused from the block that consumes the command.
+  /// onClipPaused() is posted when the voice reaches silence.
+  ///
+  /// Returns InvalidHandle for handle 0; NotReady when the handle has no voice or only
+  /// stopping voices, or when the command pool refuses admission (ingress telemetry tells the
+  /// two apart); OK otherwise, which means queued. Pausing a paused clip is an idempotent OK.
+  ///
+  /// While paused: stopClip(), stopAllClips(), stopOtherClips(), group choke and
+  /// stop-others-on-play retire the silent voice in the block that consumes them, with
+  /// onClipStopped(); during the ramp the stop fade multiplies the pause ramp. panic() is
+  /// unchanged. seekClip() moves the held position. Trim, fade, gain, mute, pan, rate, loop and
+  /// routing updates apply to the held voice; a gain or mute change takes effect on resume
+  /// without a glide. restartClip() and an in-place re-fire (MonoWithFadeOverlap, MonoStrict)
+  /// clear the pause and play from the program start. A controller rebuild carries no voices:
+  /// call stopAllClips() or panic() and pump one block for a reported stop beforehand.
+  ///
+  /// Thread-safe control call (bounded MPSC admission). The default returns NotSupported.
+  /// Adding this virtual requires a C++ rebuild; an old prebuilt subclass must not receive this
+  /// call. The stable C ABI tables are unchanged.
+  virtual SessionGraphError pauseClip(ClipHandle /*handle*/) {
+    return SessionGraphError::NotSupported;
+  }
+
+  /// Resume every paused voice of a clip from its held position with a click-free ramp.
+  ///
+  /// The voice plays on from the exact source position where its output reached silence, so
+  /// neither ramp replays nor skips audio and repeated cycles do not drift. A request during
+  /// the pause ramp reverses it from the current gain without a callback. A voice held at or
+  /// past the end of a program that does not loop ends as a natural end (onClipStopped(), no
+  /// onClipResumed()). getClipState() reports Playing from the block that consumes the command.
+  ///
+  /// Same return values as pauseClip(); resuming a playing clip is an idempotent OK. The default
+  /// returns NotSupported. Adding this virtual requires a C++ rebuild.
+  virtual SessionGraphError resumeClip(ClipHandle /*handle*/) {
+    return SessionGraphError::NotSupported;
+  }
+
+  /// Change how many planar output buffers processAudio() requires, keeping every voice.
+  ///
+  /// For a driver swap at an unchanged sample rate: call it between stopping one driver and
+  /// starting the next. Every voice (playing, paused, stopping) keeps its identity and position;
+  /// registrations, clip metadata, group gain, mute and solo and every group's output route are
+  /// untouched. sampleRate and maxBlockFrames never change; a sample-rate change needs a new
+  /// controller.
+  ///
+  /// Control-thread call that never waits for the audio thread. It returns NotReady and changes
+  /// nothing while a render call is in progress; a render call that begins while the change is
+  /// applied returns without touching its buffers or any transport state.
+  ///
+  /// Returns InvalidParameter for 0 or more than kRoutingMaxOutputs, when any group's committed
+  /// output route does not fit (output_start + output_width > outputChannels, including groups
+  /// never routed, whose initial route spans every output), and under
+  /// SourceChannelPolicy::Discrete when a registered clip has more channels than outputChannels;
+  /// NotReady as above; InternalError on allocation failure; OK otherwise, also for an unchanged
+  /// count. Failure is atomic. On success getRenderConfig().outputChannels and the routing
+  /// matrix's num_outputs report the new count, each group's clip-admission width becomes the
+  /// smaller of its previous width and the new count, output meters and output clip counts
+  /// restart, and render calls that still pass the old buffer count are no-touch.
+  ///
+  /// Narrowing: re-route every group into the new range first, then narrow. Widening: widen
+  /// first, then re-route.
+  ///
+  /// The default returns NotSupported. Adding this virtual requires a C++ rebuild; an old
+  /// prebuilt subclass must not receive this call. The stable C ABI tables are unchanged.
+  virtual SessionGraphError setOutputChannelCount(uint32_t /*outputChannels*/) {
+    return SessionGraphError::NotSupported;
   }
 };
 

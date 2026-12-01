@@ -155,6 +155,11 @@ public:
   void setSessionDefaults(const SessionDefaults& defaults);
   SessionDefaults getSessionDefaults() const;
 
+  /// Output count the Discrete registration rule checks against. Caller holds mutex().
+  void setOutputChannelsLocked(uint32_t outputChannels) noexcept {
+    m_outputChannels = outputChannels;
+  }
+
   /// Stop and join the streaming worker before releasing any registered source.
   void shutdown() noexcept;
 

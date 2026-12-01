@@ -218,6 +218,16 @@ public:
   // transport's lane pans (its stereo imaging) survive scene recall.
   void claimChannelRoutesForTransport() noexcept;
 
+  /// Change the matrix's output count in place, for a transport whose output device changed.
+  ///
+  /// Control thread; the caller guarantees that no processRouting() call is running. Channels,
+  /// groups, every group control and every route are kept. Refused with InvalidParameter when
+  /// num_outputs is 0 or above kRoutingMaxOutputs, or when any group's committed route ends
+  /// beyond it (re-route first); NotInitialized before initialize(); InternalError when the
+  /// group buffers cannot be allocated. Failure changes nothing. On success the output meters
+  /// and output clip counts restart. Unchanged count: OK, nothing changes.
+  SessionGraphError resizeOutputsForTransport(RoutingOutputIndex num_outputs);
+
   /// Publish one channel route from the transport's audio thread. Same
   /// validation as setChannelRoute(), but no writer exclusion: on a claimed
   /// matrix this is the only channel-route writer, so it never waits.

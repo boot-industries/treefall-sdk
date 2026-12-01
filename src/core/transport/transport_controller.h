@@ -84,7 +84,9 @@ struct TransportCommand {
     UpdateMetadata,      // Apply a full metadata batch to active voices
     StopOthers,          // ORP127 G7: stop every voice except cmd.handle (choke primitive)
     StartWithGroupChoke, // Atomically admit start, then fade registered same-group peers
-    StartWithStopOthers  // Atomically admit start, then fade every other voice
+    StartWithStopOthers, // Atomically admit start, then fade every other voice
+    Pause,               // Ramp every live voice of cmd.handle to silence and hold it
+    Resume               // Ramp every held voice of cmd.handle back up from its held position
   };
 
   Type type;
@@ -257,6 +259,12 @@ struct ActiveClip {
   // ORP127 G5: per-voice policy (copied from the clip's configured VoiceMode at
   // Start). Governs how a fresh fire interacts with this voice.
   VoiceMode voiceMode{VoiceMode::Polyphonic};
+
+  // Pause hold (audio thread only). pauseHold is the ramp direction: true ramps to silence and
+  // holds there. pauseRampIndex indexes the pause ramp table: m_pauseRampFrames is full gain and
+  // 0 is silence. A voice with pauseHold and index 0 is held silent and renders nothing.
+  bool pauseHold{false};
+  int64_t pauseRampIndex{0};
 };
 
 /// Outcome of a voice reaching the end of its current playback window.
@@ -279,7 +287,9 @@ enum class TransportEventType : uint8_t {
   ClipRestarted,
   ClipSeeked,
   BufferUnderrun,
-  ActiveClipLimitReached
+  ActiveClipLimitReached,
+  ClipPaused,
+  ClipResumed
 };
 
 /// ORP133 G1: Trivially-copyable event payload for the audio→UI SPSC ring.
@@ -290,7 +300,7 @@ struct TransportEvent {
   StartRequestTag requestTag; ///< Start identity, zero for untagged paths
   uint32_t voiceId;           ///< Voice instance when known, 0 otherwise (diagnostic)
   TransportPosition position; ///< Position payload delivered to the callback
-  int64_t sourceFrame;        ///< BufferUnderrun: first source frame that was not resident
+  int64_t sourceFrame;        ///< Underrun: first missing frame; Paused/Resumed: held frame
   uint32_t concealedFrames;   ///< BufferUnderrun: output frames silenced in the block
   uint64_t cumulativeCount;   ///< BufferUnderrun: page misses since construction
   bool voiceStopping;         ///< BufferUnderrun: the voice was in a stop fade
@@ -317,6 +327,9 @@ public:
   void processAudioWithTimeReference(float* const* outputs, size_t channels, size_t frames,
                                      const TransportTimeReference& reference) noexcept override;
   void processCallbacks() override;
+  SessionGraphError pauseClip(ClipHandle handle) override;
+  SessionGraphError resumeClip(ClipHandle handle) override;
+  SessionGraphError setOutputChannelCount(uint32_t outputChannels) override;
 
   // ITransportController interface
   SessionGraphError startClip(ClipHandle handle, StartRequestTag requestTag = 0) override;
@@ -515,6 +528,22 @@ private:
   void postVoiceEvent(TransportEventType type, ClipHandle handle, StartRequestTag requestTag,
                       uint32_t voiceId, TransportPosition position) noexcept;
 
+  /// Post a ClipPaused or ClipResumed event carrying the voice's held source frame (audio thread
+  /// only).
+  void postHoldEvent(TransportEventType type, const ActiveClip& clip) noexcept;
+
+  /// Advance a voice's pause ramp by the output frames it rendered, posting ClipPaused when a
+  /// non-stopping voice reaches silence (audio thread only).
+  void advancePauseRamp(ActiveClip& clip, size_t frames) noexcept;
+
+  /// Consume Resume for one held, non-stopping voice: end it as a natural end when it is held at
+  /// or past the end of a program that does not loop, otherwise ramp it back up, posting
+  /// ClipResumed when it was silent (audio thread only).
+  void resumeVoice(ActiveClip& clip) noexcept;
+
+  /// Queue a Pause or Resume command after the published-snapshot admission checks.
+  SessionGraphError postHoldCommand(ClipHandle handle, TransportCommand::Type type);
+
   /// Report one streamed-page miss: legacy underrun event carrying the classified payload, plus
   /// the cumulative realtime telemetry counter. Audio thread only.
   void reportPageMiss(const ActiveClip& clip, int64_t sourceFrame,
@@ -590,8 +619,14 @@ private:
 
   // Configuration
   core::SessionGraph* m_sessionGraph;
-  TransportConfig m_config;
+  TransportConfig m_config; // construction config; outputChannels is the initial count only
   uint32_t m_sampleRate;
+  // Planar buffers processAudio() requires; changed by setOutputChannelCount().
+  std::atomic<uint32_t> m_outputChannels;
+  // Render and setOutputChannelCount() exclude each other without waiting: each raises its own
+  // flag, then backs off if it sees the other's. Sequentially consistent on both sides.
+  std::atomic<bool> m_renderActive{false};
+  std::atomic<bool> m_outputReconfiguring{false};
   ITransportCallback* m_callback; // User-provided callback
 
   // Lock-free command queue (UI → Audio thread)
@@ -765,6 +800,10 @@ private:
   static constexpr size_t kConcealmentFadeFrames = 64;
   std::array<float, kConcealmentFadeFrames + 1> m_concealmentFade{};
   uint64_t m_pageMissCount{0}; // streamed-page misses since construction; audio thread only
+  // Pause and resume declick: a raised-cosine table of m_pauseRampFrames + 1 entries built once
+  // at construction (entry 0 silent, last entry unity).
+  int64_t m_pauseRampFrames{1};
+  std::vector<float> m_pauseRamp;
 
   void releasePendingStartReservations() noexcept;
   void releasePendingSeekReservations() noexcept;

@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <new>
 #include <type_traits>
 namespace orpheus {
 
@@ -203,6 +204,65 @@ RoutingMatrix::setTransportChannelRoute(RoutingChannelIndex channel_index,
 
 void RoutingMatrix::claimChannelRoutesForTransport() noexcept {
   m_channel_routes_transport_owned = true;
+}
+
+SessionGraphError RoutingMatrix::resizeOutputsForTransport(RoutingOutputIndex num_outputs) {
+  if (!m_initialized.load(std::memory_order_acquire)) {
+    return SessionGraphError::NotInitialized;
+  }
+  if (num_outputs == 0 || num_outputs > kRoutingMaxOutputs) {
+    return SessionGraphError::InvalidParameter;
+  }
+
+  // Build the replacement group buffers before taking the group-control exclusion, so the
+  // only work inside it is validation and pointer swaps.
+  std::vector<MultichannelGroupBuffer> buffers;
+  try {
+    buffers.resize(m_groups.size());
+    for (auto& buffer : buffers) {
+      buffer.resize(num_outputs, MAX_BUFFER_SIZE);
+    }
+  } catch (const std::bad_alloc&) {
+    return SessionGraphError::InternalError;
+  }
+
+  // The exclusion orders this against every group-geometry commit, all of which validate the
+  // route against the active output count inside it (applyGroupControlSnapshot).
+  beginGroupControlWrite();
+  for (const auto& group : m_groups) {
+    const uint32_t routeEnd =
+        static_cast<uint32_t>(group.output_start.load(std::memory_order_relaxed)) +
+        group.output_width.load(std::memory_order_relaxed);
+    if (routeEnd > num_outputs) {
+      endGroupControlWrite();
+      return SessionGraphError::InvalidParameter;
+    }
+  }
+
+  const int active = m_active_config_idx.load(std::memory_order_acquire);
+  if (m_config_buffers[active].num_outputs != num_outputs) {
+    const int next = 1 - active;
+    m_config_buffers[next] = m_config_buffers[active];
+    m_config_buffers[next].num_outputs = num_outputs;
+    m_group_buffers.swap(buffers);
+    m_active_config_idx.store(next, std::memory_order_release);
+    // No render runs here, so the render copy of the group geometry is brought to the committed
+    // routes now: a render whose control refresh meets a concurrent writer must not keep a route
+    // that no longer fits.
+    for (RoutingGroupIndex index = 0; index < m_groups.size(); ++index) {
+      m_render_group_controls[index].output_start =
+          m_groups[index].output_start.load(std::memory_order_relaxed);
+      m_render_group_controls[index].output_width =
+          m_groups[index].output_width.load(std::memory_order_relaxed);
+    }
+    m_previous_occupied_lane_masks.fill(0u);
+    m_meter_state.resetOutputs();
+    // The next block takes the topology-change path: lane true-peak histories and the
+    // transport's routing meter window restart.
+    detail::publishSaturatingIncrement(m_group_geometry_generation);
+  }
+  endGroupControlWrite();
+  return SessionGraphError::OK;
 }
 
 uint16_t RoutingMatrix::groupOutputWidth(RoutingGroupIndex group_index) const noexcept {
@@ -668,6 +728,12 @@ SessionGraphError RoutingMatrix::applyGroupControlSnapshot(const RoutingControlS
   }
 
   beginGroupControlWrite();
+  // Validated again inside the exclusion: resizeOutputsForTransport() may have narrowed the
+  // outputs since the check above, and the mix loop indexes outputs by these routes.
+  if (!validateGroupControlSnapshot(snapshot)) {
+    endGroupControlWrite();
+    return SessionGraphError::InvalidParameter;
+  }
   for (RoutingGroupIndex index = 0; index < snapshot.group_count; ++index) {
     const auto& state = snapshot.groups[index];
     auto& group = m_groups[index];

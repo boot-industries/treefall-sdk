@@ -11,6 +11,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ITransportController::pauseClip()` and `resumeClip()` pause and resume a
+  clip's voices click-free. Each voice ramps to silence over a fixed 10 ms
+  raised cosine (`kClipPauseRampSeconds`), holds the exact source position where
+  its output reached silence, and ramps back up from it, so repeated cycles do
+  not drift. A paused voice keeps its voice ID, `ClipHandle`, start tag and voice
+  slot, renders exact silence, and never reaches natural-end or loop handling;
+  a pause near the end of a program that does not loop holds, and resuming it
+  ends the voice as a natural end. `getClipState()` reports
+  `PlaybackState::Paused` from the block that consumes the command, and
+  `isClipPlaying()` is false while paused. The new `ITransportCallback`
+  virtuals `onClipPaused()` and `onClipResumed()` carry the held source frame.
+  Stop, Stop All, `stopOtherClips()`, group choke and stop-others-on-play retire
+  a paused voice in the block that consumes them; `seekClip()` moves the held
+  position; restart and an in-place re-fire clear the pause.
+- `ITransportController::setOutputChannelCount()` changes how many planar
+  buffers `processAudio()` requires on a live controller, for a driver swap at
+  an unchanged sample rate. Every voice, registration, clip setting, group
+  control and output route is kept. The call never waits for the audio thread:
+  it returns `NotReady` during a render, and a render during the change returns
+  without touching anything. Routes or Discrete clips that do not fit the new
+  count refuse the change (`InvalidParameter`); narrow after re-routing, widen
+  before re-routing.
+- All three are appended virtuals with `NotSupported` defaults: rebuild
+  consumers and subclasses with these headers. The stable C ABI tables are
+  unchanged.
 - `include/orpheus/parametric_eq.h` adds a host-neutral parametric EQ of up to
   eight bands (`kParametricEqMaxBands`). Each band is a trapezoidal
   state-variable filter fitted to its analog prototype, so bell centres, notch

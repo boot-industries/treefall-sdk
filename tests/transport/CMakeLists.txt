@@ -485,6 +485,56 @@ if(TARGET orpheus_audio_io)
         COMMAND stop_fade_envelope_test
     )
 
+    # ORP292: click-free voice pause and resume
+    add_executable(clip_pause_resume_test
+        clip_pause_resume_test.cpp
+    )
+
+    target_link_libraries(clip_pause_resume_test
+        PRIVATE
+            orpheus_transport
+            orpheus_audio_io
+            orpheus_session
+            GTest::gtest
+            GTest::gtest_main
+    )
+    target_link_libraries(clip_pause_resume_test PRIVATE orpheus_test_rt_guard)
+    target_include_directories(clip_pause_resume_test
+        PRIVATE
+            ${CMAKE_SOURCE_DIR}/include
+            ${CMAKE_SOURCE_DIR}/src/core
+    )
+
+    add_test(
+        NAME clip_pause_resume_test
+        COMMAND clip_pause_resume_test
+    )
+
+    # ORP292: live output channel count change
+    add_executable(transport_output_width_test
+        transport_output_width_test.cpp
+    )
+
+    target_link_libraries(transport_output_width_test
+        PRIVATE
+            orpheus_transport
+            orpheus_audio_io
+            orpheus_session
+            GTest::gtest
+            GTest::gtest_main
+    )
+    target_link_libraries(transport_output_width_test PRIVATE orpheus_test_rt_guard)
+    target_include_directories(transport_output_width_test
+        PRIVATE
+            ${CMAKE_SOURCE_DIR}/include
+            ${CMAKE_SOURCE_DIR}/src/core
+    )
+
+    add_test(
+        NAME transport_output_width_test
+        COMMAND transport_output_width_test
+    )
+
     # ORP127 T6: clip gain smoothing (anti-zipper) measurement (G4)
     add_executable(clip_gain_smoothing_test
         clip_gain_smoothing_test.cpp
