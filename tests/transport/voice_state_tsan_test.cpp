@@ -173,6 +173,13 @@ TEST_F(VoiceStateTsanTest, HammerVoiceMutationsUnderConcurrentRender) {
     // the voice population churning.
     expectAdmission(m_transport->restartClip(h));
     expectAdmission(m_transport->seekClip(h, (iter * 137) % (48000 * 2)));
+    // Pause and resume race the same render, restart, seek, start and stop traffic; each handle
+    // alternates between them on successive visits.
+    if ((iter / kNumClips) % 2 == 0) {
+      expectAdmission(m_transport->pauseClip(h));
+    } else {
+      expectAdmission(m_transport->resumeClip(h));
+    }
     switch (iter % 3) {
     case 0:
       expectAdmission(m_transport->startClip(h));
