@@ -162,6 +162,12 @@ int main() {
   if (legacy.renderedFrames != 32) {
     return 2;
   }
+  // Pause, resume and output-width change are appended with unsupported defaults.
+  if (base.pauseClip(1) != orpheus::SessionGraphError::NotSupported ||
+      base.resumeClip(1) != orpheus::SessionGraphError::NotSupported ||
+      base.setOutputChannelCount(2) != orpheus::SessionGraphError::NotSupported) {
+    return 3;
+  }
   return telemetry.lastAttemptedSequence == 0 && telemetry.cumulativeDroppedCount == 0 &&
                  telemetry.activeVoiceSnapshotSequence == 0 && snapshot.entryCount == 0 &&
                  snapshot.totalActiveVoiceCount == 0

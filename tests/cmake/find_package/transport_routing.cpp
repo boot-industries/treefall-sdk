@@ -267,6 +267,40 @@ int main() {
     return 6;
   }
 
+  // Pause and resume through the installed package. The 128-frame fixture loops so the voice is
+  // still playing after the 10 ms ramps.
+  if (transport->setClipLoopMode(77, true) != orpheus::SessionGraphError::OK ||
+      transport->pauseClip(77) != orpheus::SessionGraphError::OK) {
+    return 18;
+  }
+  for (int block = 0; block < 16; ++block) {
+    transport->processAudio(transportOutputs, 2, transportLeft.size());
+  }
+  bool heldSilent = transport->getClipState(77) == orpheus::PlaybackState::Paused;
+  for (size_t frame = 0; frame < transportLeft.size(); ++frame) {
+    heldSilent = heldSilent && transportLeft[frame] == 0.0f && transportRight[frame] == 0.0f;
+  }
+  if (!heldSilent || transport->resumeClip(77) != orpheus::SessionGraphError::OK) {
+    return 18;
+  }
+  transport->processAudio(transportOutputs, 2, transportLeft.size());
+  if (transport->getClipState(77) != orpheus::PlaybackState::Playing) {
+    return 19;
+  }
+
+  // Widen the live transport; the voice keeps playing.
+  std::array<std::array<float, 64>, 4> wideBuffers{};
+  float* wideOutputs[4] = {wideBuffers[0].data(), wideBuffers[1].data(), wideBuffers[2].data(),
+                           wideBuffers[3].data()};
+  if (transport->setOutputChannelCount(4) != orpheus::SessionGraphError::OK) {
+    return 20;
+  }
+  transport->processAudio(wideOutputs, 4, wideBuffers[0].size());
+  if (transport->getRenderConfig().outputChannels != 4 ||
+      transport->getClipState(77) != orpheus::PlaybackState::Playing) {
+    return 20;
+  }
+
   auto manager = orpheus::createAudioDriverManager();
   return manager != nullptr && routing->maxBlockFrames() >= 1 ? 0 : 1;
 }
