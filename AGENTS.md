@@ -229,9 +229,9 @@ section where they differ.
   gitignored symlink into it: pull before work, then commit and push there
   (`git -C docs/ORP ...`) before yielding. Pick new ORP numbers with the
   workspace `next-prefix.sh ORP`.
-- Never track `docs/orp`, `docs/ORP` (file, directory or symlink), or
-  `.claude/implementation_progress.md` here; `tools/docs_path_audit.py` fails
-  the build if they are tracked.
+- Never track `docs/orp`, `docs/ORP` (file, directory or symlink), or anything
+  under `.claude/` or `.codex/` here; `tools/docs_path_audit.py` fails the build
+  if they are tracked.
 - Public history is `CHANGELOG.md` and `docs/`. Keep private repository names,
   host names, absolute home paths, and unpublished commit SHAs out of tracked
   files.

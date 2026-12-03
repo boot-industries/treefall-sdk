@@ -241,15 +241,14 @@ def check_installed_header_contract(root: Path) -> list[Violation]:
 # They live in a separate private repository reached through a gitignored
 # symlink at docs/ORP. Case-insensitive: macOS filesystems fold docs/orp and
 # docs/ORP. The pattern also matches a tracked file or symlink named docs/ORP.
-# docs/tmp/ holds gitignored local working prompts under the same rule. Local
+# docs/tmp/ holds gitignored local working prompts under the same rule, and the
+# agent harness directories .claude/ and .codex/ are local configuration. Local
 # copies of these paths are never live docs, so iter_docs skips them too.
-PRIVATE_TRACKED_RE = re.compile(
-    r"^(docs/(orp|tmp)(/|$)|\.claude/(implementation_progress|progress)\.md$)", re.IGNORECASE
-)
+PRIVATE_TRACKED_RE = re.compile(r"^(docs/(orp|tmp)(/|$)|\.claude/|\.codex/)", re.IGNORECASE)
 
 
 def check_private_records_untracked(root: Path) -> list[Violation]:
-    """Fail if private ORP records or progress logs are tracked by git."""
+    """Fail if private ORP records or agent configuration are tracked by git."""
     if not (root / ".git").exists():
         return []
     try:
@@ -266,8 +265,8 @@ def check_private_records_untracked(root: Path) -> list[Violation]:
             root / name,
             1,
             "private-record",
-            "private engineering record is tracked; move it to the companion docs "
-            "repo and `git rm --cached` it",
+            "private record or agent configuration is tracked; keep it local "
+            "(records belong in the companion docs repo) and `git rm --cached` it",
         )
         for name in tracked
         if name and PRIVATE_TRACKED_RE.match(name)

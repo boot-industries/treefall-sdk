@@ -568,8 +568,8 @@ own threading contracts.
 
 ### Verification
 
-- **rt.safety.auditor skill** – Static analysis for audio thread violations
-- **orpheus-audio-safety-checker agent** – Automated real-time safety verification
+- **`tools/realtime_audit.py`** – static audit of audio-thread bodies (`ctest -R '^realtime_static_audit$'`)
+- **`realtime_harness_test`** – runtime guard on the render path
 - **AddressSanitizer** – Runtime detection of allocations in audio thread
 
 ---
@@ -613,20 +613,18 @@ cmake -S . -B build -DORPHEUS_ENABLE_REALTIME=OFF
 - Sanitizers (ASan/UBSan) on Debug for ubuntu/macos
 - C++ lint job: clang-format, Windows-include hygiene, binary-artifact
   rejection, docs-path validation
-- Supply chain: `dep-audit.yml` (SHA-pinned Actions, npm/PyPI checks)
 
 **Specialized Workflows:**
 
-- **Chaos Tests** (`.github/workflows/chaos-tests.yml`) – Nightly failure recovery testing
-- **Security Audit** (`.github/workflows/security-audit.yml`) – Weekly vulnerability scans
-- **Docs Publish** (`.github/workflows/docs-publish.yml`) – Auto-publish Doxygen on release
+- **Release artifacts** (`.github/workflows/release-artifacts.yml`) – packages Linux x86_64 on a `v*` tag with checksums, SBOM and provenance
+- **WASAPI hardware acceptance** (`.github/workflows/wasapi-hardware-acceptance.yml`) – manual real-device run on a self-hosted Windows runner
 
 ### Developer Scripts
 
-- `scripts/bootstrap-dev.sh` – One-command setup
-- `scripts/validate-sdk.sh` – Run all tests + linters
-- `scripts/check-determinism.sh` – Verify bit-identical output
-- `scripts/generate-coverage.sh` – Code coverage reports
+- `scripts/check-determinism.sh` – verify bit-identical render output
+- `scripts/generate-coverage.sh` – lcov coverage report
+- `scripts/lint-cpp.sh` – clang-format dry run over `src` and `include`
+- `scripts/validate-performance.js` – check `budgets.json` against the CTest deadline gate
 
 ---
 

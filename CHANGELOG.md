@@ -293,6 +293,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   application that built `occ-app-platform` from an SDK checkout must carry the
   package itself. It was last present at commit
   `f08c86ab758fd253e731c5baaeea31cc97310e1b`.
+- Tracked agent configuration (`.claude/`, `.codex/`) and the Node development
+  toolchain have been removed: `package.json`, the pnpm workspace and lockfile,
+  Changesets, the Husky and commitlint hooks, ESLint and Prettier configuration,
+  the `dep-audit` workflow, `scripts/bootstrap-dev.sh`,
+  `scripts/validate-sdk.sh` and the TypeScript-era `tests/integration/` smoke
+  tests. CI's clang-format check remains the formatting gate. The docs-path
+  audit now rejects any tracked file under `.claude/` or `.codex/`.
 
 ### Fixed
 
