@@ -9,8 +9,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-03
+
+Treefall SDK release; stable C ABI 1.0 is retained. Version 0.9.1 was a source
+version only and 0.9.2 was not issued, so this is the first published release
+since 0.9.0. Rebuild all C++ consumers against matching headers and libraries;
+do not mix old and new C++ binaries. This release contains source-breaking C++
+changes, each marked **Breaking** below, and raises realtime telemetry to
+schema 4. It does not change the backend support tiers in
+`docs/SUPPORT_MATRIX.md`.
+
+### Migration from 0.9.0
+
+1. Rebuild every C++ consumer and subclass: virtual methods were appended to
+   public interfaces.
+2. Clip DSP equalisation uses the parametric EQ types; see the **Breaking**
+   entry under Changed.
+3. Realtime telemetry consumers must accept schema version 4.
+4. `Orpheus::shmui_juce` and `Treefall::shmui_juce` no longer exist; consume
+   ShmUI from its own source.
+5. `IClipRoutingMatrix` and `createClipRoutingMatrix()` are removed; use
+   `IRoutingMatrix` and the transport's group routing.
+6. `RoutingConfig::solo_mode`, `dim_amount_db` and `downmix_policy` are
+   removed; delete assignments to them.
+7. An application that built `packages/occ-app-platform` from an SDK checkout
+   must carry that package itself. It was last present at commit
+   `f08c86ab758fd253e731c5baaeea31cc97310e1b`.
+8. `find_package(TreefallSDK 0.9.0)` accepts 0.9.3 under the same-minor rule
+   even though the C++ API changed; request `0.9.3` explicitly.
+
 ### Added
 
+- Every public build option has a `TREEFALL_` spelling
+  (`cmake/TreefallOptions.cmake`), for example `TREEFALL_ENABLE_REALTIME`,
+  `TREEFALL_WITH_TESTS` and `TREEFALL_SNDFILE_PROVIDER`. A `TREEFALL_` value
+  seeds the physical `ORPHEUS_*`/`ORP_*` option; those spellings stay
+  supported, and when a configure is given both, the `TREEFALL_` spelling wins.
+- Release packages are built for macOS arm64 as well as Linux x86_64. Each
+  platform's job publishes its zip, a `.zip.sha256`, an SPDX SBOM and a
+  provenance statement with platform-qualified names.
 - `ITransportController::pauseClip()` and `resumeClip()` pause and resume a
   clip's voices click-free. Each voice ramps to silence over a fixed 10 ms
   raised cosine (`kClipPauseRampSeconds`), holds the exact source position where
@@ -98,6 +135,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Naming end state for C ABI 1.x: Treefall is the integration surface (package,
+  targets, headers, namespace, macros, build options and C entry points) and
+  Orpheus is the frozen technical identity underneath. A physical rename is
+  deferred to an ABI 2.0 migration; no Orpheus name is deprecated.
+- CLI banners (`orpheus_minhost`, the session inspection CLI, the render-click
+  performance tool) and CMake status messages say Treefall. Executable, library
+  and target file names are unchanged.
+- `IRoutingCallback::onClippingDetected()` now has an empty default
+  implementation. The routing matrix never emits it, so callback
+  implementations no longer have to override it; its vtable slot is unchanged.
+- Corrected header contracts: `IAudioDriverManager::setDeviceChangeCallback()`
+  runs after a successful `setActiveDevice()` on the calling thread and is not a
+  hot-plug notification (use `setEndpointChangeCallback()`);
+  `IAudioDriver::getConfig()` returns driver-owned state that `initialize()`
+  replaces and belongs to the control thread; `TapeVarispeedSlewClock::InputFrames`
+  is reserved and currently behaves as `OutputFrames`.
 - **Breaking:** clip DSP uses the parametric EQ. `ClipDspProgram::eq` is now a
   `ParametricEqSettings` with an EQ-wide `enabled` flag (default `false`) and
   eight `bands`. `ClipEqBandType` and `ClipEqBandSettings` are replaced by
@@ -279,6 +332,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   block is at device sample position zero reports that position unavailable
   for that one block, and the same block carries `discontinuity=true`. This
   does not make host time unavailable; the two clocks have independent validity.
+- README, ARCHITECTURE and the support and realtime documents no longer carry
+  private record identifiers, workstation names, home-directory paths or links
+  to private application repositories. `ROADMAP.md` is rewritten as delivered
+  scope and open work without dates. Dead links in the example READMEs now
+  point at the documentation site.
 
 ### Removed
 
@@ -286,6 +344,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   target facades have been removed from the public SDK. ShmUI is now consumed
   directly by child applications from `boot-industries/shmui` with zero SDK
   dependency on ShmUI or JUCE.
+- `packages/occ-app-platform/` and the in-tree Wave Finder smoke-test shell
+  (`apps/wave-finder/`) have been removed, together with the
+  `ORPHEUS_ENABLE_APP_WAVE_FINDER` option and the `wave-finder-debug` and
+  `all-apps-debug` presets. Applications own their application packages; an
+  application that built `occ-app-platform` from an SDK checkout must carry the
+  package itself. It was last present at commit
+  `f08c86ab758fd253e731c5baaeea31cc97310e1b`.
+- Tracked agent configuration (`.claude/`, `.codex/`) and the Node development
+  toolchain have been removed: `package.json`, the pnpm workspace and lockfile,
+  Changesets, the Husky and commitlint hooks, ESLint and Prettier configuration,
+  the `dep-audit` workflow, `scripts/bootstrap-dev.sh`,
+  `scripts/validate-sdk.sh` and the TypeScript-era `tests/integration/` smoke
+  tests. CI's clang-format check remains the formatting gate. The docs-path
+  audit now rejects any tracked file under `.claude/` or `.codex/`.
+- The public `PROGRESS.md` session log and the unreferenced `wireframes/` tree
+  have been removed.
+- The suite coordinator (`tools/suite.py`, `suite/` and its manifest and schema,
+  `tests/suite_test.py`, the `suite-coherence` workflow) has moved to the
+  private companion repository, together with the `suite_manifest`,
+  `suite_affected` and `suite_tool_unit` CTest entries. The SDK no longer
+  carries cross-repository coordination state.
+- **Breaking:** `IClipRoutingMatrix`, `createClipRoutingMatrix()` and
+  `<orpheus/clip_routing.h>` (with its `<treefall/clip_routing.h>` forwarder)
+  have been removed. They had no production caller and no audio path; route
+  clips with `IRoutingMatrix` and the transport's group routing (`routingGroup`,
+  `setGroupOutputBus()`).
+- **Breaking:** `RoutingConfig::solo_mode`, `RoutingConfig::dim_amount_db`,
+  `RoutingConfig::downmix_policy` and the `SoloMode` and `DownmixPolicy` enums
+  have been removed. The routing matrix never read them; solo is solo-in-place.
+  Delete assignments to these fields.
 
 ### Fixed
 
@@ -563,6 +651,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   support tiers, child pins and release-tag policy are unchanged.
 
 ## [0.9.1] - 2026-09-10
+
+Source version only: 0.9.1 was never tagged or published.
 
 Treefall SDK patch release; stable C ABI 1.0 is retained. Rebuild all C++
 consumers against matching SDK and ShmUI headers and libraries. This release

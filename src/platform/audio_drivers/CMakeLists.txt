@@ -72,7 +72,7 @@ add_library(Orpheus::orpheus_audio_driver_manager ALIAS orpheus_audio_driver_man
 orpheus_enable_warnings(orpheus_audio_driver_manager)
 orpheus_enable_sanitizers(orpheus_audio_driver_manager)
 
-message(STATUS "Orpheus: Audio Driver Manager enabled")
+message(STATUS "Treefall SDK: Audio Driver Manager enabled")
 
 # CoreAudio driver (macOS)
 if(APPLE AND ORPHEUS_ENABLE_COREAUDIO)
@@ -118,7 +118,7 @@ if(APPLE AND ORPHEUS_ENABLE_COREAUDIO)
     orpheus_enable_warnings(orpheus_audio_driver_coreaudio)
     orpheus_enable_sanitizers(orpheus_audio_driver_coreaudio)
 
-    message(STATUS "Orpheus: CoreAudio driver enabled")
+    message(STATUS "Treefall SDK: CoreAudio driver enabled")
     target_link_libraries(orpheus_audio_driver_manager
         PUBLIC
             orpheus_audio_driver_coreaudio
@@ -161,7 +161,7 @@ if(WIN32 AND ORPHEUS_ENABLE_WASAPI)
     orpheus_enable_warnings(orpheus_audio_driver_wasapi)
     orpheus_enable_sanitizers(orpheus_audio_driver_wasapi)
 
-    message(STATUS "Orpheus: WASAPI driver enabled")
+    message(STATUS "Treefall SDK: WASAPI driver enabled")
     target_link_libraries(orpheus_audio_driver_manager
         PUBLIC orpheus_audio_driver_wasapi)
 endif()
@@ -213,7 +213,7 @@ if(WIN32 AND ORPHEUS_ENABLE_ASIO)
     orpheus_enable_warnings(orpheus_audio_driver_asio)
     orpheus_enable_sanitizers(orpheus_audio_driver_asio)
 
-    message(STATUS "Orpheus: ASIO driver enabled (SDK path: ${ASIO_SDK_PATH})")
+    message(STATUS "Treefall SDK: ASIO driver enabled (SDK path: ${ASIO_SDK_PATH})")
 endif()
 
 # Aggregate library (links all enabled drivers)

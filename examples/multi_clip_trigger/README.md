@@ -18,7 +18,7 @@ This example shows how to use the Treefall SDK for real-time multi-clip triggeri
 
 ```bash
 cd /path/to/treefall-sdk
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DORPHEUS_BUILD_EXAMPLES=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTREEFALL_BUILD_EXAMPLES=ON
 cmake --build build --target multi_clip_trigger
 ```
 
@@ -186,7 +186,7 @@ This is **sample-accurate** and **instant** - no fade-outs or delays.
 
 
 ## Troubleshooting
-For advanced features (routing, gain, fades, looping), see the **Orpheus Clip Composer** application.
+For advanced features (routing, gain, fades, looping), see the **Clip Composer** application.
 **Problem: "Failed to load <file>"**
 
 - Check file exists and path is correct
@@ -241,13 +241,13 @@ The example follows this pattern:
 
 **For production-ready soundboard:**
 
-- [Orpheus Clip Composer](https://github.com/chrislyons/clip-composer) - Professional soundboard with 960 clips, routing, GUI
+- **Clip Composer** - Professional soundboard with 960 clips, routing, GUI
 
 **For SDK documentation:**
 
-- [Quick Start Guide](../../docs/QUICK_START.md)
-- [Transport Integration Guide](../../docs/integration/TRANSPORT_INTEGRATION.md)
-- [API Reference](../../docs/api/html/index.html)
+- [Treefall SDK documentation](https://docs.treefall.dev/)
+- [`ARCHITECTURE.md`](../../ARCHITECTURE.md)
+- [`docs/SUPPORT_MATRIX.md`](../../docs/SUPPORT_MATRIX.md)
 
 ## Related Files
 
@@ -257,4 +257,4 @@ The example follows this pattern:
 ---
 
 **Last Updated:** October 26, 2025
-**SDK Version:** 0.9.1
+**SDK Version:** 0.9.3

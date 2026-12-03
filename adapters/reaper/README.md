@@ -2,7 +2,7 @@
 
 **Status:** ⚠️  Experimental - Not recommended for production use
 
-This experimental **source-tree-only** adapter uses the public Orpheus C ABI and installed C++ session I/O (`<orpheus/session_io.h>`). It also depends on the non-installed `adapters/shared` helpers; it is not an installed-prefix adapter target. It does not use legacy WDL/SWELL/WALTER frameworks.
+This experimental **source-tree-only** adapter uses the public C ABI and the installed C++ session I/O header (`<treefall/session_io.h>`). It also depends on the non-installed `adapters/shared` helpers; it is not an installed-prefix adapter target. It does not use legacy WDL/SWELL/WALTER frameworks.
 
 ## Features
 
@@ -16,7 +16,7 @@ This experimental **source-tree-only** adapter uses the public Orpheus C ABI and
 The REAPER adapter is **disabled by default**. To enable it:
 
 ```bash
-cmake -S . -B build -DORPHEUS_ENABLE_ADAPTER_REAPER=ON
+cmake -S . -B build -DTREEFALL_ENABLE_ADAPTER_REAPER=ON
 cmake --build build --target reaper_orpheus
 ```
 

@@ -149,13 +149,13 @@ public:
   /// @note Thread-safe, can be called from any thread
   virtual uint32_t getCurrentBufferSize() const = 0;
 
-  /// Register callback for device changes (hot-plug events)
+  /// Register a callback invoked after a successful setActiveDevice().
   ///
-  /// This callback is invoked when audio devices are added or removed
-  /// from the system (e.g., USB audio interface plugged/unplugged).
+  /// The callback runs on the thread that called setActiveDevice(), after the
+  /// transition completes. It is not a hot-plug notification: use
+  /// setEndpointChangeCallback() to learn that devices were added or removed.
   ///
-  /// @param callback Function called when devices added/removed
-  /// @note Callback is invoked on UI thread
+  /// @param callback Function called after each successful device change
   /// @note Only one callback can be registered at a time
   /// @note Pass nullptr to unregister callback
   virtual void setDeviceChangeCallback(std::function<void()> callback) = 0;

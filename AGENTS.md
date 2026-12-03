@@ -12,7 +12,8 @@ Treefall is the public product identity for this host-neutral C++20 audio SDK.
 The repository, native target names, executable names, and canonical `orpheus`
 C++ namespace remain technical compatibility identities. Optimize for
 deterministic behavior, realtime safety, installed-package usability, and
-truthful capability reporting.
+truthful capability reporting. Documentation, examples and new code samples use
+Treefall spellings.
 
 - SDK core owns reusable transport, routing, media, session, audio I/O,
   diagnostics, and host-neutral workflow contracts.
@@ -44,7 +45,7 @@ they are not public documentation links or build inputs.
 
 ## Sources of truth
 
-- Current source version: SDK 0.9.1 with stable C ABI 1.0. The root CMake project
+- Current source version: SDK 0.9.3 with stable C ABI 1.0. The root CMake project
   remains technically named `orpheus`; Treefall is the active product identity.
 - Compatibility package/configuration names: `TreefallSDK` and `OrpheusSDK`;
   both resolve the same physical target graph.
@@ -66,7 +67,7 @@ and a real-device acceptance record pass.
 Baseline local workflow:
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DORPHEUS_ENABLE_REALTIME=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DTREEFALL_ENABLE_REALTIME=ON
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
@@ -125,6 +126,9 @@ node scripts/validate-performance.js --build-dir=build-sdk-release --config=Rele
 space-separated value is ignored, and the script falls back to its defaults
 (`build`, `Release`).
 
+Release artifacts: `release-artifacts.yml` packages Linux x86_64 and macOS
+arm64 on a `v*` tag; the GitHub release is created by hand from those artifacts.
+
 Use sanitizer, TSan, deterministic render-hash, and hardware tests when the
 changed surface requires them. Do not substitute macOS or Dummy-driver results
 for Windows or real-device evidence.
@@ -134,7 +138,8 @@ for Windows or real-device evidence.
 - Public contracts live in `include/orpheus/`; private headers under `src/` must
   not be required by consumers.
 - Every public capability needs an installed clean-prefix compile/link/run
-  fixture using documented `Orpheus::` targets.
+  fixture that links the documented targets and runs under both `TreefallSDK`
+  and `OrpheusSDK` discovery.
 - Run symbol/reference analysis before changing an exported C++ interface.
 - Append new virtual methods when a virtual extension is unavoidable; do not
   insert them among existing vtable entries.
@@ -158,6 +163,11 @@ Treefall compatibility rules:
   consumers and subclasses with the matching headers. It is not safe to call
   through an old prebuilt C++ subclass. Legacy removal requires a separately
   approved major migration; do not invent a deprecation deadline.
+- Naming end state for ABI 1.x: Treefall is the integration surface (package,
+  targets, headers, namespace, macros, build options, C entry points) and
+  Orpheus is the frozen physical identity. Every public build option has a
+  `TREEFALL_` spelling in `cmake/TreefallOptions.cmake`; add new options to that
+  table. Public documentation and examples use Treefall spellings only.
 
 ## Realtime rules
 
@@ -190,8 +200,8 @@ callbacks through allocating wrappers, or execute unbounded work.
 
 ## ShmUI private source boundary
 
-ShmUI is an independent private component library owned by `boot-industries/shmui`
-per SHM028/SHM029. It is consumed directly by child applications (`freqfinder`,
+ShmUI is an independent private component library (SHM028/SHM029). It is
+consumed directly by child applications (`freqfinder`,
 `fourtrack`, `clip-composer`) via direct source trees, generated token
 artifacts, or application-level submodules.
 
@@ -229,9 +239,9 @@ section where they differ.
   gitignored symlink into it: pull before work, then commit and push there
   (`git -C docs/ORP ...`) before yielding. Pick new ORP numbers with the
   workspace `next-prefix.sh ORP`.
-- Never track `docs/orp`, `docs/ORP` (file, directory or symlink), or
-  `.claude/implementation_progress.md` here; `tools/docs_path_audit.py` fails
-  the build if they are tracked.
+- Never track `docs/orp`, `docs/ORP` (file, directory or symlink), or anything
+  under `.claude/` or `.codex/` here; `tools/docs_path_audit.py` fails the build
+  if they are tracked.
 - Public history is `CHANGELOG.md` and `docs/`. Keep private repository names,
   host names, absolute home paths, and unpublished commit SHAs out of tracked
   files.
@@ -242,7 +252,8 @@ Do not silently implement or mark these complete:
 
 - ORP170 candidate and stable promotion remain gated on the external acceptance
   records enumerated in ORP173; the observed development snapshot is not a
-  release claim.
+  release claim. The suite coordinator and its manifest live in the private
+  companion repository, not here.
 - Windows/WASAPI support promotion remains gated on the evidence in ORP143 §7.
 - Clock-domain correlation beyond the delivered plumbing. The transport carries
   the backend's device sample position, host time and discontinuity into
@@ -254,6 +265,12 @@ Do not silently implement or mark these complete:
   §Temporal Coherence states exactly what is delivered.
 - Bluetooth directional-SRC candidate (PR #250): parked pending hardware
   re-acceptance; not a current priority.
+- Physical Treefall rename (CMake project, native targets and library files,
+  `include/treefall` as the physical header tree, `namespace treefall` as the
+  physical namespace, `TREEFALL_` as the physical option prefix): deferred to an
+  ABI 2.0 migration. Prerequisites: consumers no longer open `namespace orpheus`,
+  and a separately approved migration plan. `ARCHITECTURE.md` §Treefall
+  compatibility boundary states the end state for ABI 1.x.
 
 Reopen any of these only with an explicit task and the stated prerequisite
 proof.

@@ -90,7 +90,7 @@ struct SessionMetadata {
 
 // Print usage information
 void printUsage(const char* program_name) {
-  std::cout << "Orpheus Session Inspection CLI\n\n";
+  std::cout << "Treefall Session Inspection CLI\n\n";
   std::cout << "Usage: " << program_name << " <session.json> [options]\n\n";
   std::cout << "Options:\n";
   std::cout << "  --summary    Print summary only (default)\n";
@@ -171,7 +171,7 @@ SessionMetadata parseSessionMetadata(const json::Value& root) {
 void printSummary(const SessionMetadata& meta) {
   std::cout << "\n";
   std::cout << "╔═══════════════════════════════════════════════════════════════╗\n";
-  std::cout << "║           ORPHEUS SESSION INSPECTION REPORT                   ║\n";
+  std::cout << "║           TREEFALL SESSION INSPECTION REPORT                  ║\n";
   std::cout << "╚═══════════════════════════════════════════════════════════════╝\n\n";
 
   std::cout << "Session Name:    " << (meta.name.empty() ? "(Unnamed)" : meta.name) << "\n";

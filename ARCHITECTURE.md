@@ -3,10 +3,10 @@
 # Architecture Overview
 
 **Document Version:** 2.1
-**Last Updated:** November 28, 2026
+**Last Updated:** December 3, 2026
 **Status:** Authoritative
 
-Treefall is a professional audio SDK built around a deterministic, host-neutral C++20 core library with optional adapter layers for different integration scenarios. “Orpheus” remains the native-library, executable, and canonical C++ compatibility identity. The architecture prioritizes offline-first operation, sample-accurate determinism, and broadcast-safe real-time processing.
+Treefall is a professional audio SDK built around a deterministic, host-neutral C++20 core library with optional adapter layers for different integration scenarios. Treefall names are the integration surface; “Orpheus” is the frozen physical identity of the libraries, executables and C++ namespace (see "Treefall compatibility boundary"). The architecture prioritizes offline-first operation, sample-accurate determinism, and broadcast-safe real-time processing.
 
 The temporal-coherence requirements below are current policy. Older milestone
 descriptions later in this document are historical architecture context, not
@@ -176,21 +176,40 @@ not metadata that can be attached after its causal context has been discarded.
 
 ## Treefall compatibility boundary
 
-Treefall is the active product and package identity; Orpheus remains the
-technical compatibility identity. `TreefallSDK` and `OrpheusSDK` package
-discovery resolve the same physical export set. New consumers may use
-`Treefall::` targets, `include/treefall/...` forwarding headers, and the
-`treefall` C++ namespace alias; existing `Orpheus::` targets,
-`include/orpheus/...` headers, and `orpheus` namespace code remain valid.
+Treefall is the name of every surface an integrator types: the `TreefallSDK`
+CMake package, `Treefall::` targets, `<treefall/...>` headers, the `treefall`
+C++ namespace, `TREEFALL_*` macros and build options, and the `treefall_*` C
+entry points. Documentation and examples use these spellings.
 
-The stable C ABI remains major 1, minor 0. `TREEFALL_*` typedefs/macros and
-`treefall_*` ABI, status, logger, and telemetry wrappers are additive aliases
-or forwarding entry points over the existing C tables, layouts, and state.
-Legacy C names remain available throughout ABI 1.0. An appended C++ virtual
-extension preserves source compatibility for recompiled implementations, but
-all C++ consumers and subclasses must be rebuilt against the matching headers.
-There is no scheduled legacy-removal release; removal requires a separately
-approved major migration.
+Orpheus is the frozen technical identity underneath. The `OrpheusSDK` package,
+`Orpheus::` targets, `<orpheus/...>` headers, the `orpheus` namespace,
+`ORPHEUS_*` and `ORP_*` options and macros, the `orpheus_*` C exports, and the
+`liborpheus_*` library and `orpheus_*` executable file names stay supported and
+unchanged for every C ABI 1.x release. Both spellings resolve to the same
+libraries, types, tables and state and may be mixed in one program. When a
+build is given both spellings of an option, the `TREEFALL_` spelling wins.
+
+This is the end state for ABI 1.x, not a transition: no Orpheus name is
+deprecated and none has a removal date. Making Treefall the physical name of
+the namespace, headers, targets and binaries is deferred to a future ABI 2.0
+migration, which needs separate approval and a consumer migration path.
+
+### Deferred: physical rename
+
+A physical rename would change the CMake project name, the native target and
+library file names, the header directory (`include/treefall` as the real
+tree with `include/orpheus` forwarding), the C++ namespace (`treefall` as the
+real namespace) and the option prefix. It is deferred to an ABI 2.0
+migration because three things are frozen or blocking in ABI 1.x:
+
+- The six `orpheus_*` C exports, the `orpheus_*` C types and layouts, and the
+  loader-visible `liborpheus_session`, `liborpheus_clipgrid` and
+  `liborpheus_render` names are part of the C ABI 1.0 promise.
+- A C++ namespace alias cannot be reopened. Consumers that declare their own
+  code inside `namespace orpheus` would stop compiling if `orpheus` became
+  an alias of `treefall`, so they must migrate first.
+- C++ symbol names change, so every consumer rebuilds and no old binary can
+  be mixed with a new one.
 
 ---
 
@@ -200,15 +219,13 @@ Treefall is organized into distinct layers, each with clear responsibilities:
 
 ```mermaid
 graph TD
-    A[External apps: Clip Composer, FourTrack, FreqFinder] --> B[Adapters: REAPER, minhost]
-    A --> C[Shared app package: occ-app-platform]
+    A[Applications] --> B[Adapters: REAPER, minhost]
+    A --> D
     B --> D[Core SDK: Transport, Session, Audio I/O]
-    C --> D
-    D --> E[Platform: CoreAudio, WASAPI, ALSA, libsndfile]
+    D --> E[Platform: CoreAudio, WASAPI, libsndfile]
 
     style A fill:#4a9eff
     style B fill:#ffa94a
-    style C fill:#9eff4a
     style D fill:#ff4a9e
     style E fill:#4aff9e
 ```
@@ -217,15 +234,7 @@ graph TD
 
 - **Core SDK** (`src/`, `include/`) – Minimal, deterministic primitives. No UI, no network, no host assumptions.
 - **Adapters** (`adapters/`) – Optional, platform-specific integrations. Thin wrappers around core SDK.
-- **Shared app packages** (`packages/`) – Active C++ building block for
-  downstream applications: `occ-app-platform` (session recovery, preferences,
-  health telemetry). Not part of the core SDK libraries. The former
-  `shmui-juce` package has been decoupled to `boot-industries/shmui` per
-  SHM028/SHM029; the former TypeScript driver layer is archived.
-- **In-tree apps** (`apps/`) – `wave-finder` (app-platform smoke-test shell)
-  and `juce-demo-host` (JUCE demo host). Production applications — Clip
-  Composer, FourTrack, FreqFinder — live in their own repositories and consume
-  the SDK as a git submodule.
+- **In-tree demo** (`apps/juce-demo-host`) – JUCE demo host for integration experiments. Applications built on the SDK live in their own repositories.
 
 ---
 
@@ -235,7 +244,7 @@ The core library provides deterministic audio session and transport management.
 
 ### Key Components
 
-#### 1. Session Graph (`orpheus::core::SessionGraph`)
+#### 1. Session Graph (`treefall::core::SessionGraph`)
 
 In-memory representation of an audio project:
 
@@ -250,7 +259,7 @@ transaction is destroyed; nested transactions are rejected.
 
 **File:** `include/orpheus/session_graph.h`, `src/core/session/session_graph.cpp`
 
-#### 2. Transport Controller (`orpheus::ITransportController`)
+#### 2. Transport Controller (`treefall::ITransportController`)
 
 Real-time audio playback engine:
 
@@ -273,7 +282,7 @@ helper), `src/core/transport/transport_control.cpp` the control-thread mutations
 command producers, and `src/core/transport/transport_queries.cpp` the const queries and
 snapshot readers.
 
-#### 3. Audio File Reader (`orpheus::IAudioFileReader`)
+#### 3. Audio File Reader (`treefall::IAudioFileReader`)
 
 Decodes audio files for playback:
 
@@ -283,7 +292,7 @@ Decodes audio files for playback:
 
 **File:** `include/orpheus/audio_file_reader.h`, `src/core/audio_io/audio_file_reader.cpp`
 
-#### 4. Audio Driver Interface (`orpheus::IAudioDriver`)
+#### 4. Audio Driver Interface (`treefall::IAudioDriver`)
 
 Platform-agnostic audio I/O abstraction:
 
@@ -294,7 +303,7 @@ Platform-agnostic audio I/O abstraction:
 
 **File:** `include/orpheus/audio_driver.h`, `src/platform/audio_drivers/` (CoreAudio, WASAPI; Dummy driver: `src/core/audio_io/dummy_audio_driver.cpp`)
 
-#### 5. Session JSON (`orpheus::core::session_json`)
+#### 5. Session JSON (`treefall::core::session_json`)
 
 Session serialization utilities:
 
@@ -302,9 +311,9 @@ Session serialization utilities:
 - **Validation** – Structural validation on load
 - **Filesystem Helpers** – Path resolution, filename generation
 
-**File:** `include/orpheus/session_io.h` (namespace `orpheus::core::session_json`), `src/core/session/json_io.cpp`
+**File:** `include/orpheus/session_io.h` (namespace `treefall::core::session_json`), `src/core/session/json_io.cpp`
 
-#### 6. ABI Negotiation (`orpheus::AbiVersion`)
+#### 6. ABI Negotiation (`treefall::AbiVersion`)
 
 Version compatibility helpers:
 
@@ -314,21 +323,20 @@ Version compatibility helpers:
 
 **File:** `include/orpheus/abi_version.h`
 
-#### 7. ORP134 Platform Primitives (2026-07-09)
+#### 7. Platform Primitives (2026-07-09)
 
-Additive public surfaces from the hardening program are recorded in local ORP
-engineering provenance; the tracked public headers and support matrix are the
-active contract.
+Additive public surfaces from the hardening program; the tracked public headers
+and support matrix are the active contract.
 
 - **Clip sources** (`src/core/transport/clip_source.h`, internal) – prepared/
-  streaming PCM views; the audio thread no longer reads files (ORP134 G1)
+  streaming PCM views; the audio thread no longer reads files
 - **Identity & time** (`identity.h`, `time_domain.h`, `media_model.h`) –
-  stable IDs, sample-canonical time, media/launcher aggregates (G2)
+  stable IDs, sample-canonical time, media/launcher aggregates
 - **Graph seam** (`audio_graph.h`) – neutral routing vocabulary + soundboard
-  facade over the existing matrix (G3)
-- **File writer** (`audio_file_writer.h`) – WAV/AIFF/FLAC encoding (G5, FTR007)
-- **Analysis facade** (`audio_analysis.h`) – FFT/STFT + LUFS/waveform wrappers (G6)
-- **Capture plumbing** (`audio_input.h`) – lock-free input ring + stream contract (G7)
+  facade over the existing matrix
+- **File writer** (`audio_file_writer.h`) – WAV/AIFF/FLAC encoding
+- **Analysis facade** (`audio_analysis.h`) – FFT/STFT + LUFS/waveform wrappers
+- **Capture plumbing** (`audio_input.h`) – lock-free input ring + stream contract
 
 ### Build Artifacts
 
@@ -338,32 +346,12 @@ active contract.
 
 ---
 
-## Shared App Packages (`packages/`)
+## Layers this repository does not contain
 
-The `packages/` directory contains **active C++ building blocks** shared
-by downstream applications (they are consumed through each app repo's SDK
-submodule):
-
-### `occ-app-platform`
-
-Application-platform helpers extracted from Clip Composer for reuse: session
-recovery/autosave scaffolding, preferences persistence, and realtime health
-telemetry surfaces. Exercised in-tree by the `apps/wave-finder` smoke shell.
-
-### Decoupled ShmUI UI components
-
-The former `packages/shmui-juce` UI component package has been decoupled to
-its independent private repository `boot-industries/shmui` per SHM028/SHM029.
-Downstream applications consume ShmUI directly; the SDK core remains 100%
-UI-free and JUCE-free.
-
-### Archived TypeScript driver layer
-
-The former JavaScript/TypeScript driver packages (`@orpheus/engine-service`,
-`@orpheus/engine-native`, `@orpheus/engine-wasm`, `@orpheus/client`) and the
-JSON contract system built for them (ORP068 Phases 1-2) were **archived** when
-the project refocused on the C++ SDK. They are not in the tree; the current
-documentation index records the remaining SDK contracts.
+The SDK ships no UI components and no application packages. The former
+`packages/` tree (a JUCE UI component package and an application-platform
+helper package) and the former TypeScript driver packages are not part of
+this repository. Applications own those layers.
 
 ---
 
@@ -427,54 +415,7 @@ See [Threading Model](#threading-model) section below for full details.
 
 ## Applications (`apps/`)
 
-The `apps/` directory contains **in-tree development apps only**:
-
-- **`apps/wave-finder/`** – app-platform smoke-test shell exercising
-  `packages/occ-app-platform`. (This is NOT the real FreqFinder analyzer,
-  which lives in its own external repository.)
-- **`apps/juce-demo-host/`** – JUCE demo host for SDK integration
-  experiments (`ORPHEUS_ENABLE_APP_JUCE_HOST=ON`).
-
-**Production applications are external consumers** that vendor this SDK as a
-git submodule and bump the pin to pick up SDK changes:
-
-- **Clip Composer** ([`chrislyons/clip-composer`](https://github.com/chrislyons/clip-composer))
-- **FourTrack** (`chrislyons/fourtrack`)
-- **FreqFinder** (`~/dev/freqfinder`)
-
-### Orpheus Clip Composer (OCC) — external repo
-
-**Status:** extracted from this repo's former `apps/clip-composer/`
-subdirectory on 2026-07-09. Its build, CI, and OCC documentation live in the
-Clip Composer repository; the archival reference is retained as local provenance.
-
-Professional soundboard application for broadcast, theater, and live performance.
-
-**Architecture:**
-
-- **Framework** – JUCE 8.0.4 for cross-platform UI
-- **Audio Engine** – Direct integration with `ITransportController`
-- **Platform Driver** – CoreAudio (macOS native)
-- **Session Format** – JSON with metadata persistence
-
-**Key Features:**
-
-- 48-button clip grid with 8 tabs (384 total clips)
-- Loop playback with sample-accurate restart
-- Fade IN/OUT processing (3 curve types)
-- Audio Settings Dialog (device, sample rate, buffer)
-- Edit Dialog with waveform display and preview
-- Broadcast-safe audio thread
-
-**Performance:** <15% CPU with 8 clips, ~100MB memory, 10.7ms latency
-
-**Documentation:** `docs/occ/` in the Clip Composer repo (not here)
-
-### Orpheus FX Engine (Planned)
-
-LLM-powered effects processing and creative workflows.
-
-**Status:** Planned — not yet started
+The `apps/` directory contains one in-tree development app, `apps/juce-demo-host/`, a JUCE demo host for SDK integration experiments (`TREEFALL_ENABLE_APP_JUCE_HOST=ON`). Production applications are external consumers that pin this SDK as a source submodule or use the installed package.
 
 ---
 
@@ -631,7 +572,7 @@ own threading contracts.
 
 **Audio → UI Thread:**
 
-- Lock-free SPSC event queue carrying POD `TransportEvent`s (ORP133 G1) — no
+- Lock-free SPSC event queue carrying POD `TransportEvent`s — no
   `std::function` on the audio thread. `processCallbacks()` translates events
   into `ITransportCallback` virtuals (`onClipStarted`, `onClipStopped`,
   `onClipLooped`, `onClipRestarted`, `onClipSeeked`, `onBufferUnderrun` and its
@@ -645,8 +586,8 @@ own threading contracts.
 
 ### Verification
 
-- **rt.safety.auditor skill** – Static analysis for audio thread violations
-- **orpheus-audio-safety-checker agent** – Automated real-time safety verification
+- **`tools/realtime_audit.py`** – static audit of audio-thread bodies (`ctest -R '^realtime_static_audit$'`)
+- **`realtime_harness_test`** – runtime guard on the render path
 - **AddressSanitizer** – Runtime detection of allocations in audio thread
 
 ---
@@ -661,14 +602,11 @@ own threading contracts.
 # Minimal build (core + minhost)
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 
-# With the in-tree Wave Finder smoke-test shell
-cmake -S . -B build -DORPHEUS_ENABLE_APP_WAVE_FINDER=ON
-
 # With the JUCE demo host
-cmake -S . -B build -DORPHEUS_ENABLE_APP_JUCE_HOST=ON
+cmake -S . -B build -DTREEFALL_ENABLE_APP_JUCE_HOST=ON
 
 # Disable real-time audio (offline rendering only)
-cmake -S . -B build -DORPHEUS_ENABLE_REALTIME=OFF
+cmake -S . -B build -DTREEFALL_ENABLE_REALTIME=OFF
 ```
 
 (Clip Composer is built from its own repository, not via an SDK CMake option.)
@@ -683,7 +621,6 @@ cmake -S . -B build -DORPHEUS_ENABLE_REALTIME=OFF
 
 - **clang-format** – Enforces code style (CI gate)
 - **clang-tidy** – Static analysis (recommended, not CI gate)
-- **Doxygen** – API documentation generation
 
 ### CI/CD Pipeline
 
@@ -693,30 +630,28 @@ cmake -S . -B build -DORPHEUS_ENABLE_REALTIME=OFF
 - Sanitizers (ASan/UBSan) on Debug for ubuntu/macos
 - C++ lint job: clang-format, Windows-include hygiene, binary-artifact
   rejection, docs-path validation
-- Supply chain: `dep-audit.yml` (SHA-pinned Actions, npm/PyPI checks)
 
 **Specialized Workflows:**
 
-- **Chaos Tests** (`.github/workflows/chaos-tests.yml`) – Nightly failure recovery testing
-- **Security Audit** (`.github/workflows/security-audit.yml`) – Weekly vulnerability scans
-- **Docs Publish** (`.github/workflows/docs-publish.yml`) – Auto-publish Doxygen on release
+- **Release artifacts** (`.github/workflows/release-artifacts.yml`) – packages Linux x86_64 and macOS arm64 on a `v*` tag with checksums, SBOM and provenance
+- **WASAPI hardware acceptance** (`.github/workflows/wasapi-hardware-acceptance.yml`) – manual real-device run on a self-hosted Windows runner
 
 ### Developer Scripts
 
-- `scripts/bootstrap-dev.sh` – One-command setup
-- `scripts/validate-sdk.sh` – Run all tests + linters
-- `scripts/check-determinism.sh` – Verify bit-identical output
-- `scripts/generate-coverage.sh` – Code coverage reports
+- `scripts/check-determinism.sh` – verify bit-identical render output
+- `scripts/generate-coverage.sh` – lcov coverage report
+- `scripts/lint-cpp.sh` – clang-format dry run over `src` and `include`
+- `scripts/validate-performance.js` – check `budgets.json` against the CTest deadline gate
 
 ---
 
-## ORP109 SDK Enhancements
+## SDK Enhancements (November 2025)
 
 **Added:** 2025-11-11
 **Status:** Complete, production-ready
 **Test Coverage:** 165+ new tests (98%+ pass rate)
 
-Treefall SDK has been extended with 7 major features for professional workflows:
+Treefall SDK has been extended with six major features for professional workflows:
 
 ### 1. Routing Matrix Architecture
 
@@ -725,7 +660,7 @@ Treefall SDK has been extended with 7 major features for professional workflows:
 **Capabilities:**
 
 - N×M routing: 64 channels → 16 groups → up to 64 outputs (`kRoutingMaxOutputs`)
-- Multiple solo modes (SIP, AFL, PFL, Destructive)
+- Solo-in-place across channels and groups
 - Per-channel and per-group gain/pan/mute/solo controls
 - Real-time metering (Peak/RMS/TruePeak/LUFS)
 - Snapshot/preset system for instant recall
@@ -734,9 +669,8 @@ Treefall SDK has been extended with 7 major features for professional workflows:
 **API Layers:**
 
 - `IRoutingMatrix` - Full professional routing matrix
-- `IClipRoutingMatrix` - Simplified clip-based routing for OCC (4 Clip Groups)
 
-**Files:** `include/orpheus/routing_matrix.h`, `include/orpheus/clip_routing.h`
+**Files:** `include/orpheus/routing_matrix.h`
 
 **Integration:** OCC Routing Panel, session JSON with `clipGroup` field per clip
 
@@ -847,25 +781,7 @@ Treefall SDK has been extended with 7 major features for professional workflows:
 
 ---
 
-### 7. Multi-Channel Routing
-
-**Implementation:** Support for professional audio interfaces with 8-32 channels.
-
-**Capabilities:**
-
-- Output bus assignment (0 = channels 1-2, 1 = channels 3-4, etc.)
-- Fine-grained channel mapping (clip channel → output channel)
-- Support for up to 32 output channels (16 stereo buses)
-
-**Performance:** <0.5% CPU overhead per clip
-
-**Files:** `include/orpheus/clip_routing.h` (extended)
-
-**Integration:** OCC Advanced Routing Panel (matrix view)
-
----
-
-### Performance Impact (ORP109)
+### Performance Impact
 
 **Memory Overhead:**
 
@@ -875,7 +791,6 @@ Treefall SDK has been extended with 7 major features for professional workflows:
 - Waveform Processor: ~100 KB (cached)
 - Scene Manager: ~1 KB per scene
 - Cue Points: ~50 bytes per cue
-- Multi-Channel Routing: ~512 bytes
 - **Total:** ~10-15 KB per active session (excluding waveform cache)
 
 **CPU Overhead:**
@@ -890,7 +805,7 @@ Treefall SDK has been extended with 7 major features for professional workflows:
 
 ## Future Architecture (Post v1.0)
 
-### MIDI Control Surface Support (ORP109 Phase 4)
+### MIDI Control Surface Support
 
 **Planned Features:**
 
@@ -903,7 +818,7 @@ Treefall SDK has been extended with 7 major features for professional workflows:
 
 ---
 
-### Timecode Sync (ORP109 Phase 5)
+### Timecode Sync
 
 **Planned Features:**
 
@@ -924,12 +839,6 @@ Treefall SDK has been extended with 7 major features for professional workflows:
 ### Current Contracts
 
 - Installed public headers and CMake package fixtures define the shipped API.
-- Historical route handoffs and ORP contract records remain local provenance;
-  they are intentionally not linked and are not required for a public checkout.
-
-### Application Documentation
-
-- [Clip Composer repo](https://github.com/boot-industries/clip-composer) – application source, OCC docs, and release history (external)
 
 ### Developer Tools
 
@@ -940,4 +849,4 @@ Treefall SDK has been extended with 7 major features for professional workflows:
 **Document Status:** Authoritative
 **Maintained By:** SDK Core Team
 **Next Review:** After v1.0.0 stable release
-**Last Updated:** November 28, 2026
+**Last Updated:** December 3, 2026

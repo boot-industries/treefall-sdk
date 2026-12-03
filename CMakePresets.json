@@ -18,7 +18,6 @@
         "ORPHEUS_ENABLE_REALTIME": "ON",
         "ORPHEUS_ENABLE_ADAPTERS": "OFF",
         "ORPHEUS_ENABLE_ADAPTER_MINHOST": "OFF",
-        "ORPHEUS_ENABLE_APP_WAVE_FINDER": "OFF",
         "ORPHEUS_ENABLE_EXTENDED_TESTS": "OFF",
         "ORP_BUILD_ABI_DYNAMIC": "OFF",
         "ORP_BUILD_SHARED_CORE": "OFF",
@@ -54,34 +53,6 @@
       }
     },
     {
-      "name": "wave-finder-debug",
-      "displayName": "Wave Finder Debug",
-      "description": "SDK + Wave Finder proof-of-concept app",
-      "binaryDir": "${sourceDir}/build-wf-debug",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "ORP_WITH_TESTS": "ON",
-        "ORPHEUS_ENABLE_ADAPTERS": "ON",
-        "ORPHEUS_ENABLE_APP_WAVE_FINDER": "ON",
-        "ORP_ENABLE_ASAN": "ON",
-        "ORP_ENABLE_UBSAN": "ON"
-      }
-    },
-    {
-      "name": "all-apps-debug",
-      "displayName": "All Apps Debug",
-      "description": "SDK + all in-tree applications, debug build",
-      "binaryDir": "${sourceDir}/build-all-debug",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "ORP_WITH_TESTS": "ON",
-        "ORPHEUS_ENABLE_ADAPTERS": "ON",
-        "ORPHEUS_ENABLE_APP_WAVE_FINDER": "ON",
-        "ORP_ENABLE_ASAN": "ON",
-        "ORP_ENABLE_UBSAN": "ON"
-      }
-    },
-    {
       "name": "ci-ubuntu",
       "displayName": "CI Ubuntu",
       "description": "CI configuration for Ubuntu runners",
@@ -90,7 +61,6 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "ORP_WITH_TESTS": "ON",
         "ORPHEUS_ENABLE_ADAPTERS": "ON",
-        "ORPHEUS_ENABLE_APP_WAVE_FINDER": "OFF",
         "ORP_ENABLE_ASAN": "ON",
         "ORP_ENABLE_UBSAN": "ON"
       }
@@ -104,7 +74,6 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "ORP_WITH_TESTS": "ON",
         "ORPHEUS_ENABLE_ADAPTERS": "ON",
-        "ORPHEUS_ENABLE_APP_WAVE_FINDER": "ON",
         "ORP_ENABLE_ASAN": "ON",
         "ORP_ENABLE_UBSAN": "ON"
       }
@@ -118,14 +87,6 @@
     {
       "name": "sdk-release",
       "configurePreset": "sdk-release"
-    },
-    {
-      "name": "wave-finder-debug",
-      "configurePreset": "wave-finder-debug"
-    },
-    {
-      "name": "all-apps-debug",
-      "configurePreset": "all-apps-debug"
     },
     {
       "name": "sdk-fast",

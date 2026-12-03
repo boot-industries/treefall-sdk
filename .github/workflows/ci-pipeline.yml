@@ -16,10 +16,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NODE_VERSION: '20'
-  PNPM_VERSION: '8.15.4'
   CMAKE_VERSION: '3.27.x'
-  PUPPETEER_SKIP_DOWNLOAD: 'true'
 
 jobs:
   # ============================================================================
@@ -134,7 +131,7 @@ jobs:
         shell: bash
 
       - name: Build
-        run: cmake --build build --config ${{ matrix.build_type }} --parallel
+        run: cmake --build build --config ${{ matrix.build_type }} --parallel 4
         timeout-minutes: 20
 
       - name: Test
@@ -634,15 +631,6 @@ jobs:
             echo "Please store binary fixtures as text (e.g. base64) instead of committing them directly."
             exit 1
           fi
-
-  # ============================================================================
-  # NOTE: TypeScript/packages-related jobs removed as packages/ archived
-  # See docs/DECISION_PACKAGES.md for rationale (C++ SDK focus)
-  #
-  # NOTE: Clip Composer application tests removed — the app was extracted to its
-  # own repository (github.com/chrislyons/clip-composer) on 2026-07-09 and now
-  # consumes the SDK as a submodule. Its CI lives in that repo. See ORP131.
-  # ============================================================================
 
   # ============================================================================
   # Status Check (Required for Branch Protection)

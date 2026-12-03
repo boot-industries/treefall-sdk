@@ -51,9 +51,6 @@ RoutingConfig routingConfigForTransport(const TransportConfig& config) {
   routing.enable_metering = true;
   routing.enable_clipping_protection = false;
   routing.source_channel_policy = config.sourceChannelPolicy;
-  routing.downmix_policy = config.sourceChannelPolicy == SourceChannelPolicy::Discrete
-                               ? DownmixPolicy::None
-                               : DownmixPolicy::ITU_BS775_3;
   return routing;
 }
 

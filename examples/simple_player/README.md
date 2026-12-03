@@ -17,7 +17,7 @@ This is the simplest possible example of using the Treefall SDK for audio playba
 
 ```bash
 cd /path/to/treefall-sdk
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DORPHEUS_BUILD_EXAMPLES=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTREEFALL_BUILD_EXAMPLES=ON
 cmake --build build --target simple_player
 ```
 
@@ -168,9 +168,9 @@ For deterministic non-real-time composition, see `../offline_renderer/README.md`
 
 **For SDK documentation:**
 
-- [Quick Start Guide](../../docs/QUICK_START.md)
-- [Transport Integration Guide](../../docs/integration/TRANSPORT_INTEGRATION.md)
-- [API Reference](../../docs/api/html/index.html)
+- [Treefall SDK documentation](https://docs.treefall.dev/)
+- [`ARCHITECTURE.md`](../../ARCHITECTURE.md)
+- [`docs/SUPPORT_MATRIX.md`](../../docs/SUPPORT_MATRIX.md)
 
 ## Related Files
 
@@ -180,4 +180,4 @@ For deterministic non-real-time composition, see `../offline_renderer/README.md`
 ---
 
 **Last Updated:** October 26, 2025
-**SDK Version:** 0.9.1
+**SDK Version:** 0.9.3

@@ -1,6 +1,6 @@
 # Treefall SDK Examples
 
-**SDK Version:** 0.9.1
+**SDK Version:** 0.9.3
 
 Practical applications demonstrating the installed Treefall SDK public APIs. The repository contains two runnable examples; offline rendering is an installed-package fixture recipe rather than an example executable. Existing Orpheus package and API names remain compatible.
 
@@ -8,7 +8,7 @@ Practical applications demonstrating the installed Treefall SDK public APIs. The
 
 ```bash
 cd /path/to/treefall-sdk
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DORPHEUS_BUILD_EXAMPLES=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTREEFALL_BUILD_EXAMPLES=ON
 cmake --build build --target simple_player multi_clip_trigger
 ```
 

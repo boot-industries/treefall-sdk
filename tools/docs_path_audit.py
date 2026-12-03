@@ -6,7 +6,7 @@ Keeps the ORP133 documentation truth pass from rotting. Fails on:
 
 1. Internal markdown links in LIVE docs that point at nonexistent paths.
 2. References to ``apps/clip-composer`` — the app was extracted to the
-   external ``chrislyons/clip-composer`` repository (ORP131). Historical
+   external Clip Composer repository (ORP131). Historical
    mentions are allowed only when the same line clearly labels them as such
    (``former``/``archiv``/``extracted``/``ORP131``).
 3. References to CMake options that do not exist in the root CMakeLists.txt
@@ -62,8 +62,8 @@ EXTRACTED_APP_RE = re.compile(r"apps/clip-composer")
 HISTORICAL_LABEL_RE = re.compile(r"former|archiv|extracted|ORP131", re.IGNORECASE)
 # Only -D-prefixed tokens are treated as CMake configure options; bare
 # ORPHEUS_* identifiers can legitimately be env vars or code symbols.
-CMAKE_OPTION_RE = re.compile(r"-D(ORPHEUS_[A-Z0-9_]+|ORP_[A-Z0-9_]+)")
-CMAKE_DEFINED_RE = re.compile(r"\b(ORPHEUS_[A-Z0-9_]+|ORP_[A-Z0-9_]+)\b")
+CMAKE_OPTION_RE = re.compile(r"-D(ORPHEUS_[A-Z0-9_]+|ORP_[A-Z0-9_]+|TREEFALL_[A-Z0-9_]+)")
+CMAKE_DEFINED_RE = re.compile(r"\b(ORPHEUS_[A-Z0-9_]+|ORP_[A-Z0-9_]+|TREEFALL_[A-Z0-9_]+)\b")
 
 # Non-option CMake/doc tokens that legitimately match the option regex.
 CMAKE_TOKEN_ALLOWLIST = {
@@ -172,7 +172,7 @@ def check_patterns(doc: Path, valid_tokens: set[str]) -> list[Violation]:
                     lineno,
                     "extracted-app-path",
                     "apps/clip-composer is external (ORP131); label historical mentions "
-                    "as former/archived or point at chrislyons/clip-composer",
+                    "as former/archived or point at the external Clip Composer repository",
                 )
             )
         for token in CMAKE_OPTION_RE.findall(line):
@@ -241,15 +241,14 @@ def check_installed_header_contract(root: Path) -> list[Violation]:
 # They live in a separate private repository reached through a gitignored
 # symlink at docs/ORP. Case-insensitive: macOS filesystems fold docs/orp and
 # docs/ORP. The pattern also matches a tracked file or symlink named docs/ORP.
-# docs/tmp/ holds gitignored local working prompts under the same rule. Local
+# docs/tmp/ holds gitignored local working prompts under the same rule, and the
+# agent harness directories .claude/ and .codex/ are local configuration. Local
 # copies of these paths are never live docs, so iter_docs skips them too.
-PRIVATE_TRACKED_RE = re.compile(
-    r"^(docs/(orp|tmp)(/|$)|\.claude/(implementation_progress|progress)\.md$)", re.IGNORECASE
-)
+PRIVATE_TRACKED_RE = re.compile(r"^(docs/(orp|tmp)(/|$)|\.claude/|\.codex/)", re.IGNORECASE)
 
 
 def check_private_records_untracked(root: Path) -> list[Violation]:
-    """Fail if private ORP records or progress logs are tracked by git."""
+    """Fail if private ORP records or agent configuration are tracked by git."""
     if not (root / ".git").exists():
         return []
     try:
@@ -266,8 +265,8 @@ def check_private_records_untracked(root: Path) -> list[Violation]:
             root / name,
             1,
             "private-record",
-            "private engineering record is tracked; move it to the companion docs "
-            "repo and `git rm --cached` it",
+            "private record or agent configuration is tracked; keep it local "
+            "(records belong in the companion docs repo) and `git rm --cached` it",
         )
         for name in tracked
         if name and PRIVATE_TRACKED_RE.match(name)

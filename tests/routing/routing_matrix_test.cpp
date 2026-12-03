@@ -87,7 +87,6 @@ protected:
     config.num_channels = 4;
     config.num_groups = 2;
     config.num_outputs = 2;
-    config.solo_mode = SoloMode::SIP;
     config.metering_mode = MeteringMode::Peak;
     config.gain_smoothing_ms = 10.0f;
     config.enable_metering = true;

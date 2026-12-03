@@ -538,7 +538,7 @@ SessionLoadOptions MergeSessionOptions(const CliGlobalOptions& global,
 }
 
 void PrintGlobalHelp() {
-  std::cout << "Orpheus Minhost (session ABI " << orpheus::ToString(orpheus::kSessionAbi) << ")"
+  std::cout << "Treefall Minhost (session ABI " << orpheus::ToString(orpheus::kSessionAbi) << ")"
             << std::endl;
   std::cout << "Usage: orpheus_minhost [global options] <command> [options]\n";
   std::cout << "Global options:\n";

@@ -10,6 +10,8 @@
 
 namespace orpheus {
 
+/// Clock that advances rate slewing. Only OutputFrames is implemented;
+/// InputFrames is reserved and currently behaves as OutputFrames.
 enum class TapeVarispeedSlewClock : uint8_t { InputFrames, OutputFrames };
 
 struct TapeVarispeedConfig {

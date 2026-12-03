@@ -10,21 +10,44 @@ permissions:
 
 jobs:
   package:
-    name: Package, SBOM, and provenance
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    name: Package, SBOM, and provenance (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # Hosted macOS VMs deschedule the render thread (wall time far above thread CPU
+        # time), so the perf-labelled render-deadline gate runs on an idle machine
+        # instead, as AGENTS.md requires. Linux keeps it in the packaging run.
+        include:
+          - os: ubuntu-24.04
+            platform: Linux-x86_64
+            ctest_args: ''
+          - os: macos-latest
+            platform: Darwin-arm64
+            ctest_args: '-LE perf'
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4
         with:
           fetch-depth: 0
 
       - name: Install build dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             libsndfile1-dev libasound2-dev libcurl4-openssl-dev libfontconfig1-dev \
             libfreetype-dev libgtk-3-dev libx11-dev libxcomposite-dev libxcursor-dev \
             libxext-dev libxinerama-dev libxrandr-dev libxrender-dev
+
+      - name: Install build dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install libsndfile
+
+      - name: Install CMake
+        uses: jwlawson/actions-setup-cmake@d06b37b47cfd043ec794ffa3e40e0b6b5858a7ec  # v1
+        with:
+          cmake-version: '3.27.x'
 
       - name: Configure release
         run: >-
@@ -37,11 +60,15 @@ jobs:
 
       - name: Build and verify
         run: |
-          cmake --build build-release-artifact --parallel
-          ctest --test-dir build-release-artifact --output-on-failure
+          cmake --build build-release-artifact --parallel 4
+          ctest --test-dir build-release-artifact --output-on-failure ${{ matrix.ctest_args }}
 
       - name: Build package
-        run: cmake --build build-release-artifact --target package --parallel
+        run: cmake --build build-release-artifact --target package --parallel 4
+
+      - name: Check package platform
+        shell: bash
+        run: ls build-release-artifact/treefall-sdk-*-${{ matrix.platform }}.zip
 
       - name: Generate checksums, SBOM, and provenance
         run: >-
@@ -50,14 +77,25 @@ jobs:
           --output build-release-artifact/evidence
           build-release-artifact/treefall-sdk-*.zip
 
+      - name: Qualify evidence names by platform
+        shell: bash
+        run: |
+          cd build-release-artifact/evidence
+          mv SHA256SUMS "SHA256SUMS-${{ matrix.platform }}"
+          mv treefall-sdk.spdx.json "treefall-sdk-${{ matrix.platform }}.spdx.json"
+          mv treefall-sdk.provenance.json "treefall-sdk-${{ matrix.platform }}.provenance.json"
+
+      - name: Name release evidence artifact
+        id: artifact
+        shell: bash
+        run: echo "name=treefall-sdk-release-${GITHUB_REF_NAME//\//-}-${{ matrix.platform }}" >> "$GITHUB_OUTPUT"
+
       - name: Upload release evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
-          name: treefall-sdk-release-${{ github.ref_name }}
+          name: ${{ steps.artifact.outputs.name }}
           if-no-files-found: error
           path: |
             build-release-artifact/treefall-sdk-*.zip
             build-release-artifact/treefall-sdk-*.zip.sha256
-            build-release-artifact/evidence/SHA256SUMS
-            build-release-artifact/evidence/treefall-sdk.spdx.json
-            build-release-artifact/evidence/treefall-sdk.provenance.json
+            build-release-artifact/evidence/*

@@ -141,22 +141,6 @@ if(Python3_Interpreter_FOUND)
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_SOURCE_DIR}/tools/version_contract.py
       --check)
-
-  add_test(NAME suite_manifest
-    COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_SOURCE_DIR}/tools/suite.py
-      validate
-      --json)
-  add_test(NAME suite_affected
-    COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_SOURCE_DIR}/tools/suite.py
-      affected
-      shmui
-      --json)
-  add_test(NAME suite_tool_unit
-    COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_SOURCE_DIR}/tests/suite_test.py)
-  set_tests_properties(suite_tool_unit PROPERTIES LABELS "fast;unit")
 endif()
 
 # Session tests (including Scene Manager)
@@ -198,6 +182,14 @@ add_test(NAME cmake_native_backend_disable
     -DMATRIX_MODE=native
     -P ${CMAKE_SOURCE_DIR}/tests/cmake/run_audio_backend_matrix.cmake)
 set_tests_properties(cmake_native_backend_disable
+  PROPERTIES LABELS "extended;package")
+
+add_test(NAME cmake_treefall_option_spellings
+  COMMAND ${CMAKE_COMMAND}
+    -Dsdk_source_dir=${CMAKE_SOURCE_DIR}
+    -Dbinary_dir=${CMAKE_BINARY_DIR}/tests/treefall_option_spellings_build
+    -P ${CMAKE_SOURCE_DIR}/tests/cmake/run_treefall_option_spellings.cmake)
+set_tests_properties(cmake_treefall_option_spellings
   PROPERTIES LABELS "extended;package")
 
 add_test(NAME cmake_find_package

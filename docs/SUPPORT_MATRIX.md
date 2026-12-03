@@ -5,7 +5,8 @@
 **Public product identity:** Treefall SDK. The technical CMake project remains
 `orpheus`, so the SDK version is generated from `project(orpheus VERSION ...)`
 in the root `CMakeLists.txt`. Run `python3 tools/version_contract.py --check`
-to verify the repository claims.
+to verify the repository claims. Documentation uses Treefall spellings; the
+Orpheus names are the frozen compatibility identity for C ABI 1.x.
 
 ## Release tiers
 
@@ -36,7 +37,7 @@ backend-specific conformance and real-device acceptance record.
   surfaces.
 - Linux exposes Dummy only; no production ALSA, JACK, or PipeWire provider is
   claimed.
-- `ORPHEUS_ENABLE_AUDIO_CALLBACK_TIMING` defaults OFF. Timing diagnostics are
+- `TREEFALL_ENABLE_AUDIO_CALLBACK_TIMING` defaults OFF. Timing diagnostics are
   compiled and executed only when explicitly enabled and a monitor is attached.
 - WASAPI accepts only the requested output-channel count. A mix/closest format
   with another count returns `InvalidParameter` rather than silently changing
@@ -58,7 +59,7 @@ to required CI.
 
 The machine-readable manifest is installed at `share/orpheus/installed-targets.json`;
 Treefall package discovery provides the same physical targets under the
-`Treefall::` compatibility namespace. Stable targets for supported host-neutral
+`Treefall::` namespace. Stable targets for supported host-neutral
 scenarios are:
 
 - `Orpheus::core` / `Treefall::core`
@@ -69,8 +70,8 @@ scenarios are:
 - `Orpheus::routing` / `Treefall::routing`
 - `Orpheus::transport` / `Treefall::transport`
 
-Existing `OrpheusSDK` package configuration remains supported; new integrations
-may discover `TreefallSDK`. These names do not create a second binary graph.
+Integrations discover `TreefallSDK`; the `OrpheusSDK` package configuration
+remains supported. These names do not create a second binary graph.
 Platform and optional targets appear only when their build feature and
 dependencies are enabled. Consumers must not infer availability from the
 operating system; they must test the CMake target or query the driver capability
@@ -79,7 +80,7 @@ API.
 ## Linux backend decision
 
 ALSA, JACK, and PipeWire are distinct providers, not interchangeable labels for a
-generic Linux backend. Orpheus currently ships none of them and therefore claims
+generic Linux backend. The SDK currently ships none of them and therefore claims
 only host-neutral core/package support on Linux. The first provider must land
 behind its own CMake target and capability identity, then pass the common device
 conformance contract: truthful enumeration, selected-device open, negotiated
@@ -97,7 +98,7 @@ Windows CI is compile/package conformance only and cannot promote the backend.
 ## Known unavailable capabilities
 
 - No Linux production device backend is shipped. ALSA, JACK, and PipeWire remain
-  separate future capabilities; Orpheus does not advertise a generic Linux driver.
+  separate future capabilities; the SDK does not advertise a generic Linux driver.
 - WASAPI shared-mode enumeration, requested-format negotiation, callback playback,
   and negotiated rate/buffer reporting are implemented and required to compile in
   Windows CI. Promotion from release candidate to Supported is blocked until the
