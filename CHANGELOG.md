@@ -286,6 +286,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   target facades have been removed from the public SDK. ShmUI is now consumed
   directly by child applications from `boot-industries/shmui` with zero SDK
   dependency on ShmUI or JUCE.
+- `packages/occ-app-platform/` and the in-tree Wave Finder smoke-test shell
+  (`apps/wave-finder/`) have been removed, together with the
+  `ORPHEUS_ENABLE_APP_WAVE_FINDER` option and the `wave-finder-debug` and
+  `all-apps-debug` presets. Applications own their application packages; an
+  application that built `occ-app-platform` from an SDK checkout must carry the
+  package itself. It was last present at commit
+  `f08c86ab758fd253e731c5baaeea31cc97310e1b`.
 
 ### Fixed
 

@@ -539,11 +539,10 @@ The Treefall SDK provides deterministic session/transport control for profession
 
 ```
 ├── adapters/           # Host integrations (minhost CLI, REAPER extension)
-├── apps/               # In-tree apps (wave-finder smoke shell, juce-demo-host)
+├── apps/               # In-tree demo (juce-demo-host)
 ├── cmake/              # CMake helper modules and compiler policies
-├── docs/               # Architecture, roadmaps, API reference, ORP documents
+├── docs/               # Support matrix and realtime audit
 ├── include/            # Public C++ headers (install these with your app)
-├── packages/           # Shared C++ app packages (occ-app-platform)
 ├── src/                # Core library implementation (C++20)
 │   ├── core/           # Transport, routing, audio I/O, session
 │   └── platform/       # Platform-specific drivers (CoreAudio, WASAPI, ASIO)
@@ -553,10 +552,6 @@ The Treefall SDK provides deterministic session/transport control for profession
 
 **Package status (one authoritative sentence each):**
 
-- `packages/occ-app-platform` — **active**, source-only C++ helpers for session
-  recovery, preferences and health telemetry. Clip Composer builds this target
-  from its SDK submodule and supplies JUCE and SQLite; the installed SDK
-  package does not export it.
 - ShmUI is a separate private source tree. Its native consumers supply JUCE and
   add ShmUI's `juce/` subdirectory directly; the Treefall SDK neither builds nor
   exports ShmUI.
@@ -802,14 +797,6 @@ The Treefall SDK provides the foundation for a family of professional audio appl
   SDK as a git submodule; exercises the SDK's host-neutral routing matrix,
   readers, CoreAudio directional input capture, capture telemetry, and
   allocation-free trigger voice.
-
-### Orpheus Wave Finder (in-tree)
-
-**App-platform smoke-test shell** (`apps/wave-finder/`)
-
-- **Status:** In-tree development shell exercising `packages/occ-app-platform`.
-  Note: this is NOT the real FreqFinder analyzer, which lives in its own
-  external repo (`~/dev/freqfinder`).
 
 ### Orpheus FX Engine
 

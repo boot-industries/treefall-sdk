@@ -200,15 +200,13 @@ Treefall is organized into distinct layers, each with clear responsibilities:
 
 ```mermaid
 graph TD
-    A[External apps: Clip Composer, FourTrack, FreqFinder] --> B[Adapters: REAPER, minhost]
-    A --> C[Shared app package: occ-app-platform]
+    A[Applications] --> B[Adapters: REAPER, minhost]
+    A --> D
     B --> D[Core SDK: Transport, Session, Audio I/O]
-    C --> D
     D --> E[Platform: CoreAudio, WASAPI, ALSA, libsndfile]
 
     style A fill:#4a9eff
     style B fill:#ffa94a
-    style C fill:#9eff4a
     style D fill:#ff4a9e
     style E fill:#4aff9e
 ```
@@ -217,15 +215,7 @@ graph TD
 
 - **Core SDK** (`src/`, `include/`) – Minimal, deterministic primitives. No UI, no network, no host assumptions.
 - **Adapters** (`adapters/`) – Optional, platform-specific integrations. Thin wrappers around core SDK.
-- **Shared app packages** (`packages/`) – Active C++ building block for
-  downstream applications: `occ-app-platform` (session recovery, preferences,
-  health telemetry). Not part of the core SDK libraries. The former
-  `shmui-juce` package has been decoupled to `boot-industries/shmui` per
-  SHM028/SHM029; the former TypeScript driver layer is archived.
-- **In-tree apps** (`apps/`) – `wave-finder` (app-platform smoke-test shell)
-  and `juce-demo-host` (JUCE demo host). Production applications — Clip
-  Composer, FourTrack, FreqFinder — live in their own repositories and consume
-  the SDK as a git submodule.
+- **In-tree demo** (`apps/juce-demo-host`) – JUCE demo host for integration experiments. Applications built on the SDK live in their own repositories.
 
 ---
 
@@ -338,32 +328,12 @@ active contract.
 
 ---
 
-## Shared App Packages (`packages/`)
+## Layers this repository does not contain
 
-The `packages/` directory contains **active C++ building blocks** shared
-by downstream applications (they are consumed through each app repo's SDK
-submodule):
-
-### `occ-app-platform`
-
-Application-platform helpers extracted from Clip Composer for reuse: session
-recovery/autosave scaffolding, preferences persistence, and realtime health
-telemetry surfaces. Exercised in-tree by the `apps/wave-finder` smoke shell.
-
-### Decoupled ShmUI UI components
-
-The former `packages/shmui-juce` UI component package has been decoupled to
-its independent private repository `boot-industries/shmui` per SHM028/SHM029.
-Downstream applications consume ShmUI directly; the SDK core remains 100%
-UI-free and JUCE-free.
-
-### Archived TypeScript driver layer
-
-The former JavaScript/TypeScript driver packages (`@orpheus/engine-service`,
-`@orpheus/engine-native`, `@orpheus/engine-wasm`, `@orpheus/client`) and the
-JSON contract system built for them (ORP068 Phases 1-2) were **archived** when
-the project refocused on the C++ SDK. They are not in the tree; the current
-documentation index records the remaining SDK contracts.
+The SDK ships no UI components and no application packages. The former
+`packages/` tree (a JUCE UI component package and an application-platform
+helper package) and the former TypeScript driver packages are not part of
+this repository. Applications own those layers.
 
 ---
 
@@ -427,54 +397,7 @@ See [Threading Model](#threading-model) section below for full details.
 
 ## Applications (`apps/`)
 
-The `apps/` directory contains **in-tree development apps only**:
-
-- **`apps/wave-finder/`** – app-platform smoke-test shell exercising
-  `packages/occ-app-platform`. (This is NOT the real FreqFinder analyzer,
-  which lives in its own external repository.)
-- **`apps/juce-demo-host/`** – JUCE demo host for SDK integration
-  experiments (`ORPHEUS_ENABLE_APP_JUCE_HOST=ON`).
-
-**Production applications are external consumers** that vendor this SDK as a
-git submodule and bump the pin to pick up SDK changes:
-
-- **Clip Composer** ([`chrislyons/clip-composer`](https://github.com/chrislyons/clip-composer))
-- **FourTrack** (`chrislyons/fourtrack`)
-- **FreqFinder** (`~/dev/freqfinder`)
-
-### Orpheus Clip Composer (OCC) — external repo
-
-**Status:** extracted from this repo's former `apps/clip-composer/`
-subdirectory on 2026-07-09. Its build, CI, and OCC documentation live in the
-Clip Composer repository; the archival reference is retained as local provenance.
-
-Professional soundboard application for broadcast, theater, and live performance.
-
-**Architecture:**
-
-- **Framework** – JUCE 8.0.4 for cross-platform UI
-- **Audio Engine** – Direct integration with `ITransportController`
-- **Platform Driver** – CoreAudio (macOS native)
-- **Session Format** – JSON with metadata persistence
-
-**Key Features:**
-
-- 48-button clip grid with 8 tabs (384 total clips)
-- Loop playback with sample-accurate restart
-- Fade IN/OUT processing (3 curve types)
-- Audio Settings Dialog (device, sample rate, buffer)
-- Edit Dialog with waveform display and preview
-- Broadcast-safe audio thread
-
-**Performance:** <15% CPU with 8 clips, ~100MB memory, 10.7ms latency
-
-**Documentation:** `docs/occ/` in the Clip Composer repo (not here)
-
-### Orpheus FX Engine (Planned)
-
-LLM-powered effects processing and creative workflows.
-
-**Status:** Planned — not yet started
+The `apps/` directory contains one in-tree development app, `apps/juce-demo-host/`, a JUCE demo host for SDK integration experiments (`ORPHEUS_ENABLE_APP_JUCE_HOST=ON`). Production applications are external consumers that pin this SDK as a source submodule or use the installed package.
 
 ---
 
@@ -660,9 +583,6 @@ own threading contracts.
 ```sh
 # Minimal build (core + minhost)
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-
-# With the in-tree Wave Finder smoke-test shell
-cmake -S . -B build -DORPHEUS_ENABLE_APP_WAVE_FINDER=ON
 
 # With the JUCE demo host
 cmake -S . -B build -DORPHEUS_ENABLE_APP_JUCE_HOST=ON
