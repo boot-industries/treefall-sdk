@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 
 namespace orpheus {
 
@@ -217,11 +216,6 @@ ChannelFormat ChannelFormat::Custom(uint8_t numChannels) {
 // ============================================================================
 
 void MixMatrix::apply(const float* const* input, float** output, size_t num_frames) const {
-  // Clear output buffers first
-  for (uint8_t out_ch = 0; out_ch < output_channels; ++out_ch) {
-    std::memset(output[out_ch], 0, num_frames * sizeof(float));
-  }
-
   // Apply matrix: output[out] = sum(input[in] * coeff[out][in])
   for (size_t frame = 0; frame < num_frames; ++frame) {
     for (uint8_t out_ch = 0; out_ch < output_channels; ++out_ch) {
