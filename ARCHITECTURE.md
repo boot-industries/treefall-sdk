@@ -3,7 +3,7 @@
 # Architecture Overview
 
 **Document Version:** 2.1
-**Last Updated:** November 28, 2026
+**Last Updated:** December 3, 2026
 **Status:** Authoritative
 
 Treefall is a professional audio SDK built around a deterministic, host-neutral C++20 core library with optional adapter layers for different integration scenarios. “Orpheus” remains the native-library, executable, and canonical C++ compatibility identity. The architecture prioritizes offline-first operation, sample-accurate determinism, and broadcast-safe real-time processing.
@@ -203,7 +203,7 @@ graph TD
     A[Applications] --> B[Adapters: REAPER, minhost]
     A --> D
     B --> D[Core SDK: Transport, Session, Audio I/O]
-    D --> E[Platform: CoreAudio, WASAPI, ALSA, libsndfile]
+    D --> E[Platform: CoreAudio, WASAPI, libsndfile]
 
     style A fill:#4a9eff
     style B fill:#ffa94a
@@ -304,21 +304,20 @@ Version compatibility helpers:
 
 **File:** `include/orpheus/abi_version.h`
 
-#### 7. ORP134 Platform Primitives (2026-07-09)
+#### 7. Platform Primitives (2026-07-09)
 
-Additive public surfaces from the hardening program are recorded in local ORP
-engineering provenance; the tracked public headers and support matrix are the
-active contract.
+Additive public surfaces from the hardening program; the tracked public headers
+and support matrix are the active contract.
 
 - **Clip sources** (`src/core/transport/clip_source.h`, internal) – prepared/
-  streaming PCM views; the audio thread no longer reads files (ORP134 G1)
+  streaming PCM views; the audio thread no longer reads files
 - **Identity & time** (`identity.h`, `time_domain.h`, `media_model.h`) –
-  stable IDs, sample-canonical time, media/launcher aggregates (G2)
+  stable IDs, sample-canonical time, media/launcher aggregates
 - **Graph seam** (`audio_graph.h`) – neutral routing vocabulary + soundboard
-  facade over the existing matrix (G3)
-- **File writer** (`audio_file_writer.h`) – WAV/AIFF/FLAC encoding (G5, FTR007)
-- **Analysis facade** (`audio_analysis.h`) – FFT/STFT + LUFS/waveform wrappers (G6)
-- **Capture plumbing** (`audio_input.h`) – lock-free input ring + stream contract (G7)
+  facade over the existing matrix
+- **File writer** (`audio_file_writer.h`) – WAV/AIFF/FLAC encoding
+- **Analysis facade** (`audio_analysis.h`) – FFT/STFT + LUFS/waveform wrappers
+- **Capture plumbing** (`audio_input.h`) – lock-free input ring + stream contract
 
 ### Build Artifacts
 
@@ -554,7 +553,7 @@ own threading contracts.
 
 **Audio → UI Thread:**
 
-- Lock-free SPSC event queue carrying POD `TransportEvent`s (ORP133 G1) — no
+- Lock-free SPSC event queue carrying POD `TransportEvent`s — no
   `std::function` on the audio thread. `processCallbacks()` translates events
   into `ITransportCallback` virtuals (`onClipStarted`, `onClipStopped`,
   `onClipLooped`, `onClipRestarted`, `onClipSeeked`, `onBufferUnderrun` and its
@@ -603,7 +602,6 @@ cmake -S . -B build -DORPHEUS_ENABLE_REALTIME=OFF
 
 - **clang-format** – Enforces code style (CI gate)
 - **clang-tidy** – Static analysis (recommended, not CI gate)
-- **Doxygen** – API documentation generation
 
 ### CI/CD Pipeline
 
@@ -628,7 +626,7 @@ cmake -S . -B build -DORPHEUS_ENABLE_REALTIME=OFF
 
 ---
 
-## ORP109 SDK Enhancements
+## SDK Enhancements (November 2025)
 
 **Added:** 2025-11-11
 **Status:** Complete, production-ready
@@ -783,7 +781,7 @@ Treefall SDK has been extended with 7 major features for professional workflows:
 
 ---
 
-### Performance Impact (ORP109)
+### Performance Impact
 
 **Memory Overhead:**
 
@@ -808,7 +806,7 @@ Treefall SDK has been extended with 7 major features for professional workflows:
 
 ## Future Architecture (Post v1.0)
 
-### MIDI Control Surface Support (ORP109 Phase 4)
+### MIDI Control Surface Support
 
 **Planned Features:**
 
@@ -821,7 +819,7 @@ Treefall SDK has been extended with 7 major features for professional workflows:
 
 ---
 
-### Timecode Sync (ORP109 Phase 5)
+### Timecode Sync
 
 **Planned Features:**
 
@@ -842,12 +840,6 @@ Treefall SDK has been extended with 7 major features for professional workflows:
 ### Current Contracts
 
 - Installed public headers and CMake package fixtures define the shipped API.
-- Historical route handoffs and ORP contract records remain local provenance;
-  they are intentionally not linked and are not required for a public checkout.
-
-### Application Documentation
-
-- [Clip Composer repo](https://github.com/boot-industries/clip-composer) – application source, OCC docs, and release history (external)
 
 ### Developer Tools
 
@@ -858,4 +850,4 @@ Treefall SDK has been extended with 7 major features for professional workflows:
 **Document Status:** Authoritative
 **Maintained By:** SDK Core Team
 **Next Review:** After v1.0.0 stable release
-**Last Updated:** November 28, 2026
+**Last Updated:** December 3, 2026

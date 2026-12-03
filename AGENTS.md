@@ -190,8 +190,8 @@ callbacks through allocating wrappers, or execute unbounded work.
 
 ## ShmUI private source boundary
 
-ShmUI is an independent private component library owned by `boot-industries/shmui`
-per SHM028/SHM029. It is consumed directly by child applications (`freqfinder`,
+ShmUI is an independent private component library (SHM028/SHM029). It is
+consumed directly by child applications (`freqfinder`,
 `fourtrack`, `clip-composer`) via direct source trees, generated token
 artifacts, or application-level submodules.
 

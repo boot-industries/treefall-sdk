@@ -126,7 +126,7 @@ about realtime safety and architecture contracts, not micro-optimizing DSP.
 
 ### Local resilience measurements
 
-Host: Cloudkicker, Apple M2 Pro / Mac14,9, arm64, Darwin 25.5.0.
+Host: Apple M2 Pro / Mac14,9, arm64, Darwin 25.5.0.
 Compiler: Apple LLVM 21.0.0 (`clang-2100.0.123.102`). Base revision:
 `e34c81b02` plus the resilience working changes. Debug checks passed five
 selected CTest gates (37.12 s) and all four synthetic CoreAudio prime fixtures;
@@ -262,7 +262,7 @@ temporal-coherence acceptance are still unqualified.
 ## Integrated Local Checks and External Gates
 
 Base revision `15e26480d` plus qualification working changes; same attributed
-Cloudkicker/M2 Pro/Apple LLVM host above. Native Debug build completed.
+M2 Pro/Apple LLVM host above. Native Debug build completed.
 
 | Evidence | Observed result |
 |---|---|
@@ -369,10 +369,10 @@ temporal-coherence acceptance remain separate release/support-promotion gates.
 ## Current Gates
 
 - `ctest -R realtime_static_audit` runs `tools/realtime_audit.py
-  --fail-known-debt` — the STRICT in-repo gate. Since the ORP134 G1
+  --fail-known-debt` — the STRICT in-repo gate. Since the
   streaming-reader migration, the transport render path performs no file
   reads/seeks, so any reintroduced audio-thread read is a hard CI failure.
-- The runtime side is enforced by `realtime_harness_test` (ORP136 §2.2):
+- The runtime side is enforced by `realtime_harness_test`:
   allocation hooks + `/proc/self/io` sampling prove zero allocations and zero
   media I/O across multi-clip `processAudio()` stress runs, and that streaming
   cache misses emit silence + `BufferUnderrun` instead of blocking.
@@ -389,7 +389,7 @@ temporal-coherence acceptance remain separate release/support-promotion gates.
 
 ## Resolved Architecture Debt
 
-- **The transport render path no longer calls file readers (ORP134 G1).**
+- **The transport render path no longer calls file readers.**
   `prepareClipAudio()`/`startClip()` build an immutable realtime source on the
   control thread — whole-file PCM for short clips, a worker-fed page ring for
   long files — and `processAudio()` memcpy-reads it position-explicitly. Seek

@@ -367,49 +367,6 @@ transport->resumeClip(handle);
 transport->setOutputChannelCount(64);
 ```
 
-### 🎛️ ORP109 Professional Features
-
-**Added 2025-11-11:** Seven major features for professional workflows:
-
-```cpp
-// 1. Routing Matrix - Professional N×M audio routing
-auto routing = createClipRoutingMatrix(sessionGraph, 48000);
-routing->assignClipToGroup(clipHandle, 0);
-routing->setGroupGain(0, -3.0f);
-
-// 2. Audio Device Selection - Runtime device management
-auto driverManager = createAudioDriverManager();
-auto devices = driverManager->enumerateDevices();
-driverManager->setActiveDevice(deviceId, 48000, 512);
-
-// 3. Performance Monitoring - Real-time CPU/latency diagnostics
-auto perfMonitor = createPerformanceMonitor(sessionGraph);
-auto metrics = perfMonitor->getMetrics();
-
-// 4. Waveform Pre-Processing - Fast UI rendering
-auto reader = createAudioFileReaderExtended();
-auto waveform = reader->getWaveformData(0, duration, 800, 0);
-
-// 5. Scene/Preset System - Snapshot management
-auto sceneManager = createSceneManager(sessionGraph);
-std::string sceneId = sceneManager->captureScene("Act 1");
-
-// 6. Cue Points/Markers - In-clip navigation
-transport->addCuePoint(handle, 120000, "Verse 1", 0xFF0000FF);
-transport->seekToCuePoint(handle, 0);
-
-// 7. Multi-Channel Routing - 8-32 channel interfaces
-routing->setClipOutputBus(clipHandle, 2);  // Route to channels 5-6
-```
-
-**Features:** 7 new APIs, 23 new data structures, 165+ new tests
-**Documentation:** Active guidance is maintained in the public headers,
-`ARCHITECTURE.md`, [`SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md), and
-[`REALTIME_AUDIT.md`](docs/REALTIME_AUDIT.md); local ORP records remain explicitly
-non-public provenance.
-
----
-
 **See:** [`CHANGELOG.md`](CHANGELOG.md) for full release notes
 **Current contracts:** See the public headers, [`SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md),
 and [`REALTIME_AUDIT.md`](docs/REALTIME_AUDIT.md); release notes remain in
@@ -478,7 +435,7 @@ The Treefall SDK provides deterministic session/transport control for profession
 - **Trim points** – Sample-accurate IN/OUT boundaries
 - **Fade curves** – Linear, EqualPower, Exponential
 - **Restart/Seek** – Gap-free position control (±0 samples)
-- **Cue points** – In-clip markers with seek-to-cue (ORP109)
+- **Cue points** – In-clip markers with seek-to-cue
 
 ### Audio I/O
 
@@ -496,24 +453,24 @@ The Treefall SDK provides deterministic session/transport control for profession
   allocating media objects; separately probe actual file headers on a background thread.
 - **Dummy driver** – Timed device-loop simulation for testing, not the offline seam.
 - **Device selection** – Direction-specific stable input/output IDs; persistent
-  CoreAudio DeviceUIDs and owned duplex aggregates (ORP155)
+  CoreAudio DeviceUIDs and owned duplex aggregates
 - **Capture and rate diagnostics** – Factory-visible saturating input-render
   failure telemetry plus runtime nominal-rate recovery/reinitialization
-  outcomes (ORP155, ORP128)
+  outcomes
 
 ### Routing & Mixing
 
 - **Routing matrix** – Professional N×M routing with aggregate and logical
-  lane metering, and bounded schema-3 telemetry (ORP109, ORP257)
-- **Multi-channel** – Support for 2-32 channel configurations (ORP109)
+  lane metering, and bounded schema-4 telemetry
+- **Multi-channel** – Routing to up to 64 output channels (`kRoutingMaxOutputs`)
 - **Clip Groups** – 4 Clip Groups → Master (simplified API for OCC)
 
 ### Performance & Diagnostics
 
-- **Performance monitoring** – Real-time CPU/latency/underrun tracking (ORP109)
+- **Performance monitoring** – Real-time CPU/latency/underrun tracking
 - **Routing-level metering** – Sample/RMS/SDK true-peak lanes plus the
   retained legacy routing LUFS proxy; standalone K-weighted loudness analysis
-  is a separate control/offline facility (ORP257)
+  is a separate control/offline facility
 - **Callback timing histogram** – Opt-in jitter profiling; disabled by default
   (`ORPHEUS_ENABLE_AUDIO_CALLBACK_TIMING=OFF`) and active only with an attached
   performance monitor
@@ -522,7 +479,7 @@ The Treefall SDK provides deterministic session/transport control for profession
 
 ### Workflow Management
 
-- **Scene/Preset system** – Lightweight snapshot management (ORP109)
+- **Scene/Preset system** – Lightweight snapshot management
 - **Session JSON** – Human-readable format with metadata persistence
 - **Metadata persistence** – Clip settings survive stop/start cycles
 - **Stable session transactions** – Stable-ID edits, rollback, revisioned change sets, and pointer-free snapshots
@@ -533,7 +490,7 @@ The Treefall SDK provides deterministic session/transport control for profession
 - **Session graphs** – Tempo maps, clip grids, metadata storage
 - **ABI negotiation** – Deterministic host/plugin compatibility
 - **Click-track rendering** – Via minhost CLI adapter
-- **Comprehensive tests** – 270+ unit tests (165+ ORP109), AddressSanitizer clean
+- **Comprehensive tests** – GoogleTest suites run under AddressSanitizer and UBSan in CI
 
 ## Repository Layout
 
@@ -660,64 +617,6 @@ ctest --test-dir build --output-on-failure
 - **Metadata persistence:** 10/10 tests passing
 - **Integration:** 16-clip stress test (60s, no memory leaks)
 
-## Development Workflow
-
-### Multi-Instance Development
-
-This repository supports running multiple Claude Code instances simultaneously for focused development:
-
-#### SDK Instance (Core Library Development)
-
-**Working Directory:** `~/dev/orpheus-sdk` (repository root)
-
-**Focus:** C++ core library, cross-platform packages, SDK-level infrastructure
-
-**Start Instance:**
-
-```bash
-cd ~/dev/orpheus-sdk
-claude-code
-```
-
-**Use For:**
-
-- Core library changes (`src/`, `include/`)
-- Transport, routing, session management
-- SDK-level tests and benchmarks
-- Cross-platform compatibility
-- Documentation in tracked public guidance (`ARCHITECTURE.md`, `docs/`); local ORP records are not required.
-
-#### Clip Composer Instance (Application Development)
-
-**Clip Composer is an external downstream repository** —
-[`chrislyons/clip-composer`](https://github.com/chrislyons/clip-composer)
-(local checkout: `~/dev/clip-composer`). It consumes this SDK as a git
-submodule at `third_party/orpheus-sdk`. The former in-tree
-`apps/clip-composer/` subdirectory was archived on 2026-07-09; the archival
-record is local provenance only.
-
-**Use the Clip Composer repo for:**
-
-- Application-specific features, UI components, and workflows
-- OCC documentation (`docs/occ/` in that repo)
-- App builds and CI (both live there, not here)
-
-**Use this SDK repo for:** the transport, routing, audio_io, and ABI work
-Clip Composer depends on — then bump the submodule pin in the app repo.
-
-#### When to Use Which Repo
-
-| Task                         | Repo          | Reason                    |
-| ---------------------------- | ------------- | ------------------------- |
-| Fix transport controller bug | SDK           | Core library modification |
-| Add new clip button feature  | Clip Composer | Application UI change     |
-| Update audio driver          | SDK           | Platform infrastructure   |
-| Implement session dialog     | Clip Composer | Application-specific UI   |
-| Add routing matrix test      | SDK           | Core library testing      |
-| Fix waveform display         | Clip Composer | Application UI component  |
-
-**See also:** `AGENTS.md` Multi-Instance Usage section for complete documentation
-
 ## Demo Workflows
 
 ### Standalone Demo Host
@@ -772,63 +671,22 @@ LLVM `run-clang-tidy.py` helper) on the files you want to inspect.
 
 ## Applications Built on Treefall SDK
 
-The Treefall SDK provides the foundation for a family of professional audio applications:
-
-### Orpheus Clip Composer (OCC) — external repo
-
-**Professional soundboard for broadcast, theater, and live performance**
-
-- **Repo:** [`chrislyons/clip-composer`](https://github.com/chrislyons/clip-composer)
-  — a standalone downstream repository that consumes this SDK as a git
-  submodule (`third_party/orpheus-sdk`). Extracted from this repo's former
-  `apps/clip-composer/` subdirectory on 2026-07-09 (archival record retained as
-  local provenance).
-- **Features:** Clip triggering (384 buttons, 960-slot capacity), waveform editing, multi-channel routing, operator modes, cue-bus audition
-- **Market:** Broadcast playout, theater sound design, live performance
-- **Documentation:** `docs/occ/` in the Clip Composer repo (not here)
-
-**SDK Requirements:** Real-time transport, audio drivers (CoreAudio/ASIO/WASAPI), routing matrix, performance monitor
-
-### Orpheus FourTrack — external repo
-
-**Portastudio-style multitrack recorder for macOS/iOS**
-
-- **Repo:** `chrislyons/fourtrack` (local: `~/dev/fourtrack`) — consumes this
-  SDK as a git submodule; exercises the SDK's host-neutral routing matrix,
-  readers, CoreAudio directional input capture, capture telemetry, and
-  allocation-free trigger voice.
-
-### Orpheus FX Engine
-
-**LLM-powered effects processing and creative workflows**
-
-- **Status:** Planned — not yet started
-- **Features:** DSP integration, real-time parameter automation, LLM hooks
+Applications consume the SDK as a pinned source submodule or as the installed
+`TreefallSDK` package. They are separate products with their own repositories,
+user interfaces and persistence; none of their code lives here. The in-tree
+`apps/juce-demo-host` is a demo for SDK integration experiments only.
 
 ---
 
 ## Documentation
 
-### PREFIX Registry
-
-**ORP records:** Engineering planning and handoff records are kept in a private
-companion repository, not in this repository. They are not public documentation
-links and are not required to build or consume the SDK.
-
-**OCC Docs (Clip Composer):** live in the external Clip Composer repo
-([`chrislyons/clip-composer`](https://github.com/chrislyons/clip-composer),
-`docs/occ/`) — not in this repository.
-
-Documentation follows workspace pattern `docs/<prefix>/<PREFIX><NUM>.(md|mdx)` — see the workspace `AGENTS.md` for full conventions.
-
-### Reference Documentation
-
-- [`CMakeLists.txt`](CMakeLists.txt) – adapter and optional-target build flags.
-- [`ROADMAP.md`](ROADMAP.md) – planned milestones and long-term initiatives.
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) – design considerations for the modular
-  core.
-- [Clip Composer repo](https://github.com/chrislyons/clip-composer) – Orpheus Clip Composer application + OCC documentation (external)
-- [`AGENTS.md`](AGENTS.md) – coding assistant and repository workflow guidelines
+- Integration guides: <https://docs.treefall.dev/>
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) – design and threading model.
+- [`docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md) – supported platforms, backends and installed targets.
+- [`docs/REALTIME_AUDIT.md`](docs/REALTIME_AUDIT.md) – realtime rules and evidence.
+- [`CHANGELOG.md`](CHANGELOG.md) – release notes and migration guidance.
+- [`ROADMAP.md`](ROADMAP.md) – delivered scope and open work.
+- [`AGENTS.md`](AGENTS.md) – contributor and coding-assistant rules.
 
 ## Contributing
 

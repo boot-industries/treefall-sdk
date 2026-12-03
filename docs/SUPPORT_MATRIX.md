@@ -79,7 +79,7 @@ API.
 ## Linux backend decision
 
 ALSA, JACK, and PipeWire are distinct providers, not interchangeable labels for a
-generic Linux backend. Orpheus currently ships none of them and therefore claims
+generic Linux backend. The SDK currently ships none of them and therefore claims
 only host-neutral core/package support on Linux. The first provider must land
 behind its own CMake target and capability identity, then pass the common device
 conformance contract: truthful enumeration, selected-device open, negotiated
@@ -97,7 +97,7 @@ Windows CI is compile/package conformance only and cannot promote the backend.
 ## Known unavailable capabilities
 
 - No Linux production device backend is shipped. ALSA, JACK, and PipeWire remain
-  separate future capabilities; Orpheus does not advertise a generic Linux driver.
+  separate future capabilities; the SDK does not advertise a generic Linux driver.
 - WASAPI shared-mode enumeration, requested-format negotiation, callback playback,
   and negotiated rate/buffer reporting are implemented and required to compile in
   Windows CI. Promotion from release candidate to Supported is blocked until the

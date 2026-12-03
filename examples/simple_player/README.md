@@ -168,9 +168,9 @@ For deterministic non-real-time composition, see `../offline_renderer/README.md`
 
 **For SDK documentation:**
 
-- [Quick Start Guide](../../docs/QUICK_START.md)
-- [Transport Integration Guide](../../docs/integration/TRANSPORT_INTEGRATION.md)
-- [API Reference](../../docs/api/html/index.html)
+- [Treefall SDK documentation](https://docs.treefall.dev/)
+- [`ARCHITECTURE.md`](../../ARCHITECTURE.md)
+- [`docs/SUPPORT_MATRIX.md`](../../docs/SUPPORT_MATRIX.md)
 
 ## Related Files
 

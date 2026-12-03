@@ -279,6 +279,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   block is at device sample position zero reports that position unavailable
   for that one block, and the same block carries `discontinuity=true`. This
   does not make host time unavailable; the two clocks have independent validity.
+- README, ARCHITECTURE and the support and realtime documents no longer carry
+  private record identifiers, workstation names, home-directory paths or links
+  to private application repositories. `ROADMAP.md` is rewritten as delivered
+  scope and open work without dates. Dead links in the example READMEs now
+  point at the documentation site.
 
 ### Removed
 
@@ -300,6 +305,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/validate-sdk.sh` and the TypeScript-era `tests/integration/` smoke
   tests. CI's clang-format check remains the formatting gate. The docs-path
   audit now rejects any tracked file under `.claude/` or `.codex/`.
+- The public `PROGRESS.md` session log and the unreferenced `wireframes/` tree
+  have been removed.
 
 ### Fixed
 
