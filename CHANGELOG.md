@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TREEFALL_WITH_TESTS` and `TREEFALL_SNDFILE_PROVIDER`. A `TREEFALL_` value
   seeds the physical `ORPHEUS_*`/`ORP_*` option; those spellings stay
   supported, and when a configure is given both, the `TREEFALL_` spelling wins.
+- Release packages are built for macOS arm64 as well as Linux x86_64. Each
+  platform's job publishes its zip, a `.zip.sha256`, an SPDX SBOM and a
+  provenance statement with platform-qualified names.
 - `ITransportController::pauseClip()` and `resumeClip()` pause and resume a
   clip's voices click-free. Each voice ramps to silence over a fixed 10 ms
   raised cosine (`kClipPauseRampSeconds`), holds the exact source position where

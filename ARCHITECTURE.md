@@ -633,7 +633,7 @@ cmake -S . -B build -DTREEFALL_ENABLE_REALTIME=OFF
 
 **Specialized Workflows:**
 
-- **Release artifacts** (`.github/workflows/release-artifacts.yml`) – packages Linux x86_64 on a `v*` tag with checksums, SBOM and provenance
+- **Release artifacts** (`.github/workflows/release-artifacts.yml`) – packages Linux x86_64 and macOS arm64 on a `v*` tag with checksums, SBOM and provenance
 - **WASAPI hardware acceptance** (`.github/workflows/wasapi-hardware-acceptance.yml`) – manual real-device run on a self-hosted Windows runner
 
 ### Developer Scripts

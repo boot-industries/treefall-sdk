@@ -126,6 +126,9 @@ node scripts/validate-performance.js --build-dir=build-sdk-release --config=Rele
 space-separated value is ignored, and the script falls back to its defaults
 (`build`, `Release`).
 
+Release artifacts: `release-artifacts.yml` packages Linux x86_64 and macOS
+arm64 on a `v*` tag; the GitHub release is created by hand from those artifacts.
+
 Use sanitizer, TSan, deterministic render-hash, and hardware tests when the
 changed surface requires them. Do not substitute macOS or Dummy-driver results
 for Windows or real-device evidence.
