@@ -16,11 +16,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Hosted macOS VMs deschedule the render thread (wall time far above thread CPU
+        # time), so the perf-labelled render-deadline gate runs on an idle machine
+        # instead, as AGENTS.md requires. Linux keeps it in the packaging run.
         include:
           - os: ubuntu-24.04
             platform: Linux-x86_64
+            ctest_args: ''
           - os: macos-latest
             platform: Darwin-arm64
+            ctest_args: '-LE perf'
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4
         with:
@@ -56,7 +61,7 @@ jobs:
       - name: Build and verify
         run: |
           cmake --build build-release-artifact --parallel 4
-          ctest --test-dir build-release-artifact --output-on-failure
+          ctest --test-dir build-release-artifact --output-on-failure ${{ matrix.ctest_args }}
 
       - name: Build package
         run: cmake --build build-release-artifact --target package --parallel 4
@@ -80,10 +85,15 @@ jobs:
           mv treefall-sdk.spdx.json "treefall-sdk-${{ matrix.platform }}.spdx.json"
           mv treefall-sdk.provenance.json "treefall-sdk-${{ matrix.platform }}.provenance.json"
 
+      - name: Name release evidence artifact
+        id: artifact
+        shell: bash
+        run: echo "name=treefall-sdk-release-${GITHUB_REF_NAME//\//-}-${{ matrix.platform }}" >> "$GITHUB_OUTPUT"
+
       - name: Upload release evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
-          name: treefall-sdk-release-${{ github.ref_name }}-${{ matrix.platform }}
+          name: ${{ steps.artifact.outputs.name }}
           if-no-files-found: error
           path: |
             build-release-artifact/treefall-sdk-*.zip
