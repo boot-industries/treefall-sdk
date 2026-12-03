@@ -9,6 +9,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-03
+
+Treefall SDK release; stable C ABI 1.0 is retained. Version 0.9.1 was a source
+version only and 0.9.2 was not issued, so this is the first published release
+since 0.9.0. Rebuild all C++ consumers against matching headers and libraries;
+do not mix old and new C++ binaries. This release contains source-breaking C++
+changes, each marked **Breaking** below, and raises realtime telemetry to
+schema 4. It does not change the backend support tiers in
+`docs/SUPPORT_MATRIX.md`.
+
+### Migration from 0.9.0
+
+1. Rebuild every C++ consumer and subclass: virtual methods were appended to
+   public interfaces.
+2. Clip DSP equalisation uses the parametric EQ types; see the **Breaking**
+   entry under Changed.
+3. Realtime telemetry consumers must accept schema version 4.
+4. `Orpheus::shmui_juce` and `Treefall::shmui_juce` no longer exist; consume
+   ShmUI from its own source.
+5. `IClipRoutingMatrix` and `createClipRoutingMatrix()` are removed; use
+   `IRoutingMatrix` and the transport's group routing.
+6. `RoutingConfig::solo_mode`, `dim_amount_db` and `downmix_policy` are
+   removed; delete assignments to them.
+7. An application that built `packages/occ-app-platform` from an SDK checkout
+   must carry that package itself. It was last present at commit
+   `f08c86ab758fd253e731c5baaeea31cc97310e1b`.
+8. `find_package(TreefallSDK 0.9.0)` accepts 0.9.3 under the same-minor rule
+   even though the C++ API changed; request `0.9.3` explicitly.
+
 ### Added
 
 - Every public build option has a `TREEFALL_` spelling
@@ -622,6 +651,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   support tiers, child pins and release-tag policy are unchanged.
 
 ## [0.9.1] - 2026-09-10
+
+Source version only: 0.9.1 was never tagged or published.
 
 Treefall SDK patch release; stable C ABI 1.0 is retained. Rebuild all C++
 consumers against matching SDK and ShmUI headers and libraries. This release
