@@ -55,11 +55,11 @@ jobs:
 
       - name: Build and verify
         run: |
-          cmake --build build-release-artifact --parallel
+          cmake --build build-release-artifact --parallel 4
           ctest --test-dir build-release-artifact --output-on-failure
 
       - name: Build package
-        run: cmake --build build-release-artifact --target package --parallel
+        run: cmake --build build-release-artifact --target package --parallel 4
 
       - name: Check package platform
         shell: bash
