@@ -307,6 +307,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   audit now rejects any tracked file under `.claude/` or `.codex/`.
 - The public `PROGRESS.md` session log and the unreferenced `wireframes/` tree
   have been removed.
+- The suite coordinator (`tools/suite.py`, `suite/` and its manifest and schema,
+  `tests/suite_test.py`, the `suite-coherence` workflow) has moved to the
+  private companion repository, together with the `suite_manifest`,
+  `suite_affected` and `suite_tool_unit` CTest entries. The SDK no longer
+  carries cross-repository coordination state.
 
 ### Fixed
 

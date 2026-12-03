@@ -242,7 +242,8 @@ Do not silently implement or mark these complete:
 
 - ORP170 candidate and stable promotion remain gated on the external acceptance
   records enumerated in ORP173; the observed development snapshot is not a
-  release claim.
+  release claim. The suite coordinator and its manifest live in the private
+  companion repository, not here.
 - Windows/WASAPI support promotion remains gated on the evidence in ORP143 §7.
 - Clock-domain correlation beyond the delivered plumbing. The transport carries
   the backend's device sample position, host time and discontinuity into
