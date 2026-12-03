@@ -17,7 +17,7 @@ This is the simplest possible example of using the Treefall SDK for audio playba
 
 ```bash
 cd /path/to/treefall-sdk
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DORPHEUS_BUILD_EXAMPLES=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTREEFALL_BUILD_EXAMPLES=ON
 cmake --build build --target simple_player
 ```
 

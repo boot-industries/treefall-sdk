@@ -50,17 +50,18 @@ foreach(SDK_METADATA_BRAND orpheus treefall)
 endforeach()
 
 set(ORPHEUS_ROOT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+include(${ORPHEUS_ROOT_SOURCE_DIR}/cmake/TreefallOptions.cmake)
 
-option(ORP_WITH_TESTS "Build Orpheus tests" ON)
+option(ORP_WITH_TESTS "Build Treefall SDK tests" ON)
 option(ORPHEUS_ENABLE_EXTENDED_TESTS
   "Build package, hardware, and stress tests in addition to the fast suite" ON)
-option(ORPHEUS_ENABLE_ADAPTERS "Build Orpheus host adapters" ON)
+option(ORPHEUS_ENABLE_ADAPTERS "Build Treefall SDK host adapters" ON)
 option(ORPHEUS_ENABLE_ADAPTER_MINHOST "Build the minimal host adapter" ON)
 option(ORPHEUS_ENABLE_ADAPTER_REAPER "Build the REAPER adapter" OFF)
-option(ORPHEUS_ENABLE_APP_JUCE_HOST "Build the Orpheus JUCE demo host" OFF)
+option(ORPHEUS_ENABLE_APP_JUCE_HOST "Build the JUCE demo host" OFF)
 option(ORPHEUS_BUILD_EXAMPLES "Build Treefall SDK example applications" OFF)
 option(ENABLE_LTO "Enable interprocedural optimization" OFF)
-option(ORP_BUILD_SHARED_CORE "Build Orpheus ABI libraries as shared" OFF)
+option(ORP_BUILD_SHARED_CORE "Build the C ABI libraries as shared" OFF)
 option(ORP_BUILD_ABI_DYNAMIC "Build shared core libs for abi_link test" ON)
 
 # M2: Real-time infrastructure options

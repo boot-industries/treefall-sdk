@@ -1,6 +1,6 @@
-# Orpheus Minhost CLI
+# Treefall Minhost CLI
 
-`orpheus_minhost` is a lightweight host harness that exercises the public Orpheus
+`orpheus_minhost` is a lightweight host harness that exercises the public
 session ABI. It can load a session JSON file, render metronome clicks and track
 stems, or drive a simple transport simulation without relying on a specific DAW.
 

@@ -18,7 +18,7 @@ This example shows how to use the Treefall SDK for real-time multi-clip triggeri
 
 ```bash
 cd /path/to/treefall-sdk
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DORPHEUS_BUILD_EXAMPLES=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTREEFALL_BUILD_EXAMPLES=ON
 cmake --build build --target multi_clip_trigger
 ```
 

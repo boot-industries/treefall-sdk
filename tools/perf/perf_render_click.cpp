@@ -25,7 +25,7 @@ int main() {
   const double tempo = 120.0;
   const std::uint32_t bars = 4;
 
-  std::cout << "Orpheus render_click performance" << std::endl;
+  std::cout << "Treefall render_click performance" << std::endl;
   for (const auto rate : sample_rates) {
     const fs::path output =
         fs::temp_directory_path() / ("orpheus_perf_" + std::to_string(rate) + ".wav");

@@ -4,15 +4,11 @@
 
 **Professional audio SDK for broadcast, live performance, and DAW applications**
 
-**Treefall SDK** is the current name of this host-neutral C++20 audio SDK; it
-was formerly the **Orpheus SDK**. The GitHub repository was renamed to match
-and the earlier `chrislyons/orpheus-sdk` slug still resolves. Native library,
-executable, and package names and the canonical `orpheus` C++ namespace remain
-technical compatibility identities, so the rename itself requires no consumer
-source, build, or binary change. That claim covers the rename only. Independently
-of it, the appended C++ virtual extension means every C++ consumer and subclass
-must be rebuilt against the matching headers, as described under
-"Compatibility names" below.
+**Treefall SDK** is a host-neutral C++20 audio SDK, formerly the **Orpheus SDK**.
+Integrations use Treefall names (`TreefallSDK`, `Treefall::`, `<treefall/...>`,
+`treefall::`). The Orpheus names remain supported and are described under
+"Compatibility names" below; the earlier `chrislyons/orpheus-sdk` repository
+slug still resolves.
 Treefall provides deterministic session/transport control, sample-accurate clip
 playback, and real-time audio infrastructure.
 
@@ -81,24 +77,30 @@ in the audit's target table in the same change.
 
 ## Compatibility names
 
-The installed package is available as both `TreefallSDK` and `OrpheusSDK`, and
-both discovery paths expose the same underlying libraries. New integrations may
-use `Treefall::` targets, `include/treefall/...` forwarding headers, and
-`treefall` as the C++ namespace alias. Existing `Orpheus::` targets,
-`include/orpheus/...` headers, and the `orpheus` namespace remain supported.
+Treefall is the name of every surface an integrator types: the `TreefallSDK`
+CMake package, `Treefall::` targets, `<treefall/...>` headers, the `treefall`
+C++ namespace, `TREEFALL_*` macros and build options, and the `treefall_*` C
+entry points. Documentation and examples use these spellings.
 
-The C ABI remains version 1.0. Treefall C typedefs, `TREEFALL_*` macros, and
-`treefall_*` ABI/error/logger/telemetry wrappers are additive entry points over
-the existing tables and state; old `orpheus_*` names and layouts remain
-available. An appended C++ virtual extension preserves source compatibility for
-recompiled implementations, but every C++ consumer and subclass must be
-rebuilt against the matching headers. No legacy surface has a removal date;
-removal requires a separately approved major migration.
+Orpheus is the frozen technical identity underneath. The `OrpheusSDK` package,
+`Orpheus::` targets, `<orpheus/...>` headers, the `orpheus` namespace,
+`ORPHEUS_*` and `ORP_*` options and macros, the `orpheus_*` C exports, and the
+`liborpheus_*` library and `orpheus_*` executable file names stay supported and
+unchanged for every C ABI 1.x release. Both spellings resolve to the same
+libraries, types, tables and state and may be mixed in one program. When a
+build is given both spellings of an option, the `TREEFALL_` spelling wins.
 
-The checkout directory is local and need not match the product name: existing
-worktrees may still be named `orpheus-sdk`, while the clone command above
-creates `treefall-sdk`. The root CMake project remains
-`project(orpheus VERSION ...)` for compatibility.
+This is the end state for ABI 1.x, not a transition: no Orpheus name is
+deprecated and none has a removal date. Making Treefall the physical name of
+the namespace, headers, targets and binaries is deferred to a future ABI 2.0
+migration, which needs separate approval and a consumer migration path.
+
+The C ABI remains version 1.0. An appended C++ virtual extension preserves
+source compatibility for recompiled implementations, but every C++ consumer
+and subclass must be rebuilt against the matching headers.
+
+The checkout directory is local and need not match the product name. The root
+CMake project remains `project(orpheus VERSION ...)`.
 
 ### C ABI 1.x compatibility contract and known limitation
 
@@ -136,28 +138,20 @@ find_package(TreefallSDK CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE Treefall::diagnostics Treefall::audio_utils)
 ```
 
-The legacy spelling remains equivalent:
-
-```cmake
-find_package(OrpheusSDK CONFIG REQUIRED)
-target_link_libraries(my_app PRIVATE Orpheus::diagnostics Orpheus::audio_utils)
-```
-
-- `Treefall::diagnostics` (also `Orpheus::diagnostics`) exposes
+- `Treefall::diagnostics` exposes
   `performance_monitor.h` and `loudness_meter.h`. Use
   `createStandalonePerformanceMonitor()` when no `SessionGraph` is involved.
   `latencyMs` is estimated callback-buffer duration, not measured route latency;
   use complete directional route data for measured terms. Metrics are independent
   aggregates. Peak reset takes effect on the next callback, not while idle.
-- `Treefall::audio_utils` (also `Orpheus::audio_utils`) exposes file I/O and
+- `Treefall::audio_utils` exposes file I/O and
   format-conversion helpers plus `trigger_voice.h`, the allocation-free one-shot
   voice utility used by host-owned sequencers and generated tracks.
 
 ## Session I/O and Stable Ownership
 
-Link `Treefall::core` (equivalently `Orpheus::core`) for
-`<treefall/session_io.h>` or `<orpheus/session_io.h>`. The unchanged
-`orpheus::core::session_json` namespace provides parsing, serialization, save,
+Link `Treefall::core` for `<treefall/session_io.h>`. The
+`treefall::core::session_json` namespace provides parsing, serialization, save,
 load, and recovery contracts. The former private `json_io.h` is not an installed
 consumer header. Loading an unsupported future primary schema is a hard error,
 not permission to recover an older backup; missing or corrupt primary documents
@@ -165,7 +159,7 @@ remain recoverable under the existing recovery API.
 
 Session input and serialized output are limited to 64 MiB. JSON parsing also
 defaults to depth 64, 1,000,000 value nodes, 1,024 members per object and 65,536
-elements per array; `<orpheus/json.hpp>` exposes `JsonParseLimits` for direct
+elements per array; `<treefall/json.hpp>` exposes `JsonParseLimits` for direct
 parser callers. Exceeding a limit is an error, never truncation. Serialization
 rejects documents outside the loader's limits before save replaces an existing
 document. Parsing, serialization and transaction setup remain control-thread
@@ -210,21 +204,21 @@ persistent HAL DeviceUID values; an empty identifier selects only that
 direction's current system default.
 
 ```cpp
-orpheus::AudioDriverConfig audio;
+treefall::AudioDriverConfig audio;
 audio.input_device_id = selectedInputUID;
 audio.output_device_id = selectedOutputUID;
 audio.num_inputs = 2;
 audio.num_outputs = 2;
 
-auto driver = orpheus::createCoreAudioDriver();
-if (driver->initialize(audio) == orpheus::SessionGraphError::OK) {
+auto driver = treefall::createCoreAudioDriver();
+if (driver->initialize(audio) == treefall::SessionGraphError::OK) {
   const auto io = driver->getTelemetry();
   // io.input_render_failures distinguishes capture failure from real silence.
 
   const auto start_error = driver->start(callback);
-  if (start_error != orpheus::SessionGraphError::OK) {
+  if (start_error != treefall::SessionGraphError::OK) {
     const auto failed_io = driver->getTelemetry();
-    if (failed_io.route_outcome == orpheus::AudioRouteRuntimeOutcome::BackendFailure &&
+    if (failed_io.route_outcome == treefall::AudioRouteRuntimeOutcome::BackendFailure &&
         failed_io.route_backend_error != 0) {
       // failed_io.route_backend_error is the platform-native start status.
     }
@@ -440,7 +434,7 @@ The Treefall SDK provides deterministic session/transport control for profession
 ### Audio I/O
 
 - **Audio file reader** – WAV/AIFF/FLAC via libsndfile. The
-  `ORPHEUS_SNDFILE_PROVIDER=Auto|SndFile|PkgConfig|None` CMake choice resolves
+  `TREEFALL_SNDFILE_PROVIDER=Auto|SndFile|PkgConfig|None` CMake choice resolves
   one imported provider target; `None` builds dependency-free stubs and raw
   producer paths never enter installed exports.
 - **Platform drivers** – CoreAudio (supported), Dummy (supported); WASAPI and
@@ -475,7 +469,7 @@ The Treefall SDK provides deterministic session/transport control for profession
   retained legacy routing LUFS proxy; standalone K-weighted loudness analysis
   is a separate control/offline facility
 - **Callback timing histogram** – Opt-in jitter profiling; disabled by default
-  (`ORPHEUS_ENABLE_AUDIO_CALLBACK_TIMING=OFF`) and active only with an attached
+  (`TREEFALL_ENABLE_AUDIO_CALLBACK_TIMING=OFF`) and active only with an attached
   performance monitor
 - **Bounded realtime telemetry** – Decimated transport/routing/diagnostic
   snapshots for message-thread consumers
@@ -546,21 +540,22 @@ Planned backends are not shipped capabilities.
    ```
 
    These commands build the SDK libraries and `orpheus_minhost` adapter and run
-   the GoogleTest suite. `Treefall::core` and `Orpheus::core` are interface
-   targets that link the component libraries, not an `orpheus_core` archive.
+   the GoogleTest suite. `Treefall::core` is an interface target that links the
+   component libraries, not an `orpheus_core` archive.
    The required specialized gates are the same three listed under
    "Required specialized gates" in the quick start above; run them after the
    full-suite pass.
 
 ### Linkage and app distribution
 
-`ORP_BUILD_ABI_DYNAMIC` defaults to `ON` and forces `ORP_BUILD_SHARED_CORE=ON`.
-For static SDK libraries, set both `-DORP_BUILD_ABI_DYNAMIC=OFF` and
-`-DORP_BUILD_SHARED_CORE=OFF`. Set both explicitly in a reused build directory:
+`TREEFALL_BUILD_ABI_DYNAMIC` defaults to `ON` and forces
+`TREEFALL_BUILD_SHARED_CORE=ON`. For static SDK libraries, set both
+`-DTREEFALL_BUILD_ABI_DYNAMIC=OFF` and `-DTREEFALL_BUILD_SHARED_CORE=OFF`. Set
+both explicitly in a reused build directory:
 disabling the first option does not clear a cached shared-core setting.
 
 SDK linkage does not select the linkage of libsndfile or its codec dependencies.
-`ORPHEUS_SNDFILE_PROVIDER=None` disables audio-file I/O; it is not a
+`TREEFALL_SNDFILE_PROVIDER=None` disables audio-file I/O; it is not a
 drop-in packaging alternative for apps that need file playback. An installed
 SDK or a static SDK build does not make an application self-contained. For
 distribution, inspect the final application's transitive runtime dependencies
@@ -576,20 +571,20 @@ configuration:
 
   ```sh
   # Required for the public transport-to-disk offline recipe as well as playback
-  cmake -S . -B build -DORPHEUS_ENABLE_REALTIME=ON
+  cmake -S . -B build -DTREEFALL_ENABLE_REALTIME=ON
   ```
 
   Includes:
-  - `orpheus_transport` – Lock-free transport controller for clip playback
-  - `orpheus_audio_utils` – Audio analysis and file I/O (file I/O requires libsndfile)
-  - `orpheus_audio_io` – Host-neutral audio I/O and Dummy driver
+  - `Treefall::transport` – Lock-free transport controller for clip playback
+  - `Treefall::audio_utils` – Audio analysis and file I/O (file I/O requires libsndfile)
+  - `Treefall::audio_io` – Host-neutral audio I/O and Dummy driver
 
   **Install libsndfile:** `brew install libsndfile` (macOS) or `vcpkg install libsndfile` (Windows)
 
 - **JUCE demo application** – build an interactive host for session inspection:
 
   ```sh
-  cmake -S . -B build -DORPHEUS_ENABLE_APP_JUCE_HOST=ON
+  cmake -S . -B build -DTREEFALL_ENABLE_APP_JUCE_HOST=ON
   cmake --build build --target orpheus_demo_host_app
   ```
 

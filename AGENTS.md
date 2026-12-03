@@ -12,7 +12,8 @@ Treefall is the public product identity for this host-neutral C++20 audio SDK.
 The repository, native target names, executable names, and canonical `orpheus`
 C++ namespace remain technical compatibility identities. Optimize for
 deterministic behavior, realtime safety, installed-package usability, and
-truthful capability reporting.
+truthful capability reporting. Documentation, examples and new code samples use
+Treefall spellings.
 
 - SDK core owns reusable transport, routing, media, session, audio I/O,
   diagnostics, and host-neutral workflow contracts.
@@ -66,7 +67,7 @@ and a real-device acceptance record pass.
 Baseline local workflow:
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DORPHEUS_ENABLE_REALTIME=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DTREEFALL_ENABLE_REALTIME=ON
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
@@ -134,7 +135,8 @@ for Windows or real-device evidence.
 - Public contracts live in `include/orpheus/`; private headers under `src/` must
   not be required by consumers.
 - Every public capability needs an installed clean-prefix compile/link/run
-  fixture using documented `Orpheus::` targets.
+  fixture that links the documented targets and runs under both `TreefallSDK`
+  and `OrpheusSDK` discovery.
 - Run symbol/reference analysis before changing an exported C++ interface.
 - Append new virtual methods when a virtual extension is unavoidable; do not
   insert them among existing vtable entries.
@@ -158,6 +160,11 @@ Treefall compatibility rules:
   consumers and subclasses with the matching headers. It is not safe to call
   through an old prebuilt C++ subclass. Legacy removal requires a separately
   approved major migration; do not invent a deprecation deadline.
+- Naming end state for ABI 1.x: Treefall is the integration surface (package,
+  targets, headers, namespace, macros, build options, C entry points) and
+  Orpheus is the frozen physical identity. Every public build option has a
+  `TREEFALL_` spelling in `cmake/TreefallOptions.cmake`; add new options to that
+  table. Public documentation and examples use Treefall spellings only.
 
 ## Realtime rules
 
@@ -255,6 +262,12 @@ Do not silently implement or mark these complete:
   §Temporal Coherence states exactly what is delivered.
 - Bluetooth directional-SRC candidate (PR #250): parked pending hardware
   re-acceptance; not a current priority.
+- Physical Treefall rename (CMake project, native targets and library files,
+  `include/treefall` as the physical header tree, `namespace treefall` as the
+  physical namespace, `TREEFALL_` as the physical option prefix): deferred to an
+  ABI 2.0 migration. Prerequisites: consumers no longer open `namespace orpheus`,
+  and a separately approved migration plan. `ARCHITECTURE.md` §Treefall
+  compatibility boundary states the end state for ABI 1.x.
 
 Reopen any of these only with an explicit task and the stated prerequisite
 proof.

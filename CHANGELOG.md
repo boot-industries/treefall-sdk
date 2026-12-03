@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Every public build option has a `TREEFALL_` spelling
+  (`cmake/TreefallOptions.cmake`), for example `TREEFALL_ENABLE_REALTIME`,
+  `TREEFALL_WITH_TESTS` and `TREEFALL_SNDFILE_PROVIDER`. A `TREEFALL_` value
+  seeds the physical `ORPHEUS_*`/`ORP_*` option; those spellings stay
+  supported, and when a configure is given both, the `TREEFALL_` spelling wins.
 - `ITransportController::pauseClip()` and `resumeClip()` pause and resume a
   clip's voices click-free. Each voice ramps to silence over a fixed 10 ms
   raised cosine (`kClipPauseRampSeconds`), holds the exact source position where
@@ -98,6 +103,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Naming end state for C ABI 1.x: Treefall is the integration surface (package,
+  targets, headers, namespace, macros, build options and C entry points) and
+  Orpheus is the frozen technical identity underneath. A physical rename is
+  deferred to an ABI 2.0 migration; no Orpheus name is deprecated.
+- CLI banners (`orpheus_minhost`, the session inspection CLI, the render-click
+  performance tool) and CMake status messages say Treefall. Executable, library
+  and target file names are unchanged.
 - `IRoutingCallback::onClippingDetected()` now has an empty default
   implementation. The routing matrix never emits it, so callback
   implementations no longer have to override it; its vtable slot is unchanged.

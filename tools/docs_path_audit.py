@@ -62,8 +62,8 @@ EXTRACTED_APP_RE = re.compile(r"apps/clip-composer")
 HISTORICAL_LABEL_RE = re.compile(r"former|archiv|extracted|ORP131", re.IGNORECASE)
 # Only -D-prefixed tokens are treated as CMake configure options; bare
 # ORPHEUS_* identifiers can legitimately be env vars or code symbols.
-CMAKE_OPTION_RE = re.compile(r"-D(ORPHEUS_[A-Z0-9_]+|ORP_[A-Z0-9_]+)")
-CMAKE_DEFINED_RE = re.compile(r"\b(ORPHEUS_[A-Z0-9_]+|ORP_[A-Z0-9_]+)\b")
+CMAKE_OPTION_RE = re.compile(r"-D(ORPHEUS_[A-Z0-9_]+|ORP_[A-Z0-9_]+|TREEFALL_[A-Z0-9_]+)")
+CMAKE_DEFINED_RE = re.compile(r"\b(ORPHEUS_[A-Z0-9_]+|ORP_[A-Z0-9_]+|TREEFALL_[A-Z0-9_]+)\b")
 
 # Non-option CMake/doc tokens that legitimately match the option regex.
 CMAKE_TOKEN_ALLOWLIST = {

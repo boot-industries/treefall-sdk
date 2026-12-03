@@ -6,7 +6,7 @@
 **Last Updated:** December 3, 2026
 **Status:** Authoritative
 
-Treefall is a professional audio SDK built around a deterministic, host-neutral C++20 core library with optional adapter layers for different integration scenarios. “Orpheus” remains the native-library, executable, and canonical C++ compatibility identity. The architecture prioritizes offline-first operation, sample-accurate determinism, and broadcast-safe real-time processing.
+Treefall is a professional audio SDK built around a deterministic, host-neutral C++20 core library with optional adapter layers for different integration scenarios. Treefall names are the integration surface; “Orpheus” is the frozen physical identity of the libraries, executables and C++ namespace (see "Treefall compatibility boundary"). The architecture prioritizes offline-first operation, sample-accurate determinism, and broadcast-safe real-time processing.
 
 The temporal-coherence requirements below are current policy. Older milestone
 descriptions later in this document are historical architecture context, not
@@ -176,21 +176,40 @@ not metadata that can be attached after its causal context has been discarded.
 
 ## Treefall compatibility boundary
 
-Treefall is the active product and package identity; Orpheus remains the
-technical compatibility identity. `TreefallSDK` and `OrpheusSDK` package
-discovery resolve the same physical export set. New consumers may use
-`Treefall::` targets, `include/treefall/...` forwarding headers, and the
-`treefall` C++ namespace alias; existing `Orpheus::` targets,
-`include/orpheus/...` headers, and `orpheus` namespace code remain valid.
+Treefall is the name of every surface an integrator types: the `TreefallSDK`
+CMake package, `Treefall::` targets, `<treefall/...>` headers, the `treefall`
+C++ namespace, `TREEFALL_*` macros and build options, and the `treefall_*` C
+entry points. Documentation and examples use these spellings.
 
-The stable C ABI remains major 1, minor 0. `TREEFALL_*` typedefs/macros and
-`treefall_*` ABI, status, logger, and telemetry wrappers are additive aliases
-or forwarding entry points over the existing C tables, layouts, and state.
-Legacy C names remain available throughout ABI 1.0. An appended C++ virtual
-extension preserves source compatibility for recompiled implementations, but
-all C++ consumers and subclasses must be rebuilt against the matching headers.
-There is no scheduled legacy-removal release; removal requires a separately
-approved major migration.
+Orpheus is the frozen technical identity underneath. The `OrpheusSDK` package,
+`Orpheus::` targets, `<orpheus/...>` headers, the `orpheus` namespace,
+`ORPHEUS_*` and `ORP_*` options and macros, the `orpheus_*` C exports, and the
+`liborpheus_*` library and `orpheus_*` executable file names stay supported and
+unchanged for every C ABI 1.x release. Both spellings resolve to the same
+libraries, types, tables and state and may be mixed in one program. When a
+build is given both spellings of an option, the `TREEFALL_` spelling wins.
+
+This is the end state for ABI 1.x, not a transition: no Orpheus name is
+deprecated and none has a removal date. Making Treefall the physical name of
+the namespace, headers, targets and binaries is deferred to a future ABI 2.0
+migration, which needs separate approval and a consumer migration path.
+
+### Deferred: physical rename
+
+A physical rename would change the CMake project name, the native target and
+library file names, the header directory (`include/treefall` as the real
+tree with `include/orpheus` forwarding), the C++ namespace (`treefall` as the
+real namespace) and the option prefix. It is deferred to an ABI 2.0
+migration because three things are frozen or blocking in ABI 1.x:
+
+- The six `orpheus_*` C exports, the `orpheus_*` C types and layouts, and the
+  loader-visible `liborpheus_session`, `liborpheus_clipgrid` and
+  `liborpheus_render` names are part of the C ABI 1.0 promise.
+- A C++ namespace alias cannot be reopened. Consumers that declare their own
+  code inside `namespace orpheus` would stop compiling if `orpheus` became
+  an alias of `treefall`, so they must migrate first.
+- C++ symbol names change, so every consumer rebuilds and no old binary can
+  be mixed with a new one.
 
 ---
 
@@ -225,7 +244,7 @@ The core library provides deterministic audio session and transport management.
 
 ### Key Components
 
-#### 1. Session Graph (`orpheus::core::SessionGraph`)
+#### 1. Session Graph (`treefall::core::SessionGraph`)
 
 In-memory representation of an audio project:
 
@@ -240,7 +259,7 @@ transaction is destroyed; nested transactions are rejected.
 
 **File:** `include/orpheus/session_graph.h`, `src/core/session/session_graph.cpp`
 
-#### 2. Transport Controller (`orpheus::ITransportController`)
+#### 2. Transport Controller (`treefall::ITransportController`)
 
 Real-time audio playback engine:
 
@@ -263,7 +282,7 @@ helper), `src/core/transport/transport_control.cpp` the control-thread mutations
 command producers, and `src/core/transport/transport_queries.cpp` the const queries and
 snapshot readers.
 
-#### 3. Audio File Reader (`orpheus::IAudioFileReader`)
+#### 3. Audio File Reader (`treefall::IAudioFileReader`)
 
 Decodes audio files for playback:
 
@@ -273,7 +292,7 @@ Decodes audio files for playback:
 
 **File:** `include/orpheus/audio_file_reader.h`, `src/core/audio_io/audio_file_reader.cpp`
 
-#### 4. Audio Driver Interface (`orpheus::IAudioDriver`)
+#### 4. Audio Driver Interface (`treefall::IAudioDriver`)
 
 Platform-agnostic audio I/O abstraction:
 
@@ -284,7 +303,7 @@ Platform-agnostic audio I/O abstraction:
 
 **File:** `include/orpheus/audio_driver.h`, `src/platform/audio_drivers/` (CoreAudio, WASAPI; Dummy driver: `src/core/audio_io/dummy_audio_driver.cpp`)
 
-#### 5. Session JSON (`orpheus::core::session_json`)
+#### 5. Session JSON (`treefall::core::session_json`)
 
 Session serialization utilities:
 
@@ -292,9 +311,9 @@ Session serialization utilities:
 - **Validation** – Structural validation on load
 - **Filesystem Helpers** – Path resolution, filename generation
 
-**File:** `include/orpheus/session_io.h` (namespace `orpheus::core::session_json`), `src/core/session/json_io.cpp`
+**File:** `include/orpheus/session_io.h` (namespace `treefall::core::session_json`), `src/core/session/json_io.cpp`
 
-#### 6. ABI Negotiation (`orpheus::AbiVersion`)
+#### 6. ABI Negotiation (`treefall::AbiVersion`)
 
 Version compatibility helpers:
 
@@ -396,7 +415,7 @@ See [Threading Model](#threading-model) section below for full details.
 
 ## Applications (`apps/`)
 
-The `apps/` directory contains one in-tree development app, `apps/juce-demo-host/`, a JUCE demo host for SDK integration experiments (`ORPHEUS_ENABLE_APP_JUCE_HOST=ON`). Production applications are external consumers that pin this SDK as a source submodule or use the installed package.
+The `apps/` directory contains one in-tree development app, `apps/juce-demo-host/`, a JUCE demo host for SDK integration experiments (`TREEFALL_ENABLE_APP_JUCE_HOST=ON`). Production applications are external consumers that pin this SDK as a source submodule or use the installed package.
 
 ---
 
@@ -584,10 +603,10 @@ own threading contracts.
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 
 # With the JUCE demo host
-cmake -S . -B build -DORPHEUS_ENABLE_APP_JUCE_HOST=ON
+cmake -S . -B build -DTREEFALL_ENABLE_APP_JUCE_HOST=ON
 
 # Disable real-time audio (offline rendering only)
-cmake -S . -B build -DORPHEUS_ENABLE_REALTIME=OFF
+cmake -S . -B build -DTREEFALL_ENABLE_REALTIME=OFF
 ```
 
 (Clip Composer is built from its own repository, not via an SDK CMake option.)

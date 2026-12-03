@@ -184,6 +184,14 @@ add_test(NAME cmake_native_backend_disable
 set_tests_properties(cmake_native_backend_disable
   PROPERTIES LABELS "extended;package")
 
+add_test(NAME cmake_treefall_option_spellings
+  COMMAND ${CMAKE_COMMAND}
+    -Dsdk_source_dir=${CMAKE_SOURCE_DIR}
+    -Dbinary_dir=${CMAKE_BINARY_DIR}/tests/treefall_option_spellings_build
+    -P ${CMAKE_SOURCE_DIR}/tests/cmake/run_treefall_option_spellings.cmake)
+set_tests_properties(cmake_treefall_option_spellings
+  PROPERTIES LABELS "extended;package")
+
 add_test(NAME cmake_find_package
   COMMAND ${CMAKE_COMMAND}
     -Dsdk_build_dir=${CMAKE_BINARY_DIR}

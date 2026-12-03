@@ -11,7 +11,7 @@ The SDK does not ship an `IOfflineRenderer` or `OfflineRenderJob` API, and it do
 5. Call `processAudio()` with preallocated planar buffers. This is the renderer's audio operation; it must not perform file I/O, callbacks, sleeping, or hardware-driver work.
 6. Interleave each completed block and write it with `IAudioFileWriter` on the control/background thread, then close the file and inspect its metadata.
 
-The installed package fixture `tests/cmake/find_package/offline_render.cpp` is the executable reference for this recipe. It links only `Orpheus::transport` and `Orpheus::audio_utils`; it includes no SDK private headers or source files and does not use the Dummy driver.
+The installed package fixture `tests/cmake/find_package/offline_render.cpp` is the executable reference for this recipe. It needs only the transport and audio-utility targets (`Treefall::transport`, `Treefall::audio_utils`); it includes no SDK private headers or source files and does not use the Dummy driver.
 
 ## Deterministic fixture contract
 
