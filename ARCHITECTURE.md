@@ -632,7 +632,7 @@ cmake -S . -B build -DORPHEUS_ENABLE_REALTIME=OFF
 **Status:** Complete, production-ready
 **Test Coverage:** 165+ new tests (98%+ pass rate)
 
-Treefall SDK has been extended with 7 major features for professional workflows:
+Treefall SDK has been extended with six major features for professional workflows:
 
 ### 1. Routing Matrix Architecture
 
@@ -641,7 +641,7 @@ Treefall SDK has been extended with 7 major features for professional workflows:
 **Capabilities:**
 
 - N×M routing: 64 channels → 16 groups → up to 64 outputs (`kRoutingMaxOutputs`)
-- Multiple solo modes (SIP, AFL, PFL, Destructive)
+- Solo-in-place across channels and groups
 - Per-channel and per-group gain/pan/mute/solo controls
 - Real-time metering (Peak/RMS/TruePeak/LUFS)
 - Snapshot/preset system for instant recall
@@ -650,9 +650,8 @@ Treefall SDK has been extended with 7 major features for professional workflows:
 **API Layers:**
 
 - `IRoutingMatrix` - Full professional routing matrix
-- `IClipRoutingMatrix` - Simplified clip-based routing for OCC (4 Clip Groups)
 
-**Files:** `include/orpheus/routing_matrix.h`, `include/orpheus/clip_routing.h`
+**Files:** `include/orpheus/routing_matrix.h`
 
 **Integration:** OCC Routing Panel, session JSON with `clipGroup` field per clip
 
@@ -763,24 +762,6 @@ Treefall SDK has been extended with 7 major features for professional workflows:
 
 ---
 
-### 7. Multi-Channel Routing
-
-**Implementation:** Support for professional audio interfaces with 8-32 channels.
-
-**Capabilities:**
-
-- Output bus assignment (0 = channels 1-2, 1 = channels 3-4, etc.)
-- Fine-grained channel mapping (clip channel → output channel)
-- Support for up to 32 output channels (16 stereo buses)
-
-**Performance:** <0.5% CPU overhead per clip
-
-**Files:** `include/orpheus/clip_routing.h` (extended)
-
-**Integration:** OCC Advanced Routing Panel (matrix view)
-
----
-
 ### Performance Impact
 
 **Memory Overhead:**
@@ -791,7 +772,6 @@ Treefall SDK has been extended with 7 major features for professional workflows:
 - Waveform Processor: ~100 KB (cached)
 - Scene Manager: ~1 KB per scene
 - Cue Points: ~50 bytes per cue
-- Multi-Channel Routing: ~512 bytes
 - **Total:** ~10-15 KB per active session (excluding waveform cache)
 
 **CPU Overhead:**

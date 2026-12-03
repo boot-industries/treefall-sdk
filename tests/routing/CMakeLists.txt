@@ -46,52 +46,6 @@ add_test(
     COMMAND routing_matrix_test
 )
 
-# Clip routing matrix unit tests
-add_executable(clip_routing_test
-    clip_routing_test.cpp
-)
-
-target_link_libraries(clip_routing_test
-    PRIVATE
-        orpheus_routing
-        GTest::gtest
-        GTest::gtest_main
-)
-
-target_include_directories(clip_routing_test
-    PRIVATE
-        ${CMAKE_SOURCE_DIR}/include
-        ${CMAKE_SOURCE_DIR}/src/core
-)
-
-add_test(
-    NAME clip_routing_test
-    COMMAND clip_routing_test
-)
-
-# Multi-channel routing unit tests (Feature 7)
-add_executable(multi_channel_routing_test
-    multi_channel_routing_test.cpp
-)
-
-target_link_libraries(multi_channel_routing_test
-    PRIVATE
-        orpheus_routing
-        GTest::gtest
-        GTest::gtest_main
-)
-
-target_include_directories(multi_channel_routing_test
-    PRIVATE
-        ${CMAKE_SOURCE_DIR}/include
-        ${CMAKE_SOURCE_DIR}/src/core
-)
-
-add_test(
-    NAME multi_channel_routing_test
-    COMMAND multi_channel_routing_test
-)
-
 if(TARGET Orpheus::diagnostics)
     add_executable(loudness_meter_test
         loudness_meter_test.cpp

@@ -60,21 +60,6 @@ constexpr uint32_t kRoutingControlSnapshotSchemaVersion = 1;
 // Routing Configuration Types
 // ============================================================================
 
-/// Solo mode behavior (inspired by professional consoles)
-enum class SoloMode : uint8_t {
-  /// Solo-in-Place: Mutes all non-solo channels
-  SIP = 0,
-
-  /// After-Fader-Listen: Routes solo'd channels to dedicated AFL bus (preserves fader level)
-  AFL = 1,
-
-  /// Pre-Fader-Listen: Routes solo'd channels to dedicated PFL bus (ignores fader)
-  PFL = 2,
-
-  /// Destructive Solo: Stops all non-solo clips (like Ableton)
-  Destructive = 3
-};
-
 /// Metering algorithm used by legacy aggregate getters and logical lanes.
 enum class MeteringMode : uint8_t {
   Peak = 0,     ///< Sample peak (fastest, most responsive)
@@ -100,24 +85,12 @@ enum class SourceChannelPolicy : uint8_t {
   Discrete = 0,
 
   /// Preserve stereo pairs, duplicating mono to L/R and downmixing wider
-  /// sources according to downmix_policy. This matches the current transport
-  /// controller behavior for clip playback.
+  /// sources to stereo. This matches the current transport controller
+  /// behavior for clip playback.
   StereoPairs = 1,
 
   /// Collapse source channels to mono before routing.
   MonoFoldDown = 2
-};
-
-/// Downmix policy for sources wider than the configured output topology.
-enum class DownmixPolicy : uint8_t {
-  /// Do not downmix automatically. Missing routing must be configured by host.
-  None = 0,
-
-  /// ITU-R BS.775-style surround-to-stereo coefficients.
-  ITU_BS775_3 = 1,
-
-  /// Equal-power fold-down across source channels.
-  EqualPower = 2
 };
 
 /// Channel strip configuration (like a console channel).
@@ -195,11 +168,9 @@ struct RoutingConfig {
   RoutingGroupIndex num_groups;     ///< Number of logical groups [1-32]
   RoutingOutputIndex num_outputs;   ///< Number of output channels [1-64]
 
-  SoloMode solo_mode;         ///< Solo behavior
   MeteringMode metering_mode; ///< Metering algorithm
 
   float gain_smoothing_ms; ///< Gain change smoothing time (1-100 ms, default 10ms)
-  float dim_amount_db;     ///< Dim amount when solo active (-6 to -24 dB, default -12 dB)
 
   bool enable_metering;            ///< Enable real-time metering (small CPU cost)
   bool enable_clipping_protection; ///< Soft-clip at 0 dBFS to prevent hard clipping
@@ -212,16 +183,14 @@ struct RoutingConfig {
 
   /// Multichannel source/channel contract.
   SourceChannelPolicy source_channel_policy; ///< How source channels enter routing
-  DownmixPolicy downmix_policy;              ///< Wider-source downmix strategy
 
   /// Default constructor (typical broadcast/soundboard defaults; hosts should
   /// configure num_channels/num_groups/etc. as needed on init)
   RoutingConfig()
-      : num_channels(16), num_groups(4), num_outputs(2), solo_mode(SoloMode::SIP),
-        metering_mode(MeteringMode::Peak), gain_smoothing_ms(10.0f), dim_amount_db(-12.0f),
-        enable_metering(true), enable_clipping_protection(true), sample_rate(48000),
-        headroom_mode(HeadroomMode::None), source_channel_policy(SourceChannelPolicy::StereoPairs),
-        downmix_policy(DownmixPolicy::ITU_BS775_3) {}
+      : num_channels(16), num_groups(4), num_outputs(2), metering_mode(MeteringMode::Peak),
+        gain_smoothing_ms(10.0f), enable_metering(true), enable_clipping_protection(true),
+        sample_rate(48000), headroom_mode(HeadroomMode::None),
+        source_channel_policy(SourceChannelPolicy::StereoPairs) {}
 };
 
 /// Audio level meter (per-channel, aggregate, or routing output).
@@ -340,7 +309,7 @@ struct RoutingSnapshot {
 ///
 /// Key Features:
 /// - Up to 256 source channels → 32 logical groups → 64 routing outputs
-/// - Multiple solo modes (SIP, AFL, PFL, Destructive)
+/// - Solo-in-place across channels and groups
 /// - Per-channel and per-group gain with smoothing (click-free)
 /// - Real-time metering (sample peak/RMS/SDK true-peak plus legacy LUFS proxy)
 /// - Lock-free audio thread (UI updates never block audio)
@@ -371,7 +340,6 @@ struct RoutingSnapshot {
 ///   RoutingConfig config;
 ///   config.num_channels = 16;
 ///   config.num_groups = 4;
-///   config.solo_mode = SoloMode::SIP;
 ///   routing->initialize(config);
 ///
 ///   routing->setChannelGroup(0, 0);  // Assign channel 0 to group 0 (Drums)
@@ -455,7 +423,7 @@ public:
   /// @param channel_index Channel index [0, num_channels)
   /// @param solo Solo flag
   /// @return Error code
-  /// @note Behavior depends on solo_mode (SIP, AFL, PFL, Destructive)
+  /// @note Solo is solo-in-place: while any channel is soloed, non-soloed channels are muted.
   virtual SessionGraphError setChannelSolo(RoutingChannelIndex channel_index, bool solo) = 0;
 
   /// Configure channel (batch update for efficiency)
@@ -682,10 +650,13 @@ public:
   virtual void onSoloStateChanged(bool active) = 0;
 
   /// RoutingMatrix does not emit this callback. Hosts observe clipping through
-  /// AudioMeter and realtime telemetry instead.
+  /// AudioMeter and realtime telemetry instead. The default does nothing.
   /// @param channel_index Channel that clipped (UNASSIGNED_GROUP for master)
   /// @param peak_db Peak level in dBFS
-  virtual void onClippingDetected(RoutingChannelIndex channel_index, float peak_db) = 0;
+  virtual void onClippingDetected(RoutingChannelIndex channel_index, float peak_db) {
+    (void)channel_index;
+    (void)peak_db;
+  }
 };
 
 // ============================================================================

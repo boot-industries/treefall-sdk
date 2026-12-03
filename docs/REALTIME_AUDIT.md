@@ -414,8 +414,8 @@ temporal-coherence acceptance remain separate release/support-promotion gates.
 
 ## Known Architecture Debt
 
-- The routing matrix now carries explicit `SourceChannelPolicy` and
-  `DownmixPolicy`, but transport clip rendering still uses stereo pair buffers.
+- The routing matrix carries an explicit `SourceChannelPolicy`, but transport clip
+  rendering still uses stereo pair buffers.
 - Clip Composer still performs app-level analyzer work in its audio callback in
   the adjacent repo. The SDK-side target is decimated telemetry copied out of
   callback buffers and consumed by UI/message-thread code. **→ OCC sprint.**

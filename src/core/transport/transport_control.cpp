@@ -62,15 +62,11 @@ TransportController::TransportController(core::SessionGraph* sessionGraph,
   routingConfig.num_groups = static_cast<RoutingGroupIndex>(m_config.numGroups);
   routingConfig.num_outputs = static_cast<RoutingOutputIndex>(m_config.outputChannels);
   routingConfig.sample_rate = m_sampleRate;
-  routingConfig.solo_mode = SoloMode::SIP;
   routingConfig.metering_mode = MeteringMode::Peak;
   routingConfig.gain_smoothing_ms = 0.0f;
   routingConfig.enable_metering = true;
   routingConfig.enable_clipping_protection = true;
   routingConfig.source_channel_policy = m_config.sourceChannelPolicy;
-  routingConfig.downmix_policy = m_config.sourceChannelPolicy == SourceChannelPolicy::Discrete
-                                     ? DownmixPolicy::None
-                                     : DownmixPolicy::ITU_BS775_3;
   m_routingMatrix->initialize(routingConfig);
 
   for (size_t voice = 0; voice < m_config.maxActiveVoices; ++voice) {

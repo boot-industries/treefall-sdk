@@ -98,6 +98,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `IRoutingCallback::onClippingDetected()` now has an empty default
+  implementation. The routing matrix never emits it, so callback
+  implementations no longer have to override it; its vtable slot is unchanged.
+- Corrected header contracts: `IAudioDriverManager::setDeviceChangeCallback()`
+  runs after a successful `setActiveDevice()` on the calling thread and is not a
+  hot-plug notification (use `setEndpointChangeCallback()`);
+  `IAudioDriver::getConfig()` returns driver-owned state that `initialize()`
+  replaces and belongs to the control thread; `TapeVarispeedSlewClock::InputFrames`
+  is reserved and currently behaves as `OutputFrames`.
 - **Breaking:** clip DSP uses the parametric EQ. `ClipDspProgram::eq` is now a
   `ParametricEqSettings` with an EQ-wide `enabled` flag (default `false`) and
   eight `bands`. `ClipEqBandType` and `ClipEqBandSettings` are replaced by
@@ -312,6 +321,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   private companion repository, together with the `suite_manifest`,
   `suite_affected` and `suite_tool_unit` CTest entries. The SDK no longer
   carries cross-repository coordination state.
+- **Breaking:** `IClipRoutingMatrix`, `createClipRoutingMatrix()` and
+  `<orpheus/clip_routing.h>` (with its `<treefall/clip_routing.h>` forwarder)
+  have been removed. They had no production caller and no audio path; route
+  clips with `IRoutingMatrix` and the transport's group routing (`routingGroup`,
+  `setGroupOutputBus()`).
+- **Breaking:** `RoutingConfig::solo_mode`, `RoutingConfig::dim_amount_db`,
+  `RoutingConfig::downmix_policy` and the `SoloMode` and `DownmixPolicy` enums
+  have been removed. The routing matrix never read them; solo is solo-in-place.
+  Delete assignments to these fields.
 
 ### Fixed
 

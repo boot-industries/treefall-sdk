@@ -463,7 +463,10 @@ The Treefall SDK provides deterministic session/transport control for profession
 - **Routing matrix** – Professional N×M routing with aggregate and logical
   lane metering, and bounded schema-4 telemetry
 - **Multi-channel** – Routing to up to 64 output channels (`kRoutingMaxOutputs`)
-- **Clip Groups** – 4 Clip Groups → Master (simplified API for OCC)
+- **Clip groups** – Each clip carries a `routingGroup` (`TransportConfig::numGroups`,
+  four by default); a group takes an output bus (`setGroupOutputBus()`), stops
+  together (`stopAllInGroup()`) and supports choke starts
+  (`startClipWithGroupChoke()`)
 
 ### Performance & Diagnostics
 

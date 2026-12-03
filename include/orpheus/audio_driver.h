@@ -358,7 +358,9 @@ public:
   /// Check whether the driver is running.
   virtual bool isRunning() const = 0;
 
-  /// Get current configuration.
+  /// Get current configuration. The reference is to driver-owned state that
+  /// initialize() replaces; call it from the control thread that owns
+  /// initialize() and stop(), not concurrently with them.
   virtual const AudioDriverConfig& getConfig() const = 0;
 
   /// Get human-readable driver name.
