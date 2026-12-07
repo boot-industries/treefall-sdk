@@ -45,6 +45,13 @@ struct WASAPIResolvedFormat {
   uint16_t num_outputs{0};
   bool float32{false};
   WASAPIFormatShape format_shape{};
+  /// Shared-mode mix rate of the endpoint; zero when unknown.
+  uint32_t device_sample_rate{0};
+  /// Rate-conversion stream flags the runtime initialized the stream with.
+  uint32_t stream_flags{0};
+  /// `wasapi:`-prefixed identifier of the endpoint the runtime opened; empty
+  /// when the runtime cannot tell.
+  std::string endpoint_id;
 };
 
 /// The output shape a native request descriptor is built for.
@@ -112,11 +119,14 @@ public:
   uint32_t getLatencySamples() const override;
   AudioIoTelemetry getTelemetry() const noexcept override;
   AudioDriverCapabilities getCapabilities() const override;
+  SessionGraphError initializeAudioOutput(const AudioOutputRouteRequest& request) override;
+  AudioIoRouteState getAudioIoRouteState() const override;
   void setPerformanceMonitor(IPerformanceMonitor* monitor) override;
 
 private:
   void audioLoop() noexcept;
   void markTerminalFailure() noexcept;
+  void recordOutputDiscontinuity() noexcept;
   void clearCallback() noexcept;
   void cleanup() noexcept;
   bool hasResources() const noexcept;
@@ -133,6 +143,10 @@ private:
   std::atomic<bool> initialized_{false};
   std::atomic<bool> reinitialize_required_{false};
   std::atomic<AudioRouteRuntimeOutcome> route_outcome_{AudioRouteRuntimeOutcome::Healthy};
+  /// Cumulative for the driver instance; initialize() does not reset it.
+  std::atomic<uint64_t> output_discontinuities_{0};
+  uint32_t requested_sample_rate_{0};
+  uint32_t requested_buffer_size_{0};
   detail::WASAPIResolvedFormat resolved_{};
 };
 

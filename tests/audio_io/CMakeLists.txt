@@ -360,6 +360,23 @@ target_link_libraries(wasapi_format_reconciliation_test
 )
 add_test(NAME wasapi_format_reconciliation_test COMMAND wasapi_format_reconciliation_test)
 
+# Shared-mode format decision (rate conversion flags, exact channel count).
+# Host-neutral, so the decision the Windows runtime applies is verified on
+# every platform.
+add_executable(wasapi_format_negotiation_test
+    wasapi_format_negotiation_test.cpp
+)
+target_link_libraries(wasapi_format_negotiation_test
+    PRIVATE
+        GTest::gtest
+        GTest::gtest_main
+)
+target_include_directories(wasapi_format_negotiation_test
+    PRIVATE
+        ${CMAKE_SOURCE_DIR}/include
+)
+add_test(NAME wasapi_format_negotiation_test COMMAND wasapi_format_negotiation_test)
+
 if(WIN32 AND ORPHEUS_ENABLE_WASAPI)
     add_executable(wasapi_driver_test wasapi_driver_test.cpp)
     target_link_libraries(wasapi_driver_test
@@ -377,6 +394,7 @@ add_executable(driver_manager_test
     driver_manager_test.cpp
     coreaudio_endpoint_monitor_test.cpp
     coreaudio_endpoint_catalog_test.cpp
+    wasapi_endpoint_catalog_test.cpp
 )
 
 target_link_libraries(driver_manager_test

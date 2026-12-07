@@ -2,6 +2,7 @@
 #ifdef _WIN32
 
 #include "wasapi_driver.h"
+#include "wasapi_format_negotiation.h"
 
 #include <orpheus/audio_driver.h>
 #include <orpheus/audio_driver_manager.h>
@@ -43,6 +44,20 @@ public:
     resolved.buffer_size = requested.buffer_size;
     resolved.num_outputs = resolved_output_channels;
     resolved.float32 = output_float32;
+    last_requested = requested;
+    const uint32_t mix_rate = mix_sample_rate != 0 ? mix_sample_rate : requested.sample_rate;
+    detail::WASAPIFormatOffer offer;
+    offer.support = mix_rate == requested.sample_rate ? detail::WASAPIFormatSupport::Exact
+                                                      : detail::WASAPIFormatSupport::Closest;
+    offer.mix_rate = mix_rate;
+    offer.requested_rate = requested.sample_rate;
+    offer.requested_channels = requested.num_outputs;
+    offer.closest_rate = mix_rate;
+    offer.closest_channels = requested.num_outputs;
+    const detail::WASAPIFormatChoice choice = detail::chooseWASAPIFormat(offer);
+    resolved.device_sample_rate = mix_rate;
+    resolved.stream_flags = choice.stream_flags;
+    resolved.endpoint_id = endpoint_id;
     auto& shape = resolved.format_shape;
     shape.sample_rate = requested.sample_rate;
     shape.channels = resolved_output_channels;
@@ -244,6 +259,10 @@ public:
   std::condition_variable wait_cv;
   bool worker_finished{false};
   bool wait_blocked{false};
+  /// Mix rate the fake endpoint reports; zero follows the requested rate.
+  uint32_t mix_sample_rate{0};
+  std::string endpoint_id{"wasapi:fake-default"};
+  AudioDriverConfig last_requested;
 };
 
 class CaptureCallback final : public IAudioCallback {
@@ -1087,6 +1106,215 @@ TEST(WASAPIDriverTest, ManagerReportsOnlyQueriedEndpointFormats) {
     EXPECT_GT(device.maxChannels, 0u);
     EXPECT_FALSE(device.supportedSampleRates.empty());
     EXPECT_FALSE(device.supportedBufferSizes.empty());
+  }
+}
+
+AudioOutputRouteRequest outputRequest(std::vector<uint16_t> map = {0, 1}) {
+  AudioOutputRouteRequest request;
+  request.output_channel_map = std::move(map);
+  request.requested_sample_rate = 48000;
+  request.requested_buffer_size = 4;
+  return request;
+}
+
+TEST(WASAPIDriverTest, OutputRouteWithIdentityMapInitializesAndReportsRunning) {
+  auto fake = std::make_unique<FakeRenderRuntime>();
+  auto* runtime = fake.get();
+  runtime->resetWaits({detail::WASAPIRenderStatus::NoFrames});
+  WASAPIAudioDriver driver(std::move(fake), runtime->workerLauncher());
+
+  EXPECT_EQ(driver.getAudioIoRouteState().state, AudioRouteState::Inactive);
+  ASSERT_EQ(driver.initializeAudioOutput(outputRequest()), SessionGraphError::OK);
+  EXPECT_EQ(runtime->initialize_calls.load(), 1u);
+  // An empty device id follows the default render endpoint.
+  EXPECT_TRUE(runtime->last_requested.output_device_id.empty());
+  EXPECT_EQ(runtime->last_requested.num_outputs, 2u);
+  EXPECT_EQ(runtime->last_requested.num_inputs, 0u);
+  EXPECT_EQ(runtime->last_requested.sample_rate, 48000u);
+  EXPECT_EQ(runtime->last_requested.buffer_size, 4u);
+
+  auto state = driver.getAudioIoRouteState();
+  EXPECT_EQ(state.state, AudioRouteState::Inactive);
+  EXPECT_TRUE(state.selected_output_device_id.empty());
+  EXPECT_EQ(state.active_output_device_id, "wasapi:fake-default");
+  EXPECT_EQ(state.active_output_channel_map, (std::vector<uint16_t>{0, 1}));
+  EXPECT_EQ(state.requested_sample_rate, 48000u);
+  EXPECT_EQ(state.actual_sample_rate, 48000u);
+  EXPECT_EQ(state.requested_buffer_size, 4u);
+  EXPECT_EQ(state.actual_buffer_size, 4u);
+  EXPECT_EQ(state.resolved_output_channels, 2u);
+  EXPECT_FALSE(state.output_conversion_active);
+
+  CaptureCallback callback;
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  ASSERT_TRUE(runtime->waitForBlockedWait());
+  EXPECT_EQ(driver.getAudioIoRouteState().state, AudioRouteState::Running);
+  EXPECT_EQ(driver.stop(), SessionGraphError::OK);
+  EXPECT_EQ(driver.getAudioIoRouteState().state, AudioRouteState::Inactive);
+  EXPECT_EQ(driver.getConfig().channel_map.output_channels, (std::vector<uint16_t>{0, 1}));
+}
+
+TEST(WASAPIDriverTest, OutputRouteAcceptsAWasapiDeviceIdAndRejectsOthers) {
+  auto fake = std::make_unique<FakeRenderRuntime>();
+  auto* runtime = fake.get();
+  WASAPIAudioDriver driver(std::move(fake));
+
+  auto request = outputRequest();
+  request.output_device_id = "wasapi:{0.0.0.00000000}.{abc}";
+  ASSERT_EQ(driver.initializeAudioOutput(request), SessionGraphError::OK);
+  EXPECT_EQ(runtime->last_requested.output_device_id, "wasapi:{0.0.0.00000000}.{abc}");
+  EXPECT_EQ(driver.getAudioIoRouteState().selected_output_device_id,
+            "wasapi:{0.0.0.00000000}.{abc}");
+
+  const uint32_t calls = runtime->initialize_calls.load();
+  for (const char* id : {"dummy", "coreaudio:abc", "wasapi:"}) {
+    SCOPED_TRACE(id);
+    request.output_device_id = id;
+    EXPECT_EQ(driver.initializeAudioOutput(request), SessionGraphError::InvalidParameter);
+  }
+  EXPECT_EQ(runtime->initialize_calls.load(), calls);
+}
+
+TEST(WASAPIDriverTest, OutputRouteRejectsMapsThatAreNotTheIdentityBeforeTouchingTheDevice) {
+  auto fake = std::make_unique<FakeRenderRuntime>();
+  auto* runtime = fake.get();
+  WASAPIAudioDriver driver(std::move(fake));
+
+  const std::vector<std::vector<uint16_t>> rejected = {{},     {1, 0}, {0, 2},    {1, 2},
+                                                       {0, 0}, {2, 3}, {0, 1, 1}, {1}};
+  for (const auto& map : rejected) {
+    SCOPED_TRACE(map.size());
+    EXPECT_EQ(driver.initializeAudioOutput(outputRequest(map)),
+              SessionGraphError::InvalidParameter);
+  }
+  auto request = outputRequest();
+  request.requested_sample_rate = 0;
+  EXPECT_EQ(driver.initializeAudioOutput(request), SessionGraphError::InvalidParameter);
+  request = outputRequest();
+  request.requested_buffer_size = 0;
+  EXPECT_EQ(driver.initializeAudioOutput(request), SessionGraphError::InvalidParameter);
+  request.requested_buffer_size = 70000;
+  EXPECT_EQ(driver.initializeAudioOutput(request), SessionGraphError::InvalidParameter);
+  EXPECT_EQ(runtime->initialize_calls.load(), 0u);
+}
+
+TEST(WASAPIDriverTest, OutputRouteWiderThanTheEndpointMixIsRefused) {
+  // The endpoint resolves to two channels; a three-lane identity map has no
+  // physical lane to land on.
+  auto fake = std::make_unique<FakeRenderRuntime>();
+  auto* runtime = fake.get();
+  runtime->resolved_output_channels = 2;
+  WASAPIAudioDriver driver(std::move(fake));
+
+  EXPECT_EQ(driver.initializeAudioOutput(outputRequest({0, 1, 2})),
+            SessionGraphError::InvalidParameter);
+  EXPECT_EQ(runtime->initialize_calls.load(), 1u);
+  EXPECT_FALSE(driver.isRunning());
+  EXPECT_EQ(driver.getAudioIoRouteState().state, AudioRouteState::Inactive);
+  EXPECT_TRUE(driver.getAudioIoRouteState().active_output_device_id.empty());
+
+  // A map matching the endpoint width is accepted afterwards.
+  EXPECT_EQ(driver.initializeAudioOutput(outputRequest({0, 1})), SessionGraphError::OK);
+}
+
+TEST(WASAPIDriverTest, OutputRouteAtADifferentRateThanTheMixSetsBothConversionFlags) {
+  auto fake = std::make_unique<FakeRenderRuntime>();
+  auto* runtime = fake.get();
+  runtime->mix_sample_rate = 44100;
+  WASAPIAudioDriver driver(std::move(fake));
+
+  // The route is not rejected for a rate-only difference and reports the
+  // requested rate; the runtime asked for the engine's rate conversion.
+  ASSERT_EQ(driver.initializeAudioOutput(outputRequest()), SessionGraphError::OK);
+  EXPECT_EQ(driver.getConfig().sample_rate, 48000u);
+  const auto state = driver.getAudioIoRouteState();
+  EXPECT_EQ(state.actual_sample_rate, 48000u);
+  EXPECT_EQ(state.output_physical_sample_rate, 44100u);
+  EXPECT_TRUE(state.output_conversion_active);
+  EXPECT_EQ(detail::wasapiRateConversionFlags(48000, 44100),
+            detail::kWASAPIStreamFlagAutoConvertPcm | detail::kWASAPIStreamFlagSrcDefaultQuality);
+}
+
+TEST(WASAPIDriverTest, TerminalFailureIsReportedAsAFailedRoute) {
+  auto fake = std::make_unique<FakeRenderRuntime>();
+  auto* runtime = fake.get();
+  runtime->resetWaits({detail::WASAPIRenderStatus::Timeout});
+  WASAPIAudioDriver driver(std::move(fake), runtime->workerLauncher());
+  ASSERT_EQ(driver.initializeAudioOutput(outputRequest()), SessionGraphError::OK);
+
+  CaptureCallback callback;
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  waitUntilStopped(driver, *runtime);
+  EXPECT_EQ(driver.getAudioIoRouteState().state, AudioRouteState::Failed);
+  EXPECT_EQ(driver.stop(), SessionGraphError::OK);
+}
+
+TEST(WASAPIDriverTest, SkippedPeriodsAfterTheFirstBlockCountAsOutputDiscontinuities) {
+  auto fake = std::make_unique<FakeRenderRuntime>();
+  auto* runtime = fake.get();
+  // A skipped period before the first block is startup, not a glitch.
+  runtime->resetWaits({detail::WASAPIRenderStatus::NoFrames, detail::WASAPIRenderStatus::Ready,
+                       detail::WASAPIRenderStatus::NoFrames, detail::WASAPIRenderStatus::NoFrames});
+  WASAPIAudioDriver driver(std::move(fake), runtime->workerLauncher());
+  ASSERT_EQ(driver.initialize(validConfig()), SessionGraphError::OK);
+  EXPECT_EQ(driver.getTelemetry().output_discontinuities, 0u);
+
+  CaptureCallback callback;
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  ASSERT_TRUE(runtime->waitForBlockedWait());
+  EXPECT_EQ(callback.callback_count.load(), 1u);
+  EXPECT_EQ(driver.getTelemetry().output_discontinuities, 2u);
+  EXPECT_EQ(driver.stop(), SessionGraphError::OK);
+
+  // The count is cumulative for the driver instance across a re-initialisation.
+  runtime->resetWaits({detail::WASAPIRenderStatus::NoFrames});
+  ASSERT_EQ(driver.initialize(validConfig()), SessionGraphError::OK);
+  EXPECT_EQ(driver.getTelemetry().output_discontinuities, 2u);
+}
+
+TEST(WASAPIDriverTest, FullDeviceBufferBeforeAnyBlockIsNotADiscontinuity) {
+  auto fake = std::make_unique<FakeRenderRuntime>();
+  auto* runtime = fake.get();
+  runtime->configured_padding = runtime->buffer_frames;
+  runtime->resetWaits({detail::WASAPIRenderStatus::Ready, detail::WASAPIRenderStatus::Ready});
+  WASAPIAudioDriver driver(std::move(fake), runtime->workerLauncher());
+  ASSERT_EQ(driver.initialize(validConfig()), SessionGraphError::OK);
+
+  CaptureCallback callback;
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  ASSERT_TRUE(runtime->waitForBlockedWait());
+  EXPECT_EQ(callback.callback_count.load(), 0u);
+  EXPECT_EQ(driver.getTelemetry().output_discontinuities, 0u);
+  EXPECT_EQ(driver.stop(), SessionGraphError::OK);
+}
+
+TEST(WASAPIDriverTest, ManagerEndpointCapabilitiesCoverEveryEnumeratedRenderDevice) {
+  auto manager = createAudioDriverManager();
+  ASSERT_NE(manager, nullptr);
+  const auto endpoints = manager->enumerateEndpointCapabilities();
+  ASSERT_FALSE(endpoints.empty());
+  EXPECT_EQ(endpoints.front().device_id, "dummy");
+  for (const auto& device : manager->enumerateDevices()) {
+    if (device.driverType != "WASAPI") {
+      continue;
+    }
+    SCOPED_TRACE(device.deviceId);
+    const auto found = std::find_if(endpoints.begin(), endpoints.end(), [&](const auto& endpoint) {
+      return endpoint.device_id == device.deviceId;
+    });
+    ASSERT_NE(found, endpoints.end());
+    EXPECT_TRUE(found->supports_output);
+    EXPECT_FALSE(found->supports_input);
+    EXPECT_EQ(found->availability, AudioEndpointAvailability::Available);
+    EXPECT_EQ(found->is_default_output, device.isDefaultDevice);
+    EXPECT_EQ(found->output_channels.size(), device.maxChannels);
+    EXPECT_GT(found->nominal_sample_rate, 0u);
+    EXPECT_TRUE(
+        std::is_sorted(found->supported_sample_rates.begin(), found->supported_sample_rates.end()));
+    const auto direct = manager->getEndpointCapabilities(device.deviceId);
+    ASSERT_TRUE(direct.has_value());
+    EXPECT_EQ(direct->display_name, found->display_name);
+    EXPECT_EQ(direct->output_channels.size(), found->output_channels.size());
   }
 }
 
