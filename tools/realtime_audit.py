@@ -330,6 +330,7 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
                 "recordInputFifoUnderrun",
                 "recordInputConversionFailure",
                 "recordOutputConversionFailure",
+                "recordOutputDiscontinuity",
                 "failRealtimeConversion",
                 "notifyInputOperation",
                 "inputRenderCallback",
@@ -340,7 +341,7 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
             "CoreAudio route monitor callback helper {name}",
             "src/platform/audio_drivers/coreaudio/coreaudio_route_monitor.cpp",
             "CoreAudioRouteMonitor",
-            ("closeAdmissionFromCallback",),
+            ("closeAdmissionFromCallback", "processorOverloaded"),
         ),
         # Transport render path and command consumer.
         TargetRow("Transport command consumer", _TRANSPORT, "TransportController", ("processCommands",)),

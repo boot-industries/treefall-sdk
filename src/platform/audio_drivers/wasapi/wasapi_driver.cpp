@@ -5,6 +5,9 @@
 
 #include <orpheus/performance_monitor.h>
 
+#include "../../../core/common/realtime_counter.h"
+#include "wasapi_format_negotiation.h"
+
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -28,6 +31,10 @@
 namespace orpheus {
 namespace {
 
+static_assert(detail::kWASAPIStreamFlagAutoConvertPcm == AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM);
+static_assert(detail::kWASAPIStreamFlagSrcDefaultQuality ==
+              AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY);
+
 std::wstring utf8ToWide(const std::string& value) {
   if (value.empty()) {
     return {};
@@ -42,6 +49,24 @@ std::wstring utf8ToWide(const std::string& value) {
                           static_cast<int>(value.size()), result.data(), size) <= 0) {
     return {};
   }
+  return result;
+}
+
+std::string wideToUtf8(const wchar_t* value) {
+  if (value == nullptr || *value == L'\0') {
+    return {};
+  }
+  const int size =
+      WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, -1, nullptr, 0, nullptr, nullptr);
+  if (size <= 1) {
+    return {};
+  }
+  std::string result(static_cast<size_t>(size), '\0');
+  if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, -1, result.data(), size, nullptr,
+                          nullptr) <= 0) {
+    return {};
+  }
+  result.pop_back();
   return result;
 }
 
@@ -106,6 +131,7 @@ public:
       return SessionGraphError::InternalError;
     }
 
+    const uint32_t mix_rate = mix_format->nSamplesPerSec;
     const size_t mix_bytes = sizeof(WAVEFORMATEX) + mix_format->cbSize;
     detail::WASAPIRequestLayout request_layout{};
     request_layout.num_outputs = requested.num_outputs;
@@ -129,27 +155,37 @@ public:
     WAVEFORMATEX* closest = nullptr;
     const HRESULT support =
         client_->IsFormatSupported(AUDCLNT_SHAREMODE_SHARED, requested_format, &closest);
-    std::vector<std::byte> selected_bytes;
+    detail::WASAPIFormatOffer offer;
+    offer.mix_rate = mix_rate;
+    offer.requested_rate = requested.sample_rate;
+    offer.requested_channels = requested.num_outputs;
     if (support == S_OK) {
-      selected_bytes = std::move(requested_bytes);
+      offer.support = detail::WASAPIFormatSupport::Exact;
     } else if (support == S_FALSE && closest != nullptr) {
+      offer.support = detail::WASAPIFormatSupport::Closest;
+      offer.closest_rate = closest->nSamplesPerSec;
+      offer.closest_channels = closest->nChannels;
+    } else {
+      offer.support = FAILED(support) ? detail::WASAPIFormatSupport::Failed
+                                      : detail::WASAPIFormatSupport::Unsupported;
+    }
+    // A rate that differs from the mix rate is converted by the engine; only a
+    // different channel count refuses the request.
+    const detail::WASAPIFormatChoice choice = detail::chooseWASAPIFormat(offer);
+    std::vector<std::byte> selected_bytes;
+    if (choice.source == detail::WASAPIFormatSource::Requested) {
+      selected_bytes = std::move(requested_bytes);
+    } else if (choice.source == detail::WASAPIFormatSource::Closest) {
       const size_t closest_bytes = sizeof(WAVEFORMATEX) + closest->cbSize;
-      if (closest->nChannels != requested.num_outputs) {
-        CoTaskMemFree(closest);
-        CoTaskMemFree(mix_format);
-        cleanup();
-        return SessionGraphError::InvalidParameter;
-      }
       selected_bytes.resize(closest_bytes);
       std::memcpy(selected_bytes.data(), closest, closest_bytes);
-    } else {
-      CoTaskMemFree(closest);
-      CoTaskMemFree(mix_format);
-      cleanup();
-      return FAILED(support) ? SessionGraphError::NotReady : SessionGraphError::InvalidParameter;
     }
     CoTaskMemFree(closest);
     CoTaskMemFree(mix_format);
+    if (choice.source == detail::WASAPIFormatSource::None) {
+      cleanup();
+      return choice.error;
+    }
 
     auto* selected_format = reinterpret_cast<WAVEFORMATEX*>(selected_bytes.data());
     detail::WASAPIFormatShape selected_shape;
@@ -161,9 +197,11 @@ public:
 
     const REFERENCE_TIME requested_duration = static_cast<REFERENCE_TIME>(
         (10'000'000ULL * requested.buffer_size) / selected_format->nSamplesPerSec);
-    result = client_->Initialize(AUDCLNT_SHAREMODE_SHARED,
-                                 AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_NOPERSIST,
-                                 requested_duration, 0, selected_format, nullptr);
+    const DWORD stream_flags =
+        static_cast<DWORD>(AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_NOPERSIST) |
+        static_cast<DWORD>(choice.stream_flags);
+    result = client_->Initialize(AUDCLNT_SHAREMODE_SHARED, stream_flags, requested_duration, 0,
+                                 selected_format, nullptr);
     if (FAILED(result) || FAILED(client_->GetBufferSize(&buffer_frames_)) || buffer_frames_ == 0 ||
         FAILED(client_->GetService(__uuidof(IAudioRenderClient),
                                    reinterpret_cast<void**>(&render_client_)))) {
@@ -184,6 +222,13 @@ public:
     resolved.num_outputs = selected_shape.channels;
     resolved.float32 = float32_;
     resolved.format_shape = selected_shape;
+    resolved.device_sample_rate = mix_rate;
+    resolved.stream_flags = choice.stream_flags;
+    LPWSTR endpoint_id = nullptr;
+    if (SUCCEEDED(device_->GetId(&endpoint_id)) && endpoint_id != nullptr) {
+      resolved.endpoint_id = "wasapi:" + wideToUtf8(endpoint_id);
+    }
+    CoTaskMemFree(endpoint_id);
     return SessionGraphError::OK;
   }
 
@@ -473,6 +518,8 @@ SessionGraphError WASAPIAudioDriver::initialize(const AudioDriverConfig& request
   }
 
   config_ = requested;
+  requested_sample_rate_ = requested.sample_rate;
+  requested_buffer_size_ = requested.buffer_size;
   config_.sample_rate = resolved.sample_rate;
   config_.buffer_size = resolved.buffer_size;
   config_.num_inputs = 0;
@@ -482,6 +529,33 @@ SessionGraphError WASAPIAudioDriver::initialize(const AudioDriverConfig& request
   reinitialize_required_.store(false, std::memory_order_release);
   route_outcome_.store(AudioRouteRuntimeOutcome::Healthy, std::memory_order_release);
   return SessionGraphError::OK;
+}
+
+SessionGraphError WASAPIAudioDriver::initializeAudioOutput(const AudioOutputRouteRequest& request) {
+  const size_t outputs = request.output_channel_map.size();
+  if (outputs == 0 || outputs > std::numeric_limits<uint16_t>::max() ||
+      request.requested_sample_rate == 0 || request.requested_buffer_size == 0 ||
+      request.requested_buffer_size > std::numeric_limits<uint16_t>::max()) {
+    return SessionGraphError::InvalidParameter;
+  }
+  // Shared mode renders the endpoint's channels in order and has no channel
+  // remap, so the only map the backend can honour is the identity 0..n-1.
+  for (size_t index = 0; index < outputs; ++index) {
+    if (request.output_channel_map[index] != index) {
+      return SessionGraphError::InvalidParameter;
+    }
+  }
+
+  // An empty device id selects the default render endpoint; initialize()
+  // refuses a non-empty id that is not a `wasapi:` identifier.
+  AudioDriverConfig config;
+  config.sample_rate = request.requested_sample_rate;
+  config.buffer_size = static_cast<uint16_t>(request.requested_buffer_size);
+  config.num_inputs = 0;
+  config.num_outputs = static_cast<uint16_t>(outputs);
+  config.output_device_id = request.output_device_id;
+  config.channel_map.output_channels = request.output_channel_map;
+  return initialize(config);
 }
 
 SessionGraphError WASAPIAudioDriver::start(IAudioCallback* callback) {
@@ -568,7 +642,10 @@ uint32_t WASAPIAudioDriver::getLatencySamples() const {
 }
 
 AudioIoTelemetry WASAPIAudioDriver::getTelemetry() const noexcept {
-  return {0, route_outcome_.load(std::memory_order_acquire)};
+  AudioIoTelemetry telemetry;
+  telemetry.route_outcome = route_outcome_.load(std::memory_order_acquire);
+  telemetry.output_discontinuities = output_discontinuities_.load(std::memory_order_acquire);
+  return telemetry;
 }
 
 AudioDriverCapabilities WASAPIAudioDriver::getCapabilities() const {
@@ -595,6 +672,41 @@ AudioDriverCapabilities WASAPIAudioDriver::getCapabilities() const {
   return capabilities;
 }
 
+AudioIoRouteState WASAPIAudioDriver::getAudioIoRouteState() const {
+  AudioIoRouteState state;
+  const bool initialized = initialized_.load(std::memory_order_acquire);
+  if (route_outcome_.load(std::memory_order_acquire) != AudioRouteRuntimeOutcome::Healthy) {
+    state.state = AudioRouteState::Failed;
+    state.detail = "WASAPI reported a terminal route failure; reinitialize explicitly.";
+  } else if (running_.load(std::memory_order_acquire)) {
+    state.state = AudioRouteState::Running;
+  } else {
+    state.state = AudioRouteState::Inactive;
+  }
+
+  state.selected_output_device_id = config_.output_device_id;
+  state.requested_sample_rate = requested_sample_rate_;
+  state.requested_buffer_size = requested_buffer_size_;
+  state.requested_output_channels = config_.num_outputs;
+  if (!initialized) {
+    return state;
+  }
+  state.active_output_device_id =
+      resolved_.endpoint_id.empty() ? config_.output_device_id : resolved_.endpoint_id;
+  state.active_output_channel_map.resize(config_.num_outputs);
+  for (uint16_t channel = 0; channel < config_.num_outputs; ++channel) {
+    state.active_output_channel_map[channel] = channel;
+  }
+  state.actual_sample_rate = config_.sample_rate;
+  state.actual_buffer_size = runtime_->bufferFrames();
+  state.output_client_sample_rate = config_.sample_rate;
+  state.output_physical_sample_rate = resolved_.device_sample_rate;
+  state.resolved_output_channels = config_.num_outputs;
+  state.output_client_format_channels = config_.num_outputs;
+  state.output_conversion_active = resolved_.stream_flags != 0;
+  return state;
+}
+
 void WASAPIAudioDriver::setPerformanceMonitor(IPerformanceMonitor* monitor) {
   performance_monitor_target_.replaceAndDrain(monitor);
 }
@@ -610,6 +722,10 @@ void WASAPIAudioDriver::markTerminalFailure() noexcept {
   clearCallback();
 }
 
+void WASAPIAudioDriver::recordOutputDiscontinuity() noexcept {
+  detail::publishSaturatingIncrement(output_discontinuities_);
+}
+
 bool WASAPIAudioDriver::hasResources() const noexcept {
   return initialized_.load(std::memory_order_acquire) || thread_.joinable() ||
          resolved_.buffer_size != 0;
@@ -617,12 +733,16 @@ bool WASAPIAudioDriver::hasResources() const noexcept {
 
 void WASAPIAudioDriver::audioLoop() noexcept {
   bool discontinuity = true;
+  bool rendered_block = false;
   bool terminal_failure = false;
 
   while (running_.load(std::memory_order_acquire)) {
     const auto wait_result = runtime_->wait();
     if (wait_result == detail::WASAPIRenderStatus::NoFrames) {
       discontinuity = true;
+      if (rendered_block) {
+        recordOutputDiscontinuity();
+      }
       continue;
     }
     if (wait_result != detail::WASAPIRenderStatus::Ready) {
@@ -637,6 +757,9 @@ void WASAPIAudioDriver::audioLoop() noexcept {
     const auto padding_result = runtime_->getPadding(padding);
     if (padding_result == detail::WASAPIRenderStatus::NoFrames) {
       discontinuity = true;
+      if (rendered_block) {
+        recordOutputDiscontinuity();
+      }
       continue;
     }
     if (padding_result != detail::WASAPIRenderStatus::Ready ||
@@ -713,6 +836,7 @@ void WASAPIAudioDriver::audioLoop() noexcept {
                                    config_.sample_rate, frames);
     }
 #endif
+    rendered_block = true;
     discontinuity = false;
   }
 

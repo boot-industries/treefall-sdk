@@ -369,6 +369,9 @@ SessionGraphError CoreAudioDriver::initialize(const AudioDriverConfig& config) {
     cleanupAudioUnit();
     return SessionGraphError::NotSupported;
   }
+  // Settle the device's I/O buffer size now that the route is known to be
+  // usable. A refused route above never writes a device property.
+  negotiateOutputBufferFrames();
   render_capacity_frames_ = maximum_frames;
   input_render_capacity_frames_ = config_.num_inputs > 0 ? input_maximum_frames : 0;
   if (!prepareConverters() || !allocateRenderBuffers(maximum_frames)) {
@@ -598,6 +601,8 @@ AudioIoTelemetry CoreAudioDriver::getTelemetry() const noexcept {
   telemetry.input_conversion_failures = input_conversion_failures_.load(std::memory_order_acquire);
   telemetry.output_conversion_failures =
       output_conversion_failures_.load(std::memory_order_acquire);
+  telemetry.output_overloads = output_overloads_.load(std::memory_order_acquire);
+  telemetry.output_discontinuities = output_discontinuities_.load(std::memory_order_acquire);
   return telemetry;
 }
 
@@ -696,6 +701,10 @@ void CoreAudioDriver::recordInputConversionFailure() noexcept {
 
 void CoreAudioDriver::recordOutputConversionFailure() noexcept {
   detail::publishSaturatingIncrement(output_conversion_failures_);
+}
+
+void CoreAudioDriver::recordOutputDiscontinuity() noexcept {
+  detail::publishSaturatingIncrement(output_discontinuities_);
 }
 
 void CoreAudioDriver::failRealtimeConversion(AudioRouteRuntimeOutcome outcome) noexcept {
@@ -945,11 +954,15 @@ OSStatus CoreAudioDriver::renderCallback(void* inRefCon, AudioUnitRenderActionFl
       block.device_sample_position = sample_valid ? sample_base + offset : 0;
       block.host_time_nanoseconds =
           host_valid ? hostTimeForOffset(host_base, offset, sample_rate) : 0;
+      const bool position_jump = sample_valid && first_chunk &&
+                                 driver->stream_timeline_initialized_ &&
+                                 block.device_sample_position != driver->expected_stream_sample_;
       block.discontinuity =
-          sample_valid
-              ? (first_chunk && (!driver->stream_timeline_initialized_ ||
-                                 block.device_sample_position != driver->expected_stream_sample_))
-              : first_chunk;
+          sample_valid ? (first_chunk && (!driver->stream_timeline_initialized_ || position_jump))
+                       : first_chunk;
+      if (position_jump) {
+        driver->recordOutputDiscontinuity();
+      }
     }
     callback->processAudio(block);
 
@@ -1305,13 +1318,15 @@ AudioDeviceID CoreAudioDriver::createAggregateDevice(AudioDeviceID input_device_
 bool CoreAudioDriver::createRouteMonitor() {
   std::vector<CoreAudioRouteDevice> devices;
   devices.reserve(config_.num_inputs > 0 ? 3 : 2);
-  devices.push_back({output_device_id_, false, true, false, output_physical_rate_});
+  devices.push_back({output_device_id_, false, true, false, output_physical_rate_,
+                     output_device_id_ == device_id_});
   if (config_.num_inputs > 0) {
     notifyInputOperation(detail::CoreAudioDriverDirectionAudit::InputDirectionOperation::Monitor);
     devices.push_back({input_device_id_, true, false, false, input_physical_rate_});
   }
   if (aggregate_device_id_ != 0) {
-    devices.push_back({aggregate_device_id_, false, false, true, output_physical_rate_});
+    devices.push_back({aggregate_device_id_, false, false, true, output_physical_rate_,
+                       aggregate_device_id_ == device_id_});
   }
 
   std::vector<CoreAudioRouteStream> streams;
@@ -1348,7 +1363,7 @@ bool CoreAudioDriver::createRouteMonitor() {
   try {
     route_monitor_ = std::make_unique<CoreAudioRouteMonitor>(
         *property_api_, active_route_.actual_sample_rate, active_route_.actual_buffer_frames,
-        std::move(devices), std::move(streams));
+        std::move(devices), std::move(streams), &output_overloads_);
   } catch (...) {
     route_monitor_.reset();
     return false;
@@ -1717,6 +1732,68 @@ CoreAudioDriver::queryMaximumBufferFrames(AudioDeviceID device_id,
     maximum = std::max(maximum, static_cast<uint32_t>(rounded));
   }
   return maximum == 0 ? std::nullopt : std::optional<uint32_t>(maximum);
+}
+
+void CoreAudioDriver::negotiateOutputBufferFrames() {
+  if (device_id_ == 0 || config_.buffer_size == 0) {
+    return;
+  }
+  // The render chunk size alone does not change the device's I/O period. Ask
+  // the device for the buffer size the host requested, within the range it
+  // advertises. Every failure leaves the device at its own size, which the
+  // route state then reports; none is fatal.
+  const AudioObjectPropertyAddress range_address = {kAudioDevicePropertyBufferFrameSizeRange,
+                                                    kAudioObjectPropertyScopeGlobal,
+                                                    kAudioObjectPropertyElementMain};
+  UInt32 range_size = 0;
+  if (property_api_->getPropertyDataSize(device_id_, &range_address, &range_size) != noErr ||
+      range_size == 0 || range_size % sizeof(AudioValueRange) != 0) {
+    return;
+  }
+  std::vector<AudioValueRange> ranges;
+  try {
+    ranges.resize(range_size / sizeof(AudioValueRange));
+  } catch (...) {
+    return;
+  }
+  if (property_api_->getPropertyData(device_id_, &range_address, &range_size, ranges.data()) !=
+      noErr) {
+    return;
+  }
+  Float64 minimum = std::numeric_limits<Float64>::max();
+  Float64 maximum = 0.0;
+  for (const AudioValueRange& range : ranges) {
+    if (!std::isfinite(range.mMinimum) || !std::isfinite(range.mMaximum) || range.mMinimum < 0.0 ||
+        range.mMaximum < range.mMinimum) {
+      return;
+    }
+    minimum = std::min(minimum, range.mMinimum);
+    maximum = std::max(maximum, range.mMaximum);
+  }
+  const Float64 lowest = std::ceil(minimum);
+  const Float64 highest = std::floor(maximum);
+  if (lowest < 1.0 || highest < lowest) {
+    return;
+  }
+  const UInt32 target =
+      static_cast<UInt32>(std::clamp(static_cast<Float64>(config_.buffer_size), lowest, highest));
+
+  const auto current = getOptionalUInt32Property(device_id_, kAudioDevicePropertyBufferFrameSize,
+                                                 kAudioObjectPropertyScopeGlobal);
+  if (!current.has_value() || *current == target) {
+    return;
+  }
+  const AudioObjectPropertyAddress size_address = {kAudioDevicePropertyBufferFrameSize,
+                                                   kAudioObjectPropertyScopeGlobal,
+                                                   kAudioObjectPropertyElementMain};
+  Boolean settable = 0;
+  if (property_api_->isPropertySettable(device_id_, &size_address, &settable) != noErr ||
+      settable == 0) {
+    return;
+  }
+  // A refused write is expected on devices that own their period. The
+  // route state reads the size back, so the host sees what the device kept.
+  (void)property_api_->setPropertyData(device_id_, &size_address, sizeof(target), &target);
 }
 
 bool CoreAudioDriver::allocateRenderBuffers(uint32_t maximum_frames) noexcept {

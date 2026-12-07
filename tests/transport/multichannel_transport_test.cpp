@@ -634,6 +634,104 @@ TEST_F(MultichannelTransportTest, SingleSourceLaneNeverPansWhenLiveGroupWidens) 
   std::filesystem::remove(monoPath, ignored);
 }
 
+namespace {
+
+// Renders one block of a looping mono file (every frame 2048/32768) on group 0 at each live
+// width in `widths` and returns, per width, the last frame of output lanes 0 and 1.
+std::vector<std::array<float, 2>> monoFirstFramesAtWidths(const std::string& monoPath,
+                                                          const TransportConfig& config, float pan,
+                                                          const std::vector<uint16_t>& widths) {
+  std::vector<std::array<float, 2>> frames;
+  auto transport = createTransportController(nullptr, config);
+  EXPECT_NE(transport, nullptr);
+  if (transport == nullptr) {
+    return frames;
+  }
+  EXPECT_EQ(transport->setGroupOutputBus(0, OutputBusRoute{0, 1}), SessionGraphError::OK);
+  EXPECT_EQ(transport->registerClipAudio(60, monoPath), SessionGraphError::OK);
+  auto metadata = transport->getClipMetadata(60);
+  EXPECT_TRUE(metadata.has_value());
+  if (!metadata.has_value()) {
+    return frames;
+  }
+  metadata->pan = pan;
+  metadata->loopEnabled = true;
+  metadata->fadeInSeconds = 0.0;
+  metadata->fadeOutSeconds = 0.0;
+  EXPECT_EQ(transport->updateClipMetadata(60, *metadata), SessionGraphError::OK);
+  EXPECT_EQ(transport->startClip(60), SessionGraphError::OK);
+  for (const uint16_t width : widths) {
+    auto desired = transport->getRoutingMatrix()->getRoutingControlSnapshot();
+    desired.groups[0].output_width = width;
+    EXPECT_EQ(transport->getRoutingMatrix()->applyGroupControlSnapshot(desired),
+              SessionGraphError::OK);
+    std::array<std::array<float, kFrames>, 4> storage{};
+    std::array<float*, 4> outputs{};
+    for (size_t lane = 0; lane < outputs.size(); ++lane) {
+      outputs[lane] = storage[lane].data();
+    }
+    transport->processAudio(outputs.data(), outputs.size(), kFrames);
+    frames.push_back({storage[0].back(), storage[1].back()});
+  }
+  return frames;
+}
+
+} // namespace
+
+TEST_F(MultichannelTransportTest, MonoSingleLaneCentreGainKeepsTheCentreLevelAtEveryWidth) {
+  const auto monoPath =
+      orpheus::tests::support::UniqueTempPath("orpheus_mono_centre_gain", ".wav").string();
+  writeFixture(monoPath, 1);
+  constexpr float kSample = 2048.0f / 32768.0f;
+  constexpr float kCentre = 0.70710678f;
+  TransportConfig config;
+  config.sampleRate = kSampleRate;
+  config.outputChannels = 4;
+  config.maxBlockFrames = static_cast<uint32_t>(kFrames);
+  config.maxActiveVoices = 1;
+  config.maxSourceChannels = 2;
+  config.numGroups = 1;
+  config.sourceChannelPolicy = SourceChannelPolicy::Discrete;
+  config.monoSingleLaneCentreGain = true;
+
+  for (const float pan : {-1.0f, 0.0f, 1.0f}) {
+    SCOPED_TRACE(::testing::Message() << "pan " << pan);
+    const auto frames = monoFirstFramesAtWidths(monoPath, config, pan, {1, 2, 4, 1});
+    ASSERT_EQ(frames.size(), 4u);
+    // One lane: the centre level whatever the pan, and nothing on the second lane.
+    for (const size_t index : {size_t{0}, size_t{3}}) {
+      EXPECT_NEAR(frames[index][0], kSample * kCentre, 1.0e-6f) << "step " << index;
+      EXPECT_EQ(frames[index][1], 0.0f) << "step " << index;
+    }
+    // Two lanes or more: the unchanged pan law.
+    const double angle = (static_cast<double>(pan) + 1.0) * 0.78539816339744830962;
+    for (const size_t index : {size_t{1}, size_t{2}}) {
+      EXPECT_NEAR(frames[index][0], kSample * std::cos(angle), 1.0e-6f) << "step " << index;
+      EXPECT_NEAR(frames[index][1], kSample * std::sin(angle), 1.0e-6f) << "step " << index;
+    }
+  }
+
+  // The same decision under the stereo-pairs policy.
+  config.sourceChannelPolicy = SourceChannelPolicy::StereoPairs;
+  for (const float pan : {-1.0f, 1.0f}) {
+    SCOPED_TRACE(::testing::Message() << "stereo pairs pan " << pan);
+    const auto frames = monoFirstFramesAtWidths(monoPath, config, pan, {1});
+    ASSERT_EQ(frames.size(), 1u);
+    EXPECT_NEAR(frames[0][0], kSample * kCentre, 1.0e-6f);
+  }
+
+  // Off (the default) keeps unity on one lane.
+  config.sourceChannelPolicy = SourceChannelPolicy::Discrete;
+  config.monoSingleLaneCentreGain = false;
+  const auto off = monoFirstFramesAtWidths(monoPath, config, 1.0f, {1, 2});
+  ASSERT_EQ(off.size(), 2u);
+  EXPECT_NEAR(off[0][0], kSample, 1.0e-6f);
+  EXPECT_NEAR(off[1][0], kSample * std::cos(1.5707963267948966), 1.0e-6f);
+
+  std::error_code ignored;
+  std::filesystem::remove(monoPath, ignored);
+}
+
 TEST_F(MultichannelTransportTest, MatrixWidthDoesNotChangeTransportAdmissionWidth) {
   TransportConfig config;
   config.sampleRate = kSampleRate;

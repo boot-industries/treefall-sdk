@@ -274,6 +274,11 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
     // Keep rendering and lane routes on the same width decision for this block.
     // Stable voices do not republish their routes.
     const bool panMonoToStereo = shouldPanMonoToStereo(clip.routingGroup, clip.numChannels);
+    // A mono source on a one-lane group does not pan; optionally it keeps the centre pan-law
+    // level a wider group gives it, so widening or narrowing the group never steps its level.
+    const bool monoLaneUsesCentreGain =
+        m_config.monoSingleLaneCentreGain && numFileChannels == 1 && !panMonoToStereo;
+    const float monoLaneGain = monoLaneUsesCentreGain ? m_monoSingleLaneGain : 1.0f;
     if (panMonoToStereo != clip.routingPansMonoToStereo) {
       configureVoiceRouting(voiceIndex, clip.routingGroup, clip.numChannels, panMonoToStereo);
     }
@@ -537,8 +542,9 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
             m_clipChannelBuffers[laneBase + 1][destinationFrame] = sourceFrame[0] * gain * panRight;
           } else {
             for (size_t channel = 0; channel < numFileChannels; ++channel) {
-              const float panGain =
-                  channel == 0 && numFileChannels > 1 ? panLeft : (channel == 1 ? panRight : 1.0f);
+              const float panGain = channel == 0 && numFileChannels > 1
+                                        ? panLeft
+                                        : (channel == 1 ? panRight : monoLaneGain);
               m_clipChannelBuffers[laneBase + channel][destinationFrame] =
                   sourceFrame[channel] * gain * panGain;
             }
@@ -556,7 +562,8 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
             left = applyDownmixLeft(sourceFrame.data(), 0, numFileChannels);
             right = applyDownmixRight(sourceFrame.data(), 0, numFileChannels);
           }
-          m_clipChannelBuffers[laneBase][destinationFrame] = left * gain * panLeft;
+          m_clipChannelBuffers[laneBase][destinationFrame] =
+              left * gain * (monoLaneUsesCentreGain ? monoLaneGain : panLeft);
           if (m_config.maxSourceChannels > 1) {
             m_clipChannelBuffers[laneBase + 1][destinationFrame] = right * gain * panRight;
           }

@@ -77,6 +77,37 @@ struct CoreAudioDriverTestAccess {
     return SessionGraphError::OK;
   }
 
+  // Synthetic output-only route without sample-rate conversion: the render
+  // callback follows the device's own sample timeline.
+  static SessionGraphError
+  prepareDeviceTimelineOutput(CoreAudioDriver& driver, AudioUnit output,
+                              detail::CoreAudioDriverControlTestHooks hooks,
+                              detail::AudioOutputUnitStartFunction start_unit) {
+    driver.control_test_hooks_ = hooks;
+    driver.audio_unit_start_ = start_unit;
+    driver.config_.sample_rate = 48000;
+    driver.config_.buffer_size = 128;
+    driver.config_.num_inputs = 0;
+    driver.config_.num_outputs = 2;
+    driver.output_device_id_ = 7201;
+    driver.device_id_ = 7201;
+    driver.audio_unit_ = output;
+    driver.output_physical_rate_ = 48000;
+    driver.output_client_channels_ = 2;
+    driver.available_output_channels_ = 2;
+    driver.output_channel_map_ = {0, 1};
+    driver.render_capacity_frames_ = 128;
+    driver.route_monitor_ = std::make_unique<CoreAudioRouteMonitor>(
+        *driver.property_api_, 48000, 128,
+        std::vector<CoreAudioRouteDevice>{{7201, false, true, false, 48000}},
+        std::vector<CoreAudioRouteStream>{});
+    driver.refreshActiveRouteLocked();
+    return driver.prepareConverters() &&
+                   driver.allocateRenderBuffers(driver.render_capacity_frames_)
+               ? SessionGraphError::OK
+               : SessionGraphError::InternalError;
+  }
+
   static bool mutexBusy(CoreAudioDriver& driver) {
     std::unique_lock<std::mutex> lock(driver.mutex_, std::try_to_lock);
     return !lock.owns_lock();
@@ -526,6 +557,148 @@ TEST(CoreAudioOutputOnlyInjectedTest, PreserveRateMismatchIsRejectedWithoutPrope
   EXPECT_EQ(driver.getTelemetry().route_backend_error, 0);
   EXPECT_TRUE(property_api->writeLedger().empty());
   EXPECT_TRUE(audit.operations.empty());
+}
+
+void useBufferRange(const HardwareOutputOnlyRoute& setup, double minimum, double maximum,
+                    uint32_t current) {
+  setup.property_api->setBufferRange(setup.output_id, minimum, maximum,
+                                     kAudioObjectPropertyScopeOutput);
+  setup.property_api->setBufferRange(setup.output_id, minimum, maximum,
+                                     kAudioObjectPropertyScopeGlobal);
+  setup.property_api->setBuffer(setup.output_id, current);
+}
+
+AudioDriverConfig bufferRequest(const HardwareOutputOnlyRoute& setup, uint16_t buffer_size) {
+  AudioDriverConfig config;
+  config.sample_rate = setup.sample_rate;
+  config.buffer_size = buffer_size;
+  config.num_inputs = 0;
+  config.num_outputs = 2;
+  return config;
+}
+
+UInt32 writtenValue(const test_support::FakeCoreAudioPropertyApi::Write& write) {
+  UInt32 value = 0;
+  EXPECT_EQ(write.bytes.size(), sizeof(value));
+  if (write.bytes.size() == sizeof(value)) {
+    std::memcpy(&value, write.bytes.data(), sizeof(value));
+  }
+  return value;
+}
+
+TEST(CoreAudioOutputOnlyInjectedTest, BufferSizeIsClampedToTheDeviceRangeAndWritten) {
+  std::string skip_reason;
+  const auto setup = makeHardwareOutputOnlyRoute(skip_reason);
+  if (!setup.has_value()) {
+    GTEST_SKIP() << skip_reason;
+  }
+  useBufferRange(*setup, 64.0, 512.0, 256);
+  CoreAudioDriver driver(setup->query, setup->property_api);
+
+  // A request above the device maximum is clamped to it.
+  ASSERT_EQ(driver.initialize(bufferRequest(*setup, 1024)), SessionGraphError::OK);
+  auto writes = setup->property_api->writeLedger();
+  ASSERT_EQ(writes.size(), 1u);
+  EXPECT_EQ(writes[0].object_id, setup->output_id);
+  EXPECT_EQ(writes[0].address.mSelector, kAudioDevicePropertyBufferFrameSize);
+  EXPECT_EQ(writtenValue(writes[0]), 512u);
+  EXPECT_EQ(driver.getAudioIoRouteState().actual_buffer_size, 512u);
+
+  // The route monitor expects the negotiated size, so starting reports no change.
+  OutputCallback callback;
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  EXPECT_EQ(driver.getTelemetry().route_outcome, AudioRouteRuntimeOutcome::Healthy);
+  ASSERT_EQ(driver.stop(), SessionGraphError::OK);
+
+  // A size inside the range is written as requested.
+  ASSERT_EQ(driver.initialize(bufferRequest(*setup, 128)), SessionGraphError::OK);
+  writes = setup->property_api->writeLedger();
+  ASSERT_EQ(writes.size(), 2u);
+  EXPECT_EQ(writtenValue(writes[1]), 128u);
+  EXPECT_EQ(driver.getAudioIoRouteState().actual_buffer_size, 128u);
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  EXPECT_EQ(driver.getTelemetry().route_outcome, AudioRouteRuntimeOutcome::Healthy);
+  ASSERT_EQ(driver.stop(), SessionGraphError::OK);
+
+  // The device already runs at the requested size: no write.
+  ASSERT_EQ(driver.initialize(bufferRequest(*setup, 128)), SessionGraphError::OK);
+  EXPECT_EQ(setup->property_api->writeLedger().size(), 2u);
+}
+
+TEST(CoreAudioOutputOnlyInjectedTest, UnsettableBufferSizeStillInitializes) {
+  std::string skip_reason;
+  const auto setup = makeHardwareOutputOnlyRoute(skip_reason);
+  if (!setup.has_value()) {
+    GTEST_SKIP() << skip_reason;
+  }
+  useBufferRange(*setup, 64.0, 512.0, 256);
+  setup->property_api->setSettable(setup->output_id, address(kAudioDevicePropertyBufferFrameSize),
+                                   false);
+  CoreAudioDriver driver(setup->query, setup->property_api);
+
+  ASSERT_EQ(driver.initialize(bufferRequest(*setup, 128)), SessionGraphError::OK);
+  EXPECT_TRUE(setup->property_api->writeLedger().empty());
+  const auto state = driver.getAudioIoRouteState();
+  EXPECT_EQ(state.requested_buffer_size, 128u);
+  EXPECT_EQ(state.actual_buffer_size, 256u);
+
+  OutputCallback callback;
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  EXPECT_EQ(driver.getTelemetry().route_outcome, AudioRouteRuntimeOutcome::Healthy);
+  ASSERT_EQ(driver.stop(), SessionGraphError::OK);
+}
+
+TEST(CoreAudioOutputOnlyInjectedTest, RefusedBufferSizeWriteStillInitializes) {
+  std::string skip_reason;
+  const auto setup = makeHardwareOutputOnlyRoute(skip_reason);
+  if (!setup.has_value()) {
+    GTEST_SKIP() << skip_reason;
+  }
+  useBufferRange(*setup, 64.0, 512.0, 256);
+  setup->property_api->failSet(kAudioHardwareUnspecifiedError);
+  CoreAudioDriver driver(setup->query, setup->property_api);
+
+  ASSERT_EQ(driver.initialize(bufferRequest(*setup, 128)), SessionGraphError::OK);
+  EXPECT_EQ(driver.getAudioIoRouteState().actual_buffer_size, 256u);
+
+  OutputCallback callback;
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  EXPECT_EQ(driver.getTelemetry().route_outcome, AudioRouteRuntimeOutcome::Healthy);
+  ASSERT_EQ(driver.stop(), SessionGraphError::OK);
+}
+
+TEST(CoreAudioOutputOnlyInjectedTest, ProcessorOverloadNotificationsAreCountedWhileRunning) {
+  std::string skip_reason;
+  const auto setup = makeHardwareOutputOnlyRoute(skip_reason);
+  if (!setup.has_value()) {
+    GTEST_SKIP() << skip_reason;
+  }
+  CoreAudioDriver driver(setup->query, setup->property_api);
+  const auto config = bufferRequest(*setup, setup->buffer_size);
+
+  ASSERT_EQ(driver.initialize(config), SessionGraphError::OK);
+  EXPECT_EQ(driver.getTelemetry().output_overloads, 0u);
+  OutputCallback callback;
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  for (int notification = 0; notification < 3; ++notification) {
+    setup->property_api->notify(setup->output_id, kAudioDeviceProcessorOverload);
+  }
+  auto telemetry = driver.getTelemetry();
+  EXPECT_EQ(telemetry.output_overloads, 3u);
+  EXPECT_EQ(telemetry.output_discontinuities, 0u);
+  EXPECT_EQ(telemetry.route_outcome, AudioRouteRuntimeOutcome::Healthy)
+      << "an overload is a glitch report, not a route change";
+  ASSERT_EQ(driver.stop(), SessionGraphError::OK);
+
+  // Notifications after stop() have no listener, and the count survives a
+  // re-initialisation of the same driver instance.
+  setup->property_api->notify(setup->output_id, kAudioDeviceProcessorOverload);
+  EXPECT_EQ(driver.getTelemetry().output_overloads, 3u);
+  ASSERT_EQ(driver.initialize(config), SessionGraphError::OK);
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  setup->property_api->notify(setup->output_id, kAudioDeviceProcessorOverload);
+  EXPECT_EQ(driver.getTelemetry().output_overloads, 4u);
+  ASSERT_EQ(driver.stop(), SessionGraphError::OK);
 }
 
 using ControlOperation = detail::CoreAudioDriverControlTestHooks::Operation;
@@ -1020,6 +1193,92 @@ TEST(CoreAudioOutputOnlyInjectedTest, HostWritingOneChannelLeavesOthersSilent) {
   expectLane(target, 1, 0.0f);
 
   EXPECT_EQ(fixture.driver.stop(), SessionGraphError::OK);
+}
+
+class TimelineRecorder final : public IAudioCallback {
+public:
+  void processAudio(const AudioProcessBlock& block) noexcept override {
+    discontinuities.push_back(block.discontinuity);
+  }
+
+  std::vector<bool> discontinuities;
+};
+
+struct DeviceTimelineStartup {
+  SyntheticUnit output;
+  std::shared_ptr<test_support::FakeCoreAudioPropertyApi> properties =
+      std::make_shared<test_support::FakeCoreAudioPropertyApi>();
+  CoreAudioDriver driver{std::make_shared<OutputOnlyRouteQuery>(7201, 2, 48000.0), properties};
+  TimelineRecorder callback;
+
+  SessionGraphError prepare() {
+    properties->setAlive(7201, 1);
+    properties->setRate(7201, 48000.0);
+    properties->setBuffer(7201, 128);
+    properties->setDeviceUID(7201, "synthetic.output");
+    properties->setLatency(7201, kAudioObjectPropertyScopeOutput, 0);
+    properties->setSafetyOffset(7201, kAudioObjectPropertyScopeOutput, 0);
+    properties->setStreams(7201, kAudioObjectPropertyScopeOutput, {7301});
+    properties->setStreamLatency(7301, 0);
+    detail::CoreAudioDriverControlTestHooks hooks;
+    hooks.stopUnit = &SyntheticUnit::stop;
+    hooks.uninitializeUnit = &SyntheticUnit::uninitialize;
+    hooks.disposeUnit = &SyntheticUnit::dispose;
+    hooks.getUnitProperty = &SyntheticUnit::getProperty;
+    return CoreAudioDriverTestAccess::prepareDeviceTimelineOutput(driver, output.handle(), hooks,
+                                                                  &SyntheticUnit::start);
+  }
+};
+
+// Renders one block whose device timestamp starts at `sample_time`; a negative
+// value renders without a timestamp.
+void renderAt(DeviceTimelineStartup& fixture, RenderTarget& target, double sample_time) {
+  target.reset(kRenderLanes);
+  AudioTimeStamp timestamp{};
+  timestamp.mFlags = kAudioTimeStampSampleTimeValid;
+  timestamp.mSampleTime = sample_time;
+  AudioUnitRenderActionFlags action_flags = 0;
+  ASSERT_EQ(CoreAudioDriver::renderCallbackForTesting(&fixture.driver, &action_flags,
+                                                      sample_time < 0.0 ? nullptr : &timestamp, 0,
+                                                      kRenderFrames, target.list()),
+            noErr);
+}
+
+TEST(CoreAudioOutputOnlyInjectedTest, DeviceTimelineJumpsAreCountedButNeverTheFirstBlock) {
+  DeviceTimelineStartup fixture;
+  ASSERT_EQ(fixture.prepare(), SessionGraphError::OK);
+  RenderTarget target;
+  ASSERT_EQ(fixture.driver.start(&fixture.callback), SessionGraphError::OK);
+
+  // The first block after start() has no expected position to compare with.
+  ASSERT_NO_FATAL_FAILURE(renderAt(fixture, target, 90000.0));
+  EXPECT_EQ(fixture.driver.getTelemetry().output_discontinuities, 0u);
+  // A contiguous block is not a glitch.
+  ASSERT_NO_FATAL_FAILURE(renderAt(fixture, target, 90000.0 + kRenderFrames));
+  EXPECT_EQ(fixture.driver.getTelemetry().output_discontinuities, 0u);
+  // The device skipped ahead by three blocks: exactly one discontinuity.
+  ASSERT_NO_FATAL_FAILURE(renderAt(fixture, target, 90000.0 + 5 * kRenderFrames));
+  EXPECT_EQ(fixture.driver.getTelemetry().output_discontinuities, 1u);
+  ASSERT_NO_FATAL_FAILURE(renderAt(fixture, target, 90000.0 + 6 * kRenderFrames));
+  EXPECT_EQ(fixture.driver.getTelemetry().output_discontinuities, 1u);
+
+  // Without a device timestamp there is nothing to compare, and the block
+  // after it starts a new timeline instead of counting.
+  ASSERT_NO_FATAL_FAILURE(renderAt(fixture, target, -1.0));
+  ASSERT_NO_FATAL_FAILURE(renderAt(fixture, target, 5000.0));
+  EXPECT_EQ(fixture.driver.getTelemetry().output_discontinuities, 1u);
+
+  // A restart begins a new timeline: its first block never counts.
+  ASSERT_EQ(fixture.driver.stop(), SessionGraphError::OK);
+  ASSERT_EQ(fixture.driver.start(&fixture.callback), SessionGraphError::OK);
+  ASSERT_NO_FATAL_FAILURE(renderAt(fixture, target, 777.0));
+  EXPECT_EQ(fixture.driver.getTelemetry().output_discontinuities, 1u);
+  ASSERT_EQ(fixture.driver.stop(), SessionGraphError::OK);
+
+  // The host still sees the same blocks flagged: first, jump, no timestamp
+  // and its successor, then the restart's first block.
+  EXPECT_EQ(fixture.callback.discontinuities,
+            (std::vector<bool>{true, false, true, false, true, true, true}));
 }
 
 } // namespace

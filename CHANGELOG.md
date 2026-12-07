@@ -9,6 +9,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-07
+
+Treefall SDK release; stable C ABI 1.0 is retained. Rebuild all C++ consumers
+against matching headers and libraries: `ITransportController` gains two
+appended virtual methods, and `TransportConfig` and `AudioIoTelemetry` gain
+appended fields. It does not change the backend support tiers in
+`docs/SUPPORT_MATRIX.md`; the WASAPI changes below are not a support promotion.
+
+### Added
+
+- **Master limiter switch.** `TransportConfig::masterClippingProtection` (appended last, default
+  `true`, the historical always-on limiter) sets the initial state of the master soft limiter,
+  and `ITransportController::setClippingProtection(bool)` /
+  `isClippingProtectionEnabled()` change and read it while the controller runs. The pair is
+  appended after `setOutputChannelCount()` with `NotSupported` / `true` defaults, so existing
+  subclasses keep their behaviour; `TransportController` applies the change from the next block,
+  lock-free, and keeps it across `setOutputChannelCount()` and routing changes. Metering is still
+  taken ahead of the limiter. Adding the virtuals requires a C++ rebuild.
+- **Mono source level on a one-lane group.** `TransportConfig::monoSingleLaneCentreGain`
+  (appended after `masterClippingProtection`, default `false`) plays a mono source on a group one
+  lane wide at the centre pan-law gain (about -3.01 dB) instead of unity, so the clip keeps the
+  level it has on a group two lanes or wider. Off keeps unity.
+- Regression tests for repeated trim-point edits on a live, looped, streamed clip (restart after
+  each IN edit, tail seek after each OUT edit); both pass without a transport change.
+- WASAPI implements `initializeAudioOutput()` and `getAudioIoRouteState()`. A
+  request needs a non-empty identity output map (`0..n-1`, shared mode has no
+  channel remap); an empty device id opens the default render endpoint and any
+  other id must be a `wasapi:` identifier. A sample rate that differs from the
+  endpoint's mix rate is no longer refused: the stream is initialized with
+  `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY`
+  and the route state reports the endpoint's rate, the client rate and
+  `output_conversion_active`. The channel count stays exact. Without this a
+  Windows host that starts through `initializeAudioOutput()` could not open any
+  device. The WASAPI support tier is unchanged.
+- On Windows the driver manager reports WASAPI render endpoints through
+  `enumerateEndpointCapabilities()` and `getEndpointCapabilities()`: the
+  `wasapi:` identifier, one output channel per mix-format channel, the common
+  session rates together with the mix rate, and the standard buffer sizes that
+  are not below the engine period.
+- `AudioIoTelemetry::output_overloads` and `output_discontinuities` are
+  appended cumulative counters per driver instance; `initialize()` does not
+  reset them, so hosts keep a baseline per driver and use deltas.
+  `output_overloads` counts CoreAudio `kAudioDeviceProcessorOverload`
+  notifications. `output_discontinuities` counts a CoreAudio render block whose
+  valid device sample position differs from the position following the previous
+  block (never the first block after `start()`, never a block without a device
+  timestamp), and, on WASAPI, each render wake-up that finds the device buffer
+  full after the first rendered block. Other backends report zero.
+
+### Changed
+
+- CoreAudio now asks the device for the requested buffer size when it opens a
+  route: the request is clamped into `kAudioDevicePropertyBufferFrameSizeRange`
+  and written to `kAudioDevicePropertyBufferFrameSize` when the property is
+  settable and differs. An unsettable property or a refused write is not an
+  error; the route state reports the size the device kept
+  (`actual_buffer_size`). The size is not restored on `stop()`.
+
 ## [0.9.3] - 2026-12-03
 
 Treefall SDK release; stable C ABI 1.0 is retained. Version 0.9.1 was a source

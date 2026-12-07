@@ -185,6 +185,13 @@ public:
   SessionGraphError setMasterGain(float gain_db) override;
   SessionGraphError setMasterMute(bool mute) override;
 
+  // Master soft limiter (internal; not part of IRoutingMatrix). Starts from
+  // RoutingConfig::enable_clipping_protection at initialize(); changes apply from the next
+  // block. Lock-free and safe from any thread. reset(), saveSnapshot() and loadSnapshot()
+  // leave it alone.
+  void setClippingProtection(bool enabled) noexcept;
+  bool clippingProtectionEnabled() const noexcept;
+
   // State queries
   bool isSoloActive() const override;
   bool isChannelMuted(RoutingChannelIndex channel_index) const override;
@@ -301,6 +308,9 @@ private:
   // Master output
   std::unique_ptr<GainSmoother> m_master_gain_smoother;
   std::atomic<bool> m_master_mute;
+  // Master soft limiter switch (RoutingConfig::enable_clipping_protection at initialize()).
+  // Read once per block on the audio thread; written by any thread.
+  std::atomic<bool> m_clipping_protection{true};
 
   // ORP273 F-16: matrix-level meter storage and publication.
   RoutingMeterState m_meter_state;

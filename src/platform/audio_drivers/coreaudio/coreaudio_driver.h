@@ -134,6 +134,7 @@ private:
   void recordInputFifoUnderrun() noexcept;
   void recordInputConversionFailure() noexcept;
   void recordOutputConversionFailure() noexcept;
+  void recordOutputDiscontinuity() noexcept;
   void failRealtimeConversion(AudioRouteRuntimeOutcome outcome) noexcept;
   void notifyInputOperation(
       detail::CoreAudioDriverDirectionAudit::InputDirectionOperation) const noexcept;
@@ -177,6 +178,7 @@ private:
   uint32_t queryDeviceLatency() const;
   std::optional<uint32_t> queryMaximumBufferFrames(AudioDeviceID device_id,
                                                    AudioObjectPropertyScope scope) const;
+  void negotiateOutputBufferFrames();
   bool allocateRenderBuffers(uint32_t maximum_frames) noexcept;
 
   AudioRouteRuntimeOutcome disableAutomaticHogModeLocked() noexcept;
@@ -209,6 +211,11 @@ private:
   std::atomic<uint64_t> input_fifo_underruns_{0};
   std::atomic<uint64_t> input_conversion_failures_{0};
   std::atomic<uint64_t> output_conversion_failures_{0};
+  /// Cumulative for the driver instance; initialize() does not reset them.
+  /// `output_overloads_` is incremented from the HAL notification thread and
+  /// must outlive `route_monitor_`.
+  std::atomic<uint64_t> output_overloads_{0};
+  std::atomic<uint64_t> output_discontinuities_{0};
   uint32_t render_capacity_frames_{0};
   uint32_t input_render_capacity_frames_{0};
   std::atomic<AudioRouteRuntimeOutcome> route_outcome_{AudioRouteRuntimeOutcome::Healthy};

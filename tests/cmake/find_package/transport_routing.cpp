@@ -301,6 +301,19 @@ int main() {
     return 20;
   }
 
+  // Master limiter switch: on by default, switchable at runtime, kept across a width change.
+  const orpheus::TransportConfig defaultConfig;
+  if (!defaultConfig.masterClippingProtection || defaultConfig.monoSingleLaneCentreGain ||
+      !transport->isClippingProtectionEnabled() ||
+      transport->setClippingProtection(false) != orpheus::SessionGraphError::OK ||
+      transport->isClippingProtectionEnabled() ||
+      transport->setOutputChannelCount(2) != orpheus::SessionGraphError::OK ||
+      transport->isClippingProtectionEnabled() ||
+      transport->setClippingProtection(true) != orpheus::SessionGraphError::OK ||
+      !transport->isClippingProtectionEnabled()) {
+    return 21;
+  }
+
   auto manager = orpheus::createAudioDriverManager();
   return manager != nullptr && routing->maxBlockFrames() >= 1 ? 0 : 1;
 }

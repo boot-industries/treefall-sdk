@@ -531,6 +531,83 @@ TEST_F(RoutingMatrixTest, SoftClippingPreservesKneeCeilingAndSign) {
   EXPECT_GT(matrix->getMasterMeter().clip_count, 0u);
 }
 
+namespace {
+
+constexpr std::array<float, 4> kLimiterProbe{0.9f, 1.0f, 1.1f, 2.0f};
+
+RoutingConfig limiterProbeConfig(bool clippingProtection) {
+  RoutingConfig config;
+  config.num_channels = 1;
+  config.num_groups = 1;
+  config.num_outputs = 2;
+  config.source_channel_policy = SourceChannelPolicy::Discrete;
+  config.gain_smoothing_ms = 0.0f;
+  config.enable_clipping_protection = clippingProtection;
+  return config;
+}
+
+std::array<float, 4> renderLimiterProbe(RoutingMatrix& matrix) {
+  std::array<float, 4> left{};
+  std::array<float, 4> right{};
+  const float* inputs[] = {kLimiterProbe.data()};
+  float* outputs[] = {left.data(), right.data()};
+  EXPECT_EQ(matrix.processRouting(inputs, outputs, static_cast<uint32_t>(kLimiterProbe.size())),
+            SessionGraphError::OK);
+  return left;
+}
+
+} // namespace
+
+TEST(RoutingMatrixClippingProtectionTest, SwitchedOffAtInitializePassesPeaksAboveFullScale) {
+  RoutingMatrix matrix;
+  ASSERT_EQ(matrix.initialize(limiterProbeConfig(false)), SessionGraphError::OK);
+  ASSERT_EQ(matrix.setChannelRoute(0, 0, 0), SessionGraphError::OK);
+  EXPECT_FALSE(matrix.clippingProtectionEnabled());
+
+  const auto left = renderLimiterProbe(matrix);
+  for (size_t frame = 0; frame < kLimiterProbe.size(); ++frame) {
+    EXPECT_EQ(left[frame], kLimiterProbe[frame]) << "frame " << frame;
+  }
+  // Metering is taken ahead of the limiter, so the master still reports the over-full-scale peak.
+  EXPECT_GT(matrix.getMasterMeter().clip_count, 0u);
+}
+
+TEST(RoutingMatrixClippingProtectionTest, RuntimeToggleAppliesFromTheNextBlockAndSurvivesResets) {
+  RoutingMatrix matrix;
+  ASSERT_EQ(matrix.initialize(limiterProbeConfig(true)), SessionGraphError::OK);
+  ASSERT_EQ(matrix.setChannelRoute(0, 0, 0), SessionGraphError::OK);
+  ASSERT_TRUE(matrix.clippingProtectionEnabled());
+
+  auto left = renderLimiterProbe(matrix);
+  for (const float sample : left) {
+    EXPECT_LE(std::abs(sample), 0.9999f);
+  }
+
+  matrix.setClippingProtection(false);
+  EXPECT_FALSE(matrix.clippingProtectionEnabled());
+  left = renderLimiterProbe(matrix);
+  for (size_t frame = 0; frame < kLimiterProbe.size(); ++frame) {
+    EXPECT_EQ(left[frame], kLimiterProbe[frame]) << "frame " << frame;
+  }
+
+  // Snapshots and reset never carry the switch.
+  const RoutingSnapshot snapshot = matrix.saveSnapshot("limiter off");
+  matrix.setClippingProtection(true);
+  ASSERT_EQ(matrix.loadSnapshot(snapshot), SessionGraphError::OK);
+  EXPECT_TRUE(matrix.clippingProtectionEnabled());
+  matrix.setClippingProtection(false);
+  ASSERT_EQ(matrix.reset(), SessionGraphError::OK);
+  EXPECT_FALSE(matrix.clippingProtectionEnabled());
+  left = renderLimiterProbe(matrix);
+  EXPECT_EQ(left[3], 2.0f);
+
+  matrix.setClippingProtection(true);
+  left = renderLimiterProbe(matrix);
+  for (const float sample : left) {
+    EXPECT_LE(std::abs(sample), 0.9999f);
+  }
+}
+
 TEST_F(RoutingMatrixTest, StereoMetersIncludeRightOnlySignal) {
   config.num_channels = 1;
   config.num_groups = 1;
