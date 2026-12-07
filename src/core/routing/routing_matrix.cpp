@@ -93,6 +93,7 @@ SessionGraphError RoutingMatrix::initialize(const RoutingConfig& config) {
   int write_idx = 1 - m_active_config_idx.load(std::memory_order_acquire);
   m_config_buffers[write_idx] = config;
   m_active_config_idx.store(write_idx, std::memory_order_release);
+  m_clipping_protection.store(config.enable_clipping_protection, std::memory_order_relaxed);
 
   // Initialize channels
   initializeChannels();
@@ -565,6 +566,14 @@ SessionGraphError RoutingMatrix::setMasterMute(bool mute) {
   m_master_mute.store(mute, std::memory_order_release);
 
   return SessionGraphError::OK;
+}
+
+void RoutingMatrix::setClippingProtection(bool enabled) noexcept {
+  m_clipping_protection.store(enabled, std::memory_order_relaxed);
+}
+
+bool RoutingMatrix::clippingProtectionEnabled() const noexcept {
+  return m_clipping_protection.load(std::memory_order_relaxed);
 }
 
 // ============================================================================
@@ -1523,6 +1532,7 @@ SessionGraphError RoutingMatrix::processRoutingBlock(const float* const* channel
 
   // The master ramp advances while muted, exactly as per-frame stepping did.
   const bool master_muted = m_master_mute.load(std::memory_order_acquire);
+  const bool clipping_protection = m_clipping_protection.load(std::memory_order_relaxed);
   auto master_gain_state = m_master_gain_smoother->beginBlock();
   float* const masterGainRamp = m_temp_buffer.data();
   fillRamp(*m_master_gain_smoother, master_gain_state, masterGainRamp, num_frames);
@@ -1554,7 +1564,7 @@ SessionGraphError RoutingMatrix::processRoutingBlock(const float* const* channel
     }
   }
 
-  if (config.enable_clipping_protection) {
+  if (clipping_protection) {
     static constexpr float threshold = 0.794f;
     static constexpr float knee_width = 0.3f;
     static constexpr float ceiling = 0.9999f;

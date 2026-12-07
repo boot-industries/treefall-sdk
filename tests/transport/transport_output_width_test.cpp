@@ -337,4 +337,58 @@ TEST_F(TransportOutputWidthTest, OldShapeRenderAfterWidthChangeIsNoTouch) {
   EXPECT_EQ(rig.transport->getCurrentPosition().samples, position + 512);
 }
 
+TEST(TransportClippingProtectionTest, SwitchFollowsConfigAndSurvivesOutputWidthChanges) {
+  orpheus::tests::support::UniqueTempDir dir{"orpheus_clipping_protection"};
+  const std::string path = (dir.path() / "loud.wav").string();
+  {
+    auto writer = createAudioFileWriter();
+    ASSERT_NE(writer, nullptr);
+    AudioFileWriterConfig writerConfig;
+    writerConfig.format = AudioFileFormat::WAV;
+    writerConfig.sample_rate = kRate;
+    writerConfig.num_channels = 2;
+    writerConfig.sample_format = AudioSampleFormat::Float32;
+    ASSERT_EQ(writer->open(path, writerConfig), SessionGraphError::OK);
+    const std::vector<float> samples(2 * kRate, 1.0f);
+    ASSERT_TRUE(writer->writeSamples(samples.data(), kRate).isOk());
+    ASSERT_EQ(writer->close(), SessionGraphError::OK);
+  }
+
+  const auto peakOfLeft = [](const std::vector<std::vector<float>>& buffers) {
+    float peak = 0.0f;
+    for (const float sample : buffers[0]) {
+      peak = std::max(peak, std::abs(sample));
+    }
+    return peak;
+  };
+
+  // The default keeps the historical always-on limiter.
+  Rig limited(TransportConfig{.sampleRate = kRate, .outputChannels = 2});
+  EXPECT_TRUE(limited.transport->isClippingProtectionEnabled());
+
+  Rig rig(
+      TransportConfig{.sampleRate = kRate, .outputChannels = 2, .masterClippingProtection = false});
+  ASSERT_FALSE(rig.transport->isClippingProtectionEnabled());
+  ASSERT_EQ(rig.transport->registerClipAudio(1, path), SessionGraphError::OK);
+  // +6 dB on a full-scale stereo file: about 2.0 at the master before any limiter.
+  ASSERT_EQ(rig.transport->getRoutingMatrix()->setGroupGain(0, 6.0f), SessionGraphError::OK);
+  ASSERT_EQ(rig.transport->startClip(1), SessionGraphError::OK);
+  rig.render(2);
+  EXPECT_GT(peakOfLeft(rig.render(2)), 1.5f);
+
+  ASSERT_EQ(rig.transport->setClippingProtection(true), SessionGraphError::OK);
+  EXPECT_TRUE(rig.transport->isClippingProtectionEnabled());
+  EXPECT_LE(peakOfLeft(rig.render(2)), 0.9999f);
+
+  // A width change keeps the switch in either state.
+  ASSERT_EQ(rig.transport->setOutputChannelCount(4), SessionGraphError::OK);
+  EXPECT_TRUE(rig.transport->isClippingProtectionEnabled());
+  EXPECT_LE(peakOfLeft(rig.render(4)), 0.9999f);
+
+  ASSERT_EQ(rig.transport->setClippingProtection(false), SessionGraphError::OK);
+  ASSERT_EQ(rig.transport->setOutputChannelCount(2), SessionGraphError::OK);
+  EXPECT_FALSE(rig.transport->isClippingProtectionEnabled());
+  EXPECT_GT(peakOfLeft(rig.render(2)), 1.5f);
+}
+
 } // namespace

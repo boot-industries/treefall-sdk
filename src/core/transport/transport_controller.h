@@ -330,6 +330,8 @@ public:
   SessionGraphError pauseClip(ClipHandle handle) override;
   SessionGraphError resumeClip(ClipHandle handle) override;
   SessionGraphError setOutputChannelCount(uint32_t outputChannels) override;
+  SessionGraphError setClippingProtection(bool enabled) override;
+  bool isClippingProtectionEnabled() const noexcept override;
 
   // ITransportController interface
   SessionGraphError startClip(ClipHandle handle, StartRequestTag requestTag = 0) override;
@@ -787,6 +789,9 @@ private:
   // immediate, long enough to kill zipper noise on drags.
   static constexpr float CLIP_GAIN_SMOOTHING_MS = 5.0f;
   float m_clipGainRampIncrement{0.0f}; // Per-sample linear ramp step (from the above)
+  // Centre pan-law gain of a mono source, from panGains(0, 1); applied to a mono source on a
+  // one-lane group when TransportConfig::monoSingleLaneCentreGain is set.
+  float m_monoSingleLaneGain{1.0f};
 
   // Fade parameters
   static constexpr float FADE_OUT_DURATION_MS = 10.0f;

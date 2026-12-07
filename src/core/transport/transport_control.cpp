@@ -52,6 +52,7 @@ TransportController::TransportController(core::SessionGraph* sessionGraph,
   const float smoothingSamples =
       (CLIP_GAIN_SMOOTHING_MS / 1000.0f) * static_cast<float>(m_sampleRate);
   m_clipGainRampIncrement = smoothingSamples > 0.0f ? 1.0f / smoothingSamples : 1.0f;
+  m_monoSingleLaneGain = panGains(0.0f, 1).first;
 
   m_routingMatrix = std::make_unique<RoutingMatrix>();
   const size_t routingLaneCount =
@@ -65,7 +66,7 @@ TransportController::TransportController(core::SessionGraph* sessionGraph,
   routingConfig.metering_mode = MeteringMode::Peak;
   routingConfig.gain_smoothing_ms = 0.0f;
   routingConfig.enable_metering = true;
-  routingConfig.enable_clipping_protection = true;
+  routingConfig.enable_clipping_protection = m_config.masterClippingProtection;
   routingConfig.source_channel_policy = m_config.sourceChannelPolicy;
   m_routingMatrix->initialize(routingConfig);
 
@@ -1065,6 +1066,15 @@ SessionGraphError TransportController::setOutputChannelCount(uint32_t outputChan
   }
   m_outputReconfiguring.store(false);
   return result;
+}
+
+SessionGraphError TransportController::setClippingProtection(bool enabled) {
+  m_routingMatrix->setClippingProtection(enabled);
+  return SessionGraphError::OK;
+}
+
+bool TransportController::isClippingProtectionEnabled() const noexcept {
+  return m_routingMatrix->clippingProtectionEnabled();
 }
 
 void TransportController::setSessionDefaults(const SessionDefaults& defaults) {

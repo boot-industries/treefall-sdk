@@ -246,6 +246,13 @@ struct TransportConfig {
   uint32_t numGroups = 4;
   uint32_t maxSourceChannels = 8;
   SourceChannelPolicy sourceChannelPolicy = SourceChannelPolicy::Discrete;
+  /// Initial state of the master soft limiter (see ITransportController::setClippingProtection()).
+  /// true keeps the historical always-on limiter.
+  bool masterClippingProtection = true;
+  /// Play a mono source on a one-lane group at the centre pan-law level (about -3.01 dB, the
+  /// level the same clip has on a group two lanes or wider) instead of unity gain. Applies only
+  /// when the source has one channel and is not being panned to stereo. false keeps unity.
+  bool monoSingleLaneCentreGain = false;
 };
 
 struct OutputBusRoute {
@@ -1361,6 +1368,26 @@ public:
   /// prebuilt subclass must not receive this call. The stable C ABI tables are unchanged.
   virtual SessionGraphError setOutputChannelCount(uint32_t /*outputChannels*/) {
     return SessionGraphError::NotSupported;
+  }
+
+  /// Switch the master soft limiter on or off while the controller runs.
+  ///
+  /// The limiter is the master-output soft clip that begins at about -2 dBFS and holds the
+  /// output below 0 dBFS. TransportConfig::masterClippingProtection sets the initial state.
+  /// Lock-free, callable from any control thread, and applied from the next rendered block; it
+  /// survives setOutputChannelCount() and every routing change. Metering is taken before the
+  /// limiter, so a master clip count still reports peaks the limiter then holds.
+  ///
+  /// The default returns NotSupported. Adding this virtual requires a C++ rebuild; an old
+  /// prebuilt subclass must not receive this call. The stable C ABI tables are unchanged.
+  virtual SessionGraphError setClippingProtection(bool /*enabled*/) {
+    return SessionGraphError::NotSupported;
+  }
+
+  /// True while the master soft limiter is enabled. The default returns true, the state of a
+  /// controller that does not implement setClippingProtection().
+  virtual bool isClippingProtectionEnabled() const noexcept {
+    return true;
   }
 };
 

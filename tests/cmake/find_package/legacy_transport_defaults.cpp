@@ -168,6 +168,11 @@ int main() {
       base.setOutputChannelCount(2) != orpheus::SessionGraphError::NotSupported) {
     return 3;
   }
+  // The master limiter switch is appended too: refused, and reported as the historic always-on.
+  if (base.setClippingProtection(false) != orpheus::SessionGraphError::NotSupported ||
+      !base.isClippingProtectionEnabled()) {
+    return 4;
+  }
   return telemetry.lastAttemptedSequence == 0 && telemetry.cumulativeDroppedCount == 0 &&
                  telemetry.activeVoiceSnapshotSequence == 0 && snapshot.entryCount == 0 &&
                  snapshot.totalActiveVoiceCount == 0

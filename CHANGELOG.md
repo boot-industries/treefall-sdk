@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Master limiter switch.** `TransportConfig::masterClippingProtection` (appended last, default
+  `true`, the historical always-on limiter) sets the initial state of the master soft limiter,
+  and `ITransportController::setClippingProtection(bool)` /
+  `isClippingProtectionEnabled()` change and read it while the controller runs. The pair is
+  appended after `setOutputChannelCount()` with `NotSupported` / `true` defaults, so existing
+  subclasses keep their behaviour; `TransportController` applies the change from the next block,
+  lock-free, and keeps it across `setOutputChannelCount()` and routing changes. Metering is still
+  taken ahead of the limiter. Adding the virtuals requires a C++ rebuild.
+- **Mono source level on a one-lane group.** `TransportConfig::monoSingleLaneCentreGain`
+  (appended after `masterClippingProtection`, default `false`) plays a mono source on a group one
+  lane wide at the centre pan-law gain (about -3.01 dB) instead of unity, so the clip keeps the
+  level it has on a group two lanes or wider. Off keeps unity.
+- Regression tests for repeated trim-point edits on a live, looped, streamed clip (restart after
+  each IN edit, tail seek after each OUT edit); both pass without a transport change.
+
 ## [0.9.3] - 2026-12-03
 
 Treefall SDK release; stable C ABI 1.0 is retained. Version 0.9.1 was a source
