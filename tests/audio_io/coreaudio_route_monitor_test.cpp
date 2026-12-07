@@ -289,6 +289,59 @@ TEST(CoreAudioRouteMonitorTest, WorkerObservesCallbackPublishedTerminalState) {
       << "the route worker must observe a callback-published terminal state";
 }
 
+TEST(CoreAudioRouteMonitorTest, OverloadNotificationsAreCountedWithoutAChangeOrAWakeUp) {
+  FakeCoreAudioPropertyApi api;
+  api.setAlive(1, 1);
+  api.setRate(1, 48000.0);
+  api.setBuffer(1, 512);
+  const AudioStreamBasicDescription format = testFormat();
+  api.setFormat(100, kAudioStreamPropertyVirtualFormat, format);
+  api.setFormat(100, kAudioStreamPropertyPhysicalFormat, format);
+  std::atomic<uint64_t> overloads{0};
+
+  CoreAudioRouteMonitor monitor(
+      api, 48000, 512, std::vector<CoreAudioRouteDevice>{{1, false, true, false, 48000, true}},
+      std::vector<CoreAudioRouteStream>{{100, format, format}}, &overloads);
+  ASSERT_TRUE(monitor.start());
+  EXPECT_EQ(api.listenerCount(), 6u);
+  monitor.requestCheck();
+  ASSERT_EQ(monitor.poll(), CoreAudioRoutePollResult::NoChange);
+  const uint64_t notifications = monitor.notificationCount();
+
+  api.notify(1, kAudioDeviceProcessorOverload);
+  api.notify(1, kAudioDeviceProcessorOverload);
+  EXPECT_EQ(overloads.load(), 2u);
+  EXPECT_EQ(monitor.notificationCount(), notifications);
+  EXPECT_EQ(monitor.poll(), CoreAudioRoutePollResult::NoChange);
+  EXPECT_TRUE(monitor.permitsRendering());
+
+  monitor.stop();
+  EXPECT_EQ(api.listenerCount(), 0u);
+  api.notify(1, kAudioDeviceProcessorOverload);
+  EXPECT_EQ(overloads.load(), 2u);
+}
+
+TEST(CoreAudioRouteMonitorTest, OnlyFlaggedDevicesWithACounterRegisterForOverloads) {
+  const AudioStreamBasicDescription format = testFormat();
+  for (const bool provide_counter : {false, true}) {
+    SCOPED_TRACE(provide_counter);
+    FakeCoreAudioPropertyApi api;
+    std::atomic<uint64_t> overloads{0};
+    // Device 2 is not flagged, so only device 1 may add the overload listener.
+    CoreAudioRouteMonitor monitor(
+        api, 48000, 512,
+        std::vector<CoreAudioRouteDevice>{{1, false, true, false, 48000, true},
+                                          {2, true, false, false, 48000, false}},
+        std::vector<CoreAudioRouteStream>{{100, format, format}},
+        provide_counter ? &overloads : nullptr);
+    ASSERT_TRUE(monitor.start());
+    EXPECT_EQ(api.listenerCount(), provide_counter ? 9u : 8u);
+    api.notify(2, kAudioDeviceProcessorOverload);
+    EXPECT_EQ(overloads.load(), 0u);
+    monitor.stop();
+  }
+}
+
 } // namespace
 } // namespace orpheus
 

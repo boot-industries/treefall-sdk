@@ -11,11 +11,12 @@ CoreAudioRouteMonitor::CoreAudioRouteMonitor(ICoreAudioPropertyApi& property_api
                                              uint32_t expected_sample_rate,
                                              uint32_t expected_buffer_frames,
                                              std::vector<CoreAudioRouteDevice> devices,
-                                             std::vector<CoreAudioRouteStream> streams)
+                                             std::vector<CoreAudioRouteStream> streams,
+                                             std::atomic<uint64_t>* overload_counter)
     : property_api_(property_api),
       expected_sample_rate_(static_cast<Float64>(expected_sample_rate)),
       expected_buffer_frames_(expected_buffer_frames), devices_(std::move(devices)),
-      streams_(std::move(streams)) {
+      streams_(std::move(streams)), overload_counter_(overload_counter) {
   std::vector<CoreAudioRouteDevice> unique_devices;
   unique_devices.reserve(devices_.size());
   for (const CoreAudioRouteDevice& device : devices_) {
@@ -33,6 +34,7 @@ CoreAudioRouteMonitor::CoreAudioRouteMonitor(ICoreAudioPropertyApi& property_api
       existing->monitors_output = existing->monitors_output || device.monitors_output;
       existing->is_private_aggregate =
           existing->is_private_aggregate || device.is_private_aggregate;
+      existing->counts_overloads = existing->counts_overloads || device.counts_overloads;
     }
   }
   devices_ = std::move(unique_devices);
@@ -53,17 +55,24 @@ CoreAudioRouteMonitor::CoreAudioRouteMonitor(ICoreAudioPropertyApi& property_api
   }
   streams_ = std::move(unique_streams);
 
-  registrations_.reserve(devices_.size() * 3 + streams_.size() * 2);
+  registrations_.reserve(devices_.size() * 4 + streams_.size() * 2);
   for (const CoreAudioRouteDevice& device : devices_) {
-    registrations_.push_back({device.device_id, deviceAddress(kAudioDevicePropertyDeviceIsAlive)});
     registrations_.push_back(
-        {device.device_id, deviceAddress(kAudioDevicePropertyNominalSampleRate)});
+        {device.device_id, deviceAddress(kAudioDevicePropertyDeviceIsAlive), &propertyChanged});
     registrations_.push_back(
-        {device.device_id, deviceAddress(kAudioDevicePropertyBufferFrameSize)});
+        {device.device_id, deviceAddress(kAudioDevicePropertyNominalSampleRate), &propertyChanged});
+    registrations_.push_back(
+        {device.device_id, deviceAddress(kAudioDevicePropertyBufferFrameSize), &propertyChanged});
+    if (overload_counter_ != nullptr && device.counts_overloads) {
+      registrations_.push_back(
+          {device.device_id, deviceAddress(kAudioDeviceProcessorOverload), &processorOverloaded});
+    }
   }
   for (const CoreAudioRouteStream& stream : streams_) {
-    registrations_.push_back({stream.stream_id, streamAddress(kAudioStreamPropertyVirtualFormat)});
-    registrations_.push_back({stream.stream_id, streamAddress(kAudioStreamPropertyPhysicalFormat)});
+    registrations_.push_back(
+        {stream.stream_id, streamAddress(kAudioStreamPropertyVirtualFormat), &propertyChanged});
+    registrations_.push_back(
+        {stream.stream_id, streamAddress(kAudioStreamPropertyPhysicalFormat), &propertyChanged});
   }
 }
 
@@ -84,7 +93,7 @@ bool CoreAudioRouteMonitor::start() noexcept {
 
   for (const ListenerRegistration& registration : registrations_) {
     if (property_api_.addPropertyListener(registration.object_id, &registration.address,
-                                          &propertyChanged, this) != noErr) {
+                                          registration.proc, this) != noErr) {
       stop();
       return false;
     }
@@ -101,7 +110,7 @@ void CoreAudioRouteMonitor::stop() noexcept {
     --registered_count_;
     const ListenerRegistration& registration = registrations_[registered_count_];
     property_api_.removePropertyListener(registration.object_id, &registration.address,
-                                         &propertyChanged, this);
+                                         registration.proc, this);
   }
 }
 
@@ -234,6 +243,16 @@ OSStatus CoreAudioRouteMonitor::propertyChanged(AudioObjectID, UInt32,
                                                 const AudioObjectPropertyAddress*,
                                                 void* context) noexcept {
   static_cast<CoreAudioRouteMonitor*>(context)->requestCheck();
+  return noErr;
+}
+
+OSStatus CoreAudioRouteMonitor::processorOverloaded(AudioObjectID, UInt32,
+                                                    const AudioObjectPropertyAddress*,
+                                                    void* context) noexcept {
+  // Counting only: no wake-up, no route check, no lock. A processor overload
+  // is a glitch report, not a route change.
+  static_cast<CoreAudioRouteMonitor*>(context)->overload_counter_->fetch_add(
+      1, std::memory_order_relaxed);
   return noErr;
 }
 

@@ -55,6 +55,15 @@ concept AcceptsAllTelemetryFields = requires {
     int32_t{-7}};
 };
 
+template <typename T>
+concept AcceptsDeviceGlitchTelemetryFields = requires {
+  T{uint64_t{1}, orpheus::AudioRouteRuntimeOutcome::Healthy,
+    uint64_t{2}, uint64_t{3},
+    uint64_t{4}, uint64_t{5},
+    int32_t{-7},
+    uint64_t{6}, uint64_t{7}};
+};
+
 static_assert(static_cast<uint8_t>(orpheus::AudioSampleRatePolicy::PreserveDeviceRate) == 0);
 static_assert(static_cast<uint8_t>(orpheus::AudioSampleRatePolicy::RequestExactRate) == 1);
 static_assert(static_cast<uint8_t>(orpheus::AudioSampleRatePolicy::RequestExactRateOrConvert) == 2);
@@ -89,6 +98,7 @@ static_assert(static_cast<uint8_t>(orpheus::AudioRouteRuntimeOutcome::OutputConv
               13);
 static_assert(AcceptsTwoTelemetryFields<orpheus::AudioIoTelemetry>);
 static_assert(AcceptsAllTelemetryFields<orpheus::AudioIoTelemetry>);
+static_assert(AcceptsDeviceGlitchTelemetryFields<orpheus::AudioIoTelemetry>);
 
 } // namespace
 
@@ -117,6 +127,19 @@ int main() {
       int32_t{-7}};
   if (full_telemetry.route_backend_error != -7) {
     return 4;
+  }
+  const orpheus::AudioIoTelemetry glitch_telemetry{
+      uint64_t{1}, orpheus::AudioRouteRuntimeOutcome::Healthy,
+      uint64_t{2}, uint64_t{3},
+      uint64_t{4}, uint64_t{5},
+      int32_t{-7},
+      uint64_t{6}, uint64_t{7}};
+  const orpheus::AudioIoTelemetry untouched_telemetry{};
+  if (glitch_telemetry.output_overloads != 6 || glitch_telemetry.output_discontinuities != 7 ||
+      untouched_telemetry.output_overloads != 0 || untouched_telemetry.output_discontinuities != 0 ||
+      telemetry.output_overloads != 0 || telemetry.output_discontinuities != 0 ||
+      full_telemetry.output_overloads != 0 || full_telemetry.output_discontinuities != 0) {
+    return 5;
   }
   return telemetry.input_render_failures != 0 ||
                  telemetry.route_outcome != orpheus::AudioRouteRuntimeOutcome::Healthy
