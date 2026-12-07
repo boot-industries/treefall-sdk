@@ -310,8 +310,8 @@ namespace {
 constexpr std::array<float, 4> kMarkers = {-0.60f, -0.20f, 0.20f, 0.60f};
 
 std::string writePositionCodedWav(const std::filesystem::path& directory, const std::string& name,
-                                  uint32_t sampleRate, uint16_t channels) {
-  const int64_t frames = static_cast<int64_t>(sampleRate) * 9;
+                                  uint32_t sampleRate, uint16_t channels, int64_t seconds = 9) {
+  const int64_t frames = static_cast<int64_t>(sampleRate) * seconds;
   const std::filesystem::path path = directory / name;
   std::ofstream file(path, std::ios::binary);
   const uint32_t dataSize = static_cast<uint32_t>(frames * channels * sizeof(int16_t));
@@ -4295,6 +4295,115 @@ TEST(ResamplingSeekPrimeTest, WrappedReaderErrorIsNotConvertedToEof) {
   auto recovered = resampling.readSamples(samples.data(), samples.size());
   EXPECT_TRUE(recovered.isOk());
   EXPECT_GT(recovered.value, 0u);
+}
+
+// A host auditioning trim edits on a live, looped, streamed clip nudges IN or OUT repeatedly and
+// restarts or seeks after each nudge. Every call must be accepted: a refusal is invisible to a
+// player that restarts every few tens of milliseconds.
+class StreamingTrimEditTest : public ::testing::Test {
+protected:
+  static constexpr uint32_t kRate = 48000;
+  static constexpr uint32_t kBlock = 512;
+  static constexpr int64_t kPage = static_cast<int64_t>(StreamingClipSource::kPageFrames);
+
+  static void SetUpTestSuite() {
+    s_directory = orpheus::tests::support::UniqueTempPath("orpheus_streaming_trim_edit");
+    std::filesystem::create_directories(s_directory);
+    s_path = writePositionCodedWav(s_directory, "long_31s.wav", kRate, 1, 31);
+  }
+
+  static void TearDownTestSuite() {
+    std::error_code error;
+    std::filesystem::remove_all(s_directory, error);
+  }
+
+  void SetUp() override {
+    TransportConfig config{.sampleRate = kRate,
+                           .outputChannels = 1,
+                           .maxBlockFrames = kBlock,
+                           .maxActiveVoices = 32,
+                           .numGroups = 1,
+                           .maxSourceChannels = 1,
+                           .sourceChannelPolicy = SourceChannelPolicy::Discrete};
+    transport = std::make_unique<TransportController>(nullptr, config);
+    transport->setPreparedSourceMaxFrames(kRate);
+    transport->setCallback(&callback);
+    ASSERT_EQ(transport->registerClipAudio(1, s_path), SessionGraphError::OK);
+    // The voice mode a host that re-fires a clip in place uses: the old voice fades under the new.
+    ASSERT_EQ(transport->setClipVoiceMode(1, VoiceMode::MonoWithFadeOverlap),
+              SessionGraphError::OK);
+    auto loaded = transport->getClipMetadata(1);
+    ASSERT_TRUE(loaded.has_value());
+    metadata = *loaded;
+    metadata.loopEnabled = true;
+    metadata.fadeInSeconds = 0.0;
+    metadata.fadeOutSeconds = 0.0;
+    metadata.trimInSamples = 2 * kPage;
+    metadata.trimOutSamples = 28 * static_cast<int64_t>(kRate);
+    ASSERT_EQ(transport->updateClipMetadata(1, metadata), SessionGraphError::OK);
+    ASSERT_EQ(transport->startClip(1), SessionGraphError::OK);
+    render(kPage / kBlock + 4);
+  }
+
+  void TearDown() override {
+    transport->setCallback(nullptr);
+  }
+
+  void render(int64_t blocks) {
+    std::vector<float> out(kBlock);
+    float* buffers[] = {out.data()};
+    for (int64_t index = 0; index < blocks; ++index) {
+      transport->processAudio(buffers, 1, kBlock);
+      transport->processCallbacks();
+    }
+  }
+
+  // A trim point that walks up across the page boundary at 5 * kPage and back down in 640-frame
+  // steps.
+  static int64_t nudgedValue(int iteration) {
+    const int step = iteration < 20 ? iteration : 40 - iteration;
+    return 5 * kPage - 12800 + static_cast<int64_t>(step) * 640;
+  }
+
+  static std::filesystem::path s_directory;
+  static std::string s_path;
+  std::unique_ptr<TransportController> transport;
+  SeekCallback callback;
+  ClipMetadata metadata;
+};
+
+std::filesystem::path StreamingTrimEditTest::s_directory;
+std::string StreamingTrimEditTest::s_path;
+
+TEST_F(StreamingTrimEditTest, LiveLoopedStreamedClipAcceptsRepeatedTrimEditsAndRestarts) {
+  for (int iteration = 0; iteration < 40; ++iteration) {
+    SCOPED_TRACE("iteration " + std::to_string(iteration));
+    const int64_t newIn = nudgedValue(iteration);
+    metadata.trimInSamples = newIn;
+    ASSERT_EQ(transport->updateClipMetadata(1, metadata), SessionGraphError::OK);
+    ASSERT_EQ(transport->startClip(1), SessionGraphError::OK);
+    render(2);
+    const int64_t position = transport->getClipPosition(1);
+    EXPECT_GE(position, newIn);
+    EXPECT_LE(position, newIn + 2 * static_cast<int64_t>(kBlock));
+  }
+  EXPECT_EQ(callback.underruns.load(), 0);
+}
+
+TEST_F(StreamingTrimEditTest, LiveLoopedStreamedClipAcceptsRepeatedTrimOutEditsAndTailSeeks) {
+  for (int iteration = 0; iteration < 40; ++iteration) {
+    SCOPED_TRACE("iteration " + std::to_string(iteration));
+    const int64_t newOut = 9 * kPage + nudgedValue(iteration) - 5 * kPage;
+    metadata.trimOutSamples = newOut;
+    ASSERT_EQ(transport->updateClipMetadata(1, metadata), SessionGraphError::OK);
+    const int64_t target = newOut - 2 * static_cast<int64_t>(kRate);
+    ASSERT_EQ(transport->seekClip(1, target), SessionGraphError::OK);
+    render(2);
+    const int64_t position = transport->getClipPosition(1);
+    EXPECT_GE(position, target);
+    EXPECT_LE(position, target + 2 * static_cast<int64_t>(kBlock));
+  }
+  EXPECT_EQ(callback.underruns.load(), 0);
 }
 
 } // namespace
