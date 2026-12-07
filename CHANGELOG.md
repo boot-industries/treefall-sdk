@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-07
+
+Treefall SDK release; stable C ABI 1.0 is retained. Rebuild all C++ consumers
+against matching headers and libraries: `ITransportController` gains two
+appended virtual methods, and `TransportConfig` and `AudioIoTelemetry` gain
+appended fields. It does not change the backend support tiers in
+`docs/SUPPORT_MATRIX.md`; the WASAPI changes below are not a support promotion.
+
 ### Added
 
 - **Master limiter switch.** `TransportConfig::masterClippingProtection` (appended last, default
