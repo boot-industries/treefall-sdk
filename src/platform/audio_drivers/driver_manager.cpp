@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "coreaudio/coreaudio_endpoint_catalog.h"
+#include "wasapi/wasapi_endpoint_catalog.h"
 #if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
 #include "coreaudio/coreaudio_endpoint_monitor.h"
 #endif
@@ -111,6 +112,7 @@ public:
 private:
   std::vector<AudioDeviceInfo> enumerateCoreAudioDevices();
   std::vector<AudioDeviceInfo> enumerateWindowsDevices();
+  std::vector<detail::WasapiEndpointFacts> enumerateWindowsEndpointFacts();
   std::vector<AudioDeviceInfo> enumerateLinuxDevices();
   std::vector<AudioEndpointCapabilities> enumerateCoreAudioEndpointCapabilities();
   AudioDeviceInfo getDummyDeviceInfo();
@@ -337,11 +339,28 @@ std::vector<AudioEndpointCapabilities> AudioDriverManager::enumerateEndpointCapa
   auto core_audio_endpoints = enumerateCoreAudioEndpointCapabilities();
   endpoints.insert(endpoints.end(), core_audio_endpoints.begin(), core_audio_endpoints.end());
 #endif
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
+  for (const auto& facts : enumerateWindowsEndpointFacts()) {
+    endpoints.push_back(detail::makeWasapiEndpointCapabilities(facts.info, facts.mix_sample_rate,
+                                                               facts.default_period_frames));
+  }
+#endif
   return endpoints;
 }
 
 std::optional<AudioEndpointCapabilities>
 AudioDriverManager::getEndpointCapabilities(const std::string& deviceId) {
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
+  if (deviceId.rfind("wasapi:", 0) == 0) {
+    for (const auto& facts : enumerateWindowsEndpointFacts()) {
+      if (facts.info.deviceId == deviceId) {
+        return detail::makeWasapiEndpointCapabilities(facts.info, facts.mix_sample_rate,
+                                                      facts.default_period_frames);
+      }
+    }
+    return std::nullopt;
+  }
+#endif
   for (auto& endpoint : enumerateEndpointCapabilities()) {
     if (endpoint.device_id == deviceId) {
       return endpoint;
@@ -661,8 +680,8 @@ AudioDriverManager::enumerateCoreAudioEndpointCapabilities() {
 #endif
 
 #if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
-std::vector<AudioDeviceInfo> AudioDriverManager::enumerateWindowsDevices() {
-  std::vector<AudioDeviceInfo> devices;
+std::vector<detail::WasapiEndpointFacts> AudioDriverManager::enumerateWindowsEndpointFacts() {
+  std::vector<detail::WasapiEndpointFacts> devices;
   const HRESULT com_result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   const bool uninitialize = SUCCEEDED(com_result);
   if (FAILED(com_result) && com_result != RPC_E_CHANGED_MODE) {
@@ -741,6 +760,7 @@ std::vector<AudioDeviceInfo> AudioDriverManager::enumerateWindowsDevices() {
     appendUnique(info.supportedSampleRates, mix_format->nSamplesPerSec);
     std::sort(info.supportedSampleRates.begin(), info.supportedSampleRates.end());
 
+    uint32_t default_period_frames = 0;
     IAudioClient3* client3 = nullptr;
     if (SUCCEEDED(
             client->QueryInterface(__uuidof(IAudioClient3), reinterpret_cast<void**>(&client3)))) {
@@ -754,6 +774,7 @@ std::vector<AudioDeviceInfo> AudioDriverManager::enumerateWindowsDevices() {
         appendUnique(info.supportedBufferSizes, minimum_frames);
         appendUnique(info.supportedBufferSizes, default_frames);
         appendUnique(info.supportedBufferSizes, maximum_frames);
+        default_period_frames = default_frames;
       }
       releaseCom(client3);
     }
@@ -765,14 +786,13 @@ std::vector<AudioDeviceInfo> AudioDriverManager::enumerateWindowsDevices() {
                      static_cast<uint32_t>(
                          (static_cast<uint64_t>(minimum_period) * mix_format->nSamplesPerSec) /
                          10'000'000ULL));
-        appendUnique(info.supportedBufferSizes,
-                     static_cast<uint32_t>(
-                         (static_cast<uint64_t>(default_period) * mix_format->nSamplesPerSec) /
-                         10'000'000ULL));
+        default_period_frames = static_cast<uint32_t>(
+            (static_cast<uint64_t>(default_period) * mix_format->nSamplesPerSec) / 10'000'000ULL);
+        appendUnique(info.supportedBufferSizes, default_period_frames);
       }
     }
     std::sort(info.supportedBufferSizes.begin(), info.supportedBufferSizes.end());
-    devices.push_back(std::move(info));
+    devices.push_back({std::move(info), mix_format->nSamplesPerSec, default_period_frames});
 
     PropVariantClear(&name);
     CoTaskMemFree(id);
@@ -788,6 +808,14 @@ std::vector<AudioDeviceInfo> AudioDriverManager::enumerateWindowsDevices() {
   releaseCom(enumerator);
   if (uninitialize) {
     CoUninitialize();
+  }
+  return devices;
+}
+
+std::vector<AudioDeviceInfo> AudioDriverManager::enumerateWindowsDevices() {
+  std::vector<AudioDeviceInfo> devices;
+  for (auto& facts : enumerateWindowsEndpointFacts()) {
+    devices.push_back(std::move(facts.info));
   }
   return devices;
 }

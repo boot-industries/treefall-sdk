@@ -258,6 +258,17 @@ struct AudioIoTelemetry {
   /// Platform-native error code for the terminal route outcome. Zero means no
   /// backend error code is available. Signed storage preserves macOS OSStatus.
   int32_t route_backend_error = 0;
+  /// Cumulative device processor-overload notifications for this driver
+  /// instance (CoreAudio: kAudioDeviceProcessorOverload). Not reset by
+  /// initialize(); hosts keep a baseline per driver instance and use deltas.
+  /// Zero when the backend cannot report overloads.
+  uint64_t output_overloads = 0;
+  /// Cumulative render-timeline discontinuities this driver instance observed
+  /// in the device's own timeline (CoreAudio: a valid device sample position
+  /// that differs from the position following the previous block; WASAPI: a
+  /// render pass that found the device buffer full after the first block).
+  /// The first block after start() never counts. Not reset by initialize().
+  uint64_t output_discontinuities = 0;
 };
 
 /// Audio backend family.

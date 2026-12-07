@@ -31,6 +31,9 @@ struct CoreAudioRouteDevice {
   bool monitors_output = false;
   bool is_private_aggregate = false;
   uint32_t expected_sample_rate = 0;
+  /// Also watch this device for kAudioDeviceProcessorOverload and count each
+  /// notification into the monitor's overload counter.
+  bool counts_overloads = false;
 };
 
 /// One stream whose virtual and physical formats are part of the active route.
@@ -47,9 +50,14 @@ struct CoreAudioRouteStream {
 /// rebuilds a route, or reinitializes an AudioUnit.
 class CoreAudioRouteMonitor final {
 public:
+  /// `overload_counter`, when non-null, receives one relaxed increment per
+  /// processor-overload notification of every device with `counts_overloads`.
+  /// The counter is caller-owned and must outlive the monitor; overload
+  /// notifications neither wake the route worker nor mark the route changed.
   CoreAudioRouteMonitor(ICoreAudioPropertyApi& property_api, uint32_t expected_sample_rate,
                         uint32_t expected_buffer_frames, std::vector<CoreAudioRouteDevice> devices,
-                        std::vector<CoreAudioRouteStream> streams);
+                        std::vector<CoreAudioRouteStream> streams,
+                        std::atomic<uint64_t>* overload_counter = nullptr);
   ~CoreAudioRouteMonitor();
 
   CoreAudioRouteMonitor(const CoreAudioRouteMonitor&) = delete;
@@ -84,10 +92,13 @@ private:
   struct ListenerRegistration {
     AudioObjectID object_id = 0;
     AudioObjectPropertyAddress address{};
+    AudioObjectPropertyListenerProc proc = nullptr;
   };
 
   static OSStatus propertyChanged(AudioObjectID, UInt32, const AudioObjectPropertyAddress*,
                                   void* context) noexcept;
+  static OSStatus processorOverloaded(AudioObjectID, UInt32, const AudioObjectPropertyAddress*,
+                                      void* context) noexcept;
   static AudioObjectPropertyAddress deviceAddress(AudioObjectPropertySelector selector) noexcept;
   static AudioObjectPropertyAddress streamAddress(AudioObjectPropertySelector selector) noexcept;
   static bool streamLayoutsEqual(const AudioStreamBasicDescription& lhs,
@@ -117,6 +128,7 @@ private:
   std::atomic<State> state_{State::Stopped};
   std::atomic<bool> pending_{false};
   std::atomic<uint64_t> notification_count_{0};
+  std::atomic<uint64_t>* overload_counter_{nullptr};
   size_t registered_count_{0};
   std::mutex changeMutex_;
   std::condition_variable changeCv_;
