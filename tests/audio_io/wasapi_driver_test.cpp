@@ -121,8 +121,8 @@ public:
   }
 
   detail::WASAPIRenderStatus getPadding(uint32_t& padding) noexcept override {
-    ++padding_calls;
-    padding = configured_padding;
+    const uint32_t call = padding_calls.fetch_add(1);
+    padding = call < padding_sequence.size() ? padding_sequence[call] : configured_padding;
     if (inject_malformed_padding || padding_status != detail::WASAPIRenderStatus::Ready) {
       return padding_status;
     }
@@ -222,6 +222,8 @@ public:
   uint32_t buffer_frames{4};
   uint16_t resolved_output_channels{2};
   uint32_t configured_padding{0};
+  /// Padding per getPadding() call, in order; configured_padding once used up.
+  std::vector<uint32_t> padding_sequence;
   /// Test-only seam: report a padding value the runtime never produces, so the
   /// driver's defensive handling of a malformed padding stays covered.
   bool inject_malformed_padding{false};
@@ -1249,12 +1251,14 @@ TEST(WASAPIDriverTest, TerminalFailureIsReportedAsAFailedRoute) {
   EXPECT_EQ(driver.stop(), SessionGraphError::OK);
 }
 
-TEST(WASAPIDriverTest, SkippedPeriodsAfterTheFirstBlockCountAsOutputDiscontinuities) {
+TEST(WASAPIDriverTest, AnEmptyDeviceBufferAfterTheFirstBlockIsAnOutputDiscontinuity) {
   auto fake = std::make_unique<FakeRenderRuntime>();
   auto* runtime = fake.get();
-  // A skipped period before the first block is startup, not a glitch.
-  runtime->resetWaits({detail::WASAPIRenderStatus::NoFrames, detail::WASAPIRenderStatus::Ready,
-                       detail::WASAPIRenderStatus::NoFrames, detail::WASAPIRenderStatus::NoFrames});
+  // The first block starts from an empty buffer, which is startup, not a gap.
+  // The third wake finds the buffer empty again: the device ran dry.
+  runtime->padding_sequence = {0, 2, 0};
+  runtime->resetWaits({detail::WASAPIRenderStatus::Ready, detail::WASAPIRenderStatus::Ready,
+                       detail::WASAPIRenderStatus::Ready});
   WASAPIAudioDriver driver(std::move(fake), runtime->workerLauncher());
   ASSERT_EQ(driver.initialize(validConfig()), SessionGraphError::OK);
   EXPECT_EQ(driver.getTelemetry().output_discontinuities, 0u);
@@ -1262,14 +1266,36 @@ TEST(WASAPIDriverTest, SkippedPeriodsAfterTheFirstBlockCountAsOutputDiscontinuit
   CaptureCallback callback;
   ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
   ASSERT_TRUE(runtime->waitForBlockedWait());
-  EXPECT_EQ(callback.callback_count.load(), 1u);
-  EXPECT_EQ(driver.getTelemetry().output_discontinuities, 2u);
+  EXPECT_EQ(callback.callback_count.load(), 3u);
+  EXPECT_EQ(driver.getTelemetry().output_discontinuities, 1u);
+  EXPECT_TRUE(callback.discontinuity.load());
   EXPECT_EQ(driver.stop(), SessionGraphError::OK);
 
   // The count is cumulative for the driver instance across a re-initialisation.
   runtime->resetWaits({detail::WASAPIRenderStatus::NoFrames});
   ASSERT_EQ(driver.initialize(validConfig()), SessionGraphError::OK);
-  EXPECT_EQ(driver.getTelemetry().output_discontinuities, 2u);
+  EXPECT_EQ(driver.getTelemetry().output_discontinuities, 1u);
+}
+
+TEST(WASAPIDriverTest, AFullDeviceBufferIsNeitherCountedNorMarked) {
+  auto fake = std::make_unique<FakeRenderRuntime>();
+  auto* runtime = fake.get();
+  // After the first block: a wake with no frames, then a wake whose padding
+  // shows a full buffer, then a normal wake with room for two frames.
+  runtime->padding_sequence = {0, runtime->buffer_frames, 2};
+  runtime->resetWaits({detail::WASAPIRenderStatus::Ready, detail::WASAPIRenderStatus::NoFrames,
+                       detail::WASAPIRenderStatus::Ready, detail::WASAPIRenderStatus::Ready});
+  WASAPIAudioDriver driver(std::move(fake), runtime->workerLauncher());
+  ASSERT_EQ(driver.initialize(validConfig()), SessionGraphError::OK);
+
+  CaptureCallback callback;
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  ASSERT_TRUE(runtime->waitForBlockedWait());
+  EXPECT_EQ(callback.callback_count.load(), 2u);
+  EXPECT_EQ(callback.frames.load(), 2u);
+  EXPECT_EQ(driver.getTelemetry().output_discontinuities, 0u);
+  EXPECT_FALSE(callback.discontinuity.load());
+  EXPECT_EQ(driver.stop(), SessionGraphError::OK);
 }
 
 TEST(WASAPIDriverTest, FullDeviceBufferBeforeAnyBlockIsNotADiscontinuity) {

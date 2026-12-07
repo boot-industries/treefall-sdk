@@ -737,12 +737,10 @@ void WASAPIAudioDriver::audioLoop() noexcept {
   bool terminal_failure = false;
 
   while (running_.load(std::memory_order_acquire)) {
+    // A wake with no room to write means the device still holds a full buffer.
+    // That is the opposite of a dropout, so it is neither counted nor marked.
     const auto wait_result = runtime_->wait();
     if (wait_result == detail::WASAPIRenderStatus::NoFrames) {
-      discontinuity = true;
-      if (rendered_block) {
-        recordOutputDiscontinuity();
-      }
       continue;
     }
     if (wait_result != detail::WASAPIRenderStatus::Ready) {
@@ -756,16 +754,18 @@ void WASAPIAudioDriver::audioLoop() noexcept {
     uint32_t padding = 0;
     const auto padding_result = runtime_->getPadding(padding);
     if (padding_result == detail::WASAPIRenderStatus::NoFrames) {
-      discontinuity = true;
-      if (rendered_block) {
-        recordOutputDiscontinuity();
-      }
       continue;
     }
     if (padding_result != detail::WASAPIRenderStatus::Ready ||
         padding >= runtime_->bufferFrames()) {
       terminal_failure = true;
       break;
+    }
+    // An empty buffer after a rendered block means the device played every
+    // queued frame before this wake: it ran dry, so the output has a gap.
+    if (rendered_block && padding == 0) {
+      discontinuity = true;
+      recordOutputDiscontinuity();
     }
 
     const uint32_t frames = runtime_->bufferFrames() - padding;

@@ -266,7 +266,8 @@ struct AudioIoTelemetry {
   /// Cumulative render-timeline discontinuities this driver instance observed
   /// in the device's own timeline (CoreAudio: a valid device sample position
   /// that differs from the position following the previous block; WASAPI: a
-  /// render pass that found the device buffer full after the first block).
+  /// render wake-up that found the device buffer empty after the first block,
+  /// meaning the device played every queued frame; a full buffer never counts).
   /// The first block after start() never counts. Not reset by initialize().
   uint64_t output_discontinuities = 0;
 };

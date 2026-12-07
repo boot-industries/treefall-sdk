@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-07
+
+Treefall SDK patch release; stable C ABI 1.0 and the 0.9.4 C++ headers are
+retained (no signature or layout change). It does not change the backend
+support tiers in `docs/SUPPORT_MATRIX.md`.
+
+### Fixed
+
+- WASAPI `output_discontinuities` counted every render wake-up that found the
+  device buffer full, which is the opposite of a dropout: an idle stream under
+  Wine reported about ten a second. It now counts a wake-up after the first
+  rendered block that finds the device buffer empty (the device played every
+  queued frame), and marks only that next block as a discontinuity. A full
+  buffer is skipped without counting or marking, so it no longer reaches the
+  transport clock's discontinuity count either.
+
 ## [0.9.4] - 2026-12-07
 
 Treefall SDK release; stable C ABI 1.0 is retained. Rebuild all C++ consumers
