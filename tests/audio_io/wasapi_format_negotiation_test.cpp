@@ -105,6 +105,27 @@ TEST(WASAPIFormatNegotiationTest, ALowLatencyBufferMustHoldTwoPeriods) {
   EXPECT_FALSE(detail::wasapiLowLatencyBufferHoldsMargin(512, 0));
 }
 
+TEST(WASAPIFormatNegotiationTest, AnEmptyQueueIsStarvedOnlyWhenTheWakeIsLate) {
+  constexpr uint64_t kMs = 1'000'000ULL;
+  // Classic stream: 960 frames queued (20 ms), 480-frame period. A wake at
+  // 20 ms found the queue consumed exactly; at 30 ms a pull went short.
+  EXPECT_FALSE(detail::wasapiEmptyQueueIsStarved(10 * kMs, 960, 480, 48000));
+  EXPECT_FALSE(detail::wasapiEmptyQueueIsStarved(20 * kMs, 960, 480, 48000));
+  EXPECT_TRUE(detail::wasapiEmptyQueueIsStarved(25 * kMs, 960, 480, 48000));
+  EXPECT_TRUE(detail::wasapiEmptyQueueIsStarved(30 * kMs, 960, 480, 48000));
+  // Low-latency stream: 256 queued, 128-frame period (2.67 ms ticks).
+  EXPECT_FALSE(detail::wasapiEmptyQueueIsStarved(5'333'333ULL, 256, 128, 48000));
+  EXPECT_TRUE(detail::wasapiEmptyQueueIsStarved(8 * kMs, 256, 128, 48000));
+  // Wine drains a 512-frame queue in one pull every 10.67 ms: on-time wakes
+  // are not gaps, a wake two pulls late is.
+  EXPECT_FALSE(detail::wasapiEmptyQueueIsStarved(11 * kMs, 512, 256, 48000));
+  EXPECT_TRUE(detail::wasapiEmptyQueueIsStarved(22 * kMs, 512, 256, 48000));
+  // An unknown period leaves no slack; an unknown rate counts the wake.
+  EXPECT_FALSE(detail::wasapiEmptyQueueIsStarved(19 * kMs, 960, 0, 48000));
+  EXPECT_TRUE(detail::wasapiEmptyQueueIsStarved(20 * kMs, 960, 0, 48000));
+  EXPECT_TRUE(detail::wasapiEmptyQueueIsStarved(0, 960, 480, 0));
+}
+
 TEST(WASAPIFormatNegotiationTest, MatchingRateInitializesWithoutConversion) {
   const auto choice =
       detail::chooseWASAPIFormat(offer(detail::WASAPIFormatSupport::Exact, 48000, 48000));

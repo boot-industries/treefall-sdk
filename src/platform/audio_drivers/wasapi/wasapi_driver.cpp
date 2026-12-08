@@ -435,6 +435,19 @@ public:
     return float32_;
   }
 
+  uint64_t monotonicNanoseconds() noexcept override {
+    LARGE_INTEGER counter{};
+    LARGE_INTEGER frequency{};
+    if (QueryPerformanceCounter(&counter) == 0 || QueryPerformanceFrequency(&frequency) == 0 ||
+        counter.QuadPart <= 0 || frequency.QuadPart <= 0) {
+      return 0;
+    }
+    const auto ticks = static_cast<uint64_t>(counter.QuadPart);
+    const auto per_second = static_cast<uint64_t>(frequency.QuadPart);
+    return ticks / per_second * 1'000'000'000ULL +
+           ticks % per_second * 1'000'000'000ULL / per_second;
+  }
+
   bool clockPosition(uint64_t& played_frames, uint64_t& host_time_ns) noexcept override {
     played_frames = 0;
     host_time_ns = 0;
@@ -1178,6 +1191,9 @@ void WASAPIAudioDriver::audioLoop() noexcept {
   bool discontinuity = true;
   bool rendered_block = false;
   uint32_t consecutive_timeouts = 0;
+  // When the queue was last topped up to fill_frames_; zero before the first
+  // block and when the runtime has no monotonic time.
+  uint64_t refilled_at_ns = 0;
   auto failure = detail::WASAPIRenderStatus::Ready;
   // False for a failure this loop decided without a failing backend call: the
   // runtime's last code is then unrelated and is not published.
@@ -1234,11 +1250,19 @@ void WASAPIAudioDriver::audioLoop() noexcept {
     if (padding >= fill_frames_) {
       continue;
     }
-    // An empty buffer after a rendered block means the device played every
-    // queued frame before this wake: it ran dry, so the output has a gap.
+    // An empty buffer after a rendered block means the device took every
+    // queued frame before this wake. That is a gap only when the wake is also
+    // late enough for the queue to have played out: an engine that drains
+    // ahead in large pulls empties a short queue on every on-time wake.
     if (rendered_block && padding == 0) {
-      discontinuity = true;
-      recordOutputDiscontinuity();
+      const uint64_t now_ns = runtime_->monotonicNanoseconds();
+      const bool timed = refilled_at_ns != 0 && now_ns >= refilled_at_ns;
+      if (!timed ||
+          detail::wasapiEmptyQueueIsStarved(now_ns - refilled_at_ns, fill_frames_,
+                                            resolved_.engine_period_frames, config_.sample_rate)) {
+        discontinuity = true;
+        recordOutputDiscontinuity();
+      }
     }
 
     const uint32_t frames = fill_frames_ - padding;
@@ -1282,6 +1306,7 @@ void WASAPIAudioDriver::audioLoop() noexcept {
       break;
     }
     frames_written_ += frames;
+    refilled_at_ns = runtime_->monotonicNanoseconds();
     rendered_block = true;
     discontinuity = false;
   }

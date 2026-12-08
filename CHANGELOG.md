@@ -85,6 +85,11 @@ tests and runs under Wine, not from a Windows machine.
 - One render wake-up without the device's event refills the stream and keeps
   running; three in a row are a terminal failure. Before, one 2 s timeout ended
   the route.
+- WASAPI `output_discontinuities` counts an empty endpoint queue only when the
+  wake-up is also late enough for the queued audio to have played out (the
+  queue plus half a period of real time since the last refill). Before, every
+  empty wake-up counted: an engine that drains the whole queue in one pull
+  (Wine on a low-latency stream) reported about 94 a second with clean audio.
 - The WASAPI render thread runs at time-critical priority and registers with
   the multimedia class scheduler as "Pro Audio", and restores both on exit.
   Before, it rendered at normal priority. A shared-mode buffer holds at least

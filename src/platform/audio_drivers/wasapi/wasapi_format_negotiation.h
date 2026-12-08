@@ -78,6 +78,24 @@ constexpr bool wasapiLowLatencyBufferHoldsMargin(uint32_t buffer_frames,
                                        static_cast<uint64_t>(kWASAPIMinimumBufferPeriods);
 }
 
+/// Whether a wake that finds the endpoint queue empty means the device ran
+/// out of audio. `elapsed_ns` is the time since the queue was last topped up
+/// to `queued_frames`. A device playing in real time cannot have needed more
+/// than that time holds, so an empty queue on an on-time wake is an engine
+/// that drains ahead in pulls larger than its period (Wine empties a
+/// two-period queue in one pull), not a gap. Half a period of slack keeps a
+/// queue that was consumed exactly, with nothing yet missing, from counting.
+/// A zero sample rate (unknown) counts the wake.
+constexpr bool wasapiEmptyQueueIsStarved(uint64_t elapsed_ns, uint32_t queued_frames,
+                                         uint32_t period_frames, uint32_t sample_rate) noexcept {
+  if (sample_rate == 0) {
+    return true;
+  }
+  const uint64_t needed_frames =
+      static_cast<uint64_t>(queued_frames) + static_cast<uint64_t>(period_frames) / 2u;
+  return elapsed_ns >= needed_frames * 1'000'000'000ULL / sample_rate;
+}
+
 /// Host time, in nanoseconds, to pair with a device-clock position reading.
 ///
 /// IAudioClock::GetPosition stamps its reading with the performance counter in

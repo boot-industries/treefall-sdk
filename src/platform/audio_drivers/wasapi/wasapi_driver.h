@@ -98,6 +98,10 @@ public:
   /// played, and the host time (QueryPerformanceCounter domain, nanoseconds)
   /// at which it had played them. False when the clock is unavailable.
   virtual bool clockPosition(uint64_t& played_frames, uint64_t& host_time_ns) noexcept = 0;
+  /// Render thread. A monotonic time in nanoseconds (the performance counter),
+  /// for measuring how long the queue went without a refill. Zero when the
+  /// counter is unavailable.
+  virtual uint64_t monotonicNanoseconds() noexcept = 0;
   /// Control thread, lock-free. True while the route follows the default
   /// render endpoint and the system default is now a different endpoint.
   virtual bool defaultEndpointMoved() const noexcept = 0;

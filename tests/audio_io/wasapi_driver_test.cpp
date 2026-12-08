@@ -217,6 +217,11 @@ public:
   bool float32() const noexcept override {
     return output_float32;
   }
+  uint64_t monotonicNanoseconds() noexcept override {
+    return monotonic_ns.fetch_add(monotonic_step_ns.load(std::memory_order_acquire),
+                                  std::memory_order_acq_rel) +
+           monotonic_step_ns.load(std::memory_order_acquire);
+  }
   bool clockPosition(uint64_t& played_frames, uint64_t& host_time_ns) noexcept override {
     played_frames = clock_played_frames;
     host_time_ns = clock_time_ns;
@@ -334,6 +339,10 @@ public:
   std::atomic<bool> waited_before_enter{false};
   std::atomic<bool> default_moved{false};
   std::atomic<int32_t> last_error{0};
+  /// Monotonic time handed to the driver: each reading is one step later. The
+  /// default step makes every wake late, so an empty queue is a starved one.
+  std::atomic<uint64_t> monotonic_ns{0};
+  std::atomic<uint64_t> monotonic_step_ns{1'000'000'000ULL};
   std::thread::id enter_thread;
   std::thread::id leave_thread;
   std::atomic<bool> stop_signaled{false};
@@ -1600,6 +1609,47 @@ TEST(WASAPIDriverTest, AnEmptyDeviceBufferAfterTheFirstBlockIsAnOutputDiscontinu
   runtime->resetWaits({detail::WASAPIRenderStatus::NoFrames});
   ASSERT_EQ(driver.initialize(validConfig()), SessionGraphError::OK);
   EXPECT_EQ(driver.getTelemetry().output_discontinuities, 1u);
+}
+
+TEST(WASAPIDriverTest, AnEmptyQueueOnAnOnTimeWakeIsNotADiscontinuity) {
+  // An engine that drains ahead in pulls as large as the queue (Wine on a
+  // low-latency stream) leaves the queue empty on every wake although nothing
+  // was missed: 512 frames at 48 kHz last 10.67 ms and the wakes are 5 ms
+  // apart. Counting those gave about 94 false dropouts a second.
+  auto fake = std::make_unique<FakeRenderRuntime>();
+  auto* runtime = fake.get();
+  runtime->buffer_frames = 512;
+  runtime->engine_period_frames = 256;
+  runtime->low_latency = true;
+  // One reading per refill and one per empty wake: 5 ms between a refill and
+  // the next wake.
+  runtime->monotonic_step_ns.store(5'000'000ULL);
+  runtime->padding_sequence = {0, 0, 0, 0, 0};
+  runtime->resetWaits({detail::WASAPIRenderStatus::Ready, detail::WASAPIRenderStatus::Ready,
+                       detail::WASAPIRenderStatus::Ready, detail::WASAPIRenderStatus::Ready,
+                       detail::WASAPIRenderStatus::Ready});
+  WASAPIAudioDriver driver(std::move(fake), runtime->workerLauncher());
+  AudioDriverConfig config = validConfig();
+  config.buffer_size = 256;
+  ASSERT_EQ(driver.initialize(config), SessionGraphError::OK);
+
+  CaptureCallback callback;
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  ASSERT_TRUE(runtime->waitForBlockedWait());
+  EXPECT_GE(callback.callback_count.load(), 5u);
+  EXPECT_EQ(driver.getTelemetry().output_discontinuities, 0u);
+  EXPECT_EQ(driver.stop(), SessionGraphError::OK);
+
+  // The same empty queue found 20 ms after the refill is a real gap: the
+  // queued 10.67 ms ran out.
+  runtime->monotonic_step_ns.store(20'000'000ULL);
+  runtime->padding_sequence = {0, 0, 0};
+  runtime->resetWaits({detail::WASAPIRenderStatus::Ready, detail::WASAPIRenderStatus::Ready,
+                       detail::WASAPIRenderStatus::Ready});
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  ASSERT_TRUE(runtime->waitForBlockedWait());
+  EXPECT_EQ(driver.getTelemetry().output_discontinuities, 2u);
+  EXPECT_EQ(driver.stop(), SessionGraphError::OK);
 }
 
 TEST(WASAPIDriverTest, AFullDeviceBufferIsNeitherCountedNorMarked) {
