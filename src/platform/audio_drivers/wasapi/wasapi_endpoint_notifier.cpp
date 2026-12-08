@@ -3,6 +3,7 @@
 
 #include "wasapi_endpoint_notifier.h"
 
+#include "wasapi_device_format.h"
 #include "wasapi_text.h"
 
 #include <objbase.h>
@@ -14,12 +15,6 @@
 
 namespace orpheus::detail {
 namespace {
-
-// PKEY_AudioEngine_DeviceFormat. Spelled out so the comparison does not depend
-// on which translation unit instantiates the SDK's property-key definitions.
-constexpr GUID kDeviceFormatPropertySet = {
-    0xf19f064d, 0x082c, 0x4e27, {0xbc, 0x73, 0x68, 0x82, 0xa1, 0xbb, 0x8e, 0x4c}};
-constexpr DWORD kDeviceFormatPropertyId = 0;
 
 class NotificationClient final : public IMMNotificationClient {
 public:
@@ -77,7 +72,8 @@ public:
 
   HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR device_id,
                                                    const PROPERTYKEY key) override {
-    if (IsEqualGUID(key.fmtid, kDeviceFormatPropertySet) && key.pid == kDeviceFormatPropertyId) {
+    if (IsEqualGUID(key.fmtid, kWasapiDeviceFormatKey.fmtid) &&
+        key.pid == kWasapiDeviceFormatKey.pid) {
       publish(WasapiEndpointEvent::FormatChanged, device_id, true);
     }
     return S_OK;

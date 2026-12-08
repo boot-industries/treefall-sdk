@@ -380,7 +380,8 @@ add_test(NAME wasapi_format_negotiation_test COMMAND wasapi_format_negotiation_t
 if(WIN32 AND ORPHEUS_ENABLE_WASAPI)
     add_executable(wasapi_driver_test
         wasapi_driver_test.cpp
-        wasapi_endpoint_notifier_test.cpp)
+        wasapi_endpoint_notifier_test.cpp
+        wasapi_endpoint_monitor_test.cpp)
     target_link_libraries(wasapi_driver_test
         PRIVATE orpheus_audio_driver_wasapi orpheus_audio_driver_manager
                 GTest::gtest GTest::gtest_main)
