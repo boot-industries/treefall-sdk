@@ -22,6 +22,24 @@ constexpr uint32_t wasapiRateConversionFlags(uint32_t stream_rate, uint32_t mix_
              : 0u;
 }
 
+/// Device periods a shared-mode buffer holds at least. The render thread fills
+/// the whole buffer on each wake, so a wake may run late by the buffer minus
+/// one period before the device runs dry; two periods leave a full period.
+inline constexpr int64_t kWASAPIMinimumBufferPeriods = 2;
+
+/// Shared-mode buffer duration to request, in 100-ns units: the host's buffer
+/// size at the stream rate, raised to kWASAPIMinimumBufferPeriods device
+/// periods. A device period of zero or less (unknown) leaves the host's size.
+constexpr int64_t wasapiSharedBufferDuration(uint32_t buffer_frames, uint32_t sample_rate,
+                                             int64_t device_period) noexcept {
+  if (sample_rate == 0) {
+    return 0;
+  }
+  const int64_t requested = static_cast<int64_t>(10'000'000ULL * buffer_frames / sample_rate);
+  const int64_t minimum = device_period > 0 ? device_period * kWASAPIMinimumBufferPeriods : 0;
+  return requested > minimum ? requested : minimum;
+}
+
 /// What IAudioClient::IsFormatSupported said about the requested format.
 enum class WASAPIFormatSupport : uint8_t {
   Exact,       ///< S_OK

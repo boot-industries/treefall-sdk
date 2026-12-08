@@ -106,6 +106,9 @@ public:
 
   detail::WASAPIRenderStatus wait() noexcept override {
     ++wait_calls;
+    if (enter_calls.load(std::memory_order_acquire) == 0) {
+      waited_before_enter.store(true, std::memory_order_release);
+    }
     std::unique_lock<std::mutex> lock(wait_mutex);
     if (stop_signaled.load(std::memory_order_acquire)) {
       return stop_wake_status;
@@ -176,6 +179,15 @@ public:
   }
   uint32_t latencySamples(uint32_t) const noexcept override {
     return 0;
+  }
+  bool enterRenderThread() noexcept override {
+    enter_thread = std::this_thread::get_id();
+    enter_calls.fetch_add(1, std::memory_order_acq_rel);
+    return true;
+  }
+  void leaveRenderThread() noexcept override {
+    leave_thread = std::this_thread::get_id();
+    leave_calls.fetch_add(1, std::memory_order_acq_rel);
   }
 
   float floatSample(size_t index) const {
@@ -253,6 +265,11 @@ public:
   std::atomic<uint32_t> released_frames{0};
   std::atomic<uint32_t> stop_calls{0};
   std::atomic<uint32_t> cleanup_calls{0};
+  std::atomic<uint32_t> enter_calls{0};
+  std::atomic<uint32_t> leave_calls{0};
+  std::atomic<bool> waited_before_enter{false};
+  std::thread::id enter_thread;
+  std::thread::id leave_thread;
   std::atomic<bool> stop_signaled{false};
   std::atomic<bool> buffer_owned{false};
   bool initialized{false};
@@ -1296,6 +1313,40 @@ TEST(WASAPIDriverTest, AFullDeviceBufferIsNeitherCountedNorMarked) {
   EXPECT_EQ(driver.getTelemetry().output_discontinuities, 0u);
   EXPECT_FALSE(callback.discontinuity.load());
   EXPECT_EQ(driver.stop(), SessionGraphError::OK);
+}
+
+TEST(WASAPIDriverTest, RenderThreadRegistersBeforeItsFirstWaitAndRevertsOnEveryExit) {
+  {
+    SCOPED_TRACE("stop");
+    auto fake = std::make_unique<FakeRenderRuntime>();
+    auto* runtime = fake.get();
+    runtime->resetWaits({detail::WASAPIRenderStatus::Ready});
+    WASAPIAudioDriver driver(std::move(fake), runtime->workerLauncher());
+    ASSERT_EQ(driver.initialize(validConfig()), SessionGraphError::OK);
+    CaptureCallback callback;
+    ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+    ASSERT_TRUE(runtime->waitForBlockedWait());
+    EXPECT_EQ(driver.stop(), SessionGraphError::OK);
+    EXPECT_EQ(runtime->enter_calls.load(), 1u);
+    EXPECT_EQ(runtime->leave_calls.load(), 1u);
+    EXPECT_FALSE(runtime->waited_before_enter.load());
+    EXPECT_NE(runtime->enter_thread, std::this_thread::get_id());
+    EXPECT_EQ(runtime->leave_thread, runtime->enter_thread);
+  }
+  {
+    SCOPED_TRACE("terminal failure");
+    auto fake = std::make_unique<FakeRenderRuntime>();
+    auto* runtime = fake.get();
+    runtime->resetWaits({detail::WASAPIRenderStatus::Timeout});
+    WASAPIAudioDriver driver(std::move(fake), runtime->workerLauncher());
+    ASSERT_EQ(driver.initialize(validConfig()), SessionGraphError::OK);
+    CaptureCallback callback;
+    ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+    waitUntilStopped(driver, *runtime);
+    EXPECT_EQ(runtime->enter_calls.load(), 1u);
+    EXPECT_EQ(runtime->leave_calls.load(), 1u);
+    EXPECT_EQ(driver.stop(), SessionGraphError::OK);
+  }
 }
 
 TEST(WASAPIDriverTest, FullDeviceBufferBeforeAnyBlockIsNotADiscontinuity) {

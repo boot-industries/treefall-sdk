@@ -78,6 +78,12 @@ public:
   virtual uint32_t bufferFrames() const noexcept = 0;
   virtual bool float32() const noexcept = 0;
   virtual uint32_t latencySamples(uint32_t sample_rate) const noexcept = 0;
+  /// Called on the render thread before its first wait. The Windows runtime
+  /// registers the thread with MMCSS as "Pro Audio"; returns false when that
+  /// registration fails (the thread then renders at its default priority).
+  virtual bool enterRenderThread() noexcept = 0;
+  /// Called on the render thread after its last block, on every exit path.
+  virtual void leaveRenderThread() noexcept = 0;
 };
 
 using WASAPIWorkerLauncher = std::function<std::thread(std::function<void()>)>;

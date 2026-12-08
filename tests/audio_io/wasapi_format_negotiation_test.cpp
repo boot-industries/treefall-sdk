@@ -40,6 +40,16 @@ TEST(WASAPIFormatNegotiationTest, RateConversionFlagsNeedADifferingKnownRate) {
   EXPECT_EQ(detail::wasapiRateConversionFlags(0, 48000), 0u);
 }
 
+TEST(WASAPIFormatNegotiationTest, SharedBufferHoldsAtLeastTwoDevicePeriods) {
+  // 512 frames at 48 kHz is 10.67 ms, barely more than a 10 ms device period.
+  EXPECT_EQ(detail::wasapiSharedBufferDuration(512, 48000, 100'000), 200'000);
+  // A host buffer already longer than two periods is kept.
+  EXPECT_EQ(detail::wasapiSharedBufferDuration(2048, 48000, 100'000), 426'666);
+  // An unknown device period leaves the host's size; an unknown rate gives zero.
+  EXPECT_EQ(detail::wasapiSharedBufferDuration(512, 48000, 0), 106'666);
+  EXPECT_EQ(detail::wasapiSharedBufferDuration(512, 0, 100'000), 0);
+}
+
 TEST(WASAPIFormatNegotiationTest, MatchingRateInitializesWithoutConversion) {
   const auto choice =
       detail::chooseWASAPIFormat(offer(detail::WASAPIFormatSupport::Exact, 48000, 48000));

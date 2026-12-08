@@ -195,8 +195,15 @@ public:
       return SessionGraphError::InvalidParameter;
     }
 
-    const REFERENCE_TIME requested_duration = static_cast<REFERENCE_TIME>(
-        (10'000'000ULL * requested.buffer_size) / selected_format->nSamplesPerSec);
+    // A buffer of the host's size alone can be little more than one device
+    // period, so one late wake would empty it: keep at least two periods.
+    REFERENCE_TIME default_period = 0;
+    REFERENCE_TIME minimum_period = 0;
+    if (FAILED(client_->GetDevicePeriod(&default_period, &minimum_period))) {
+      default_period = 0;
+    }
+    const REFERENCE_TIME requested_duration = detail::wasapiSharedBufferDuration(
+        requested.buffer_size, selected_format->nSamplesPerSec, default_period);
     const DWORD stream_flags =
         static_cast<DWORD>(AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_NOPERSIST) |
         static_cast<DWORD>(choice.stream_flags);
@@ -337,6 +344,21 @@ public:
     return static_cast<uint32_t>((static_cast<uint64_t>(latency) * sample_rate) / 10'000'000ULL);
   }
 
+  bool enterRenderThread() noexcept override {
+    // "Pro Audio" is the multimedia class scheduler task for low-latency
+    // audio: the thread runs at real-time priority, ahead of normal work.
+    DWORD task_index = 0;
+    mmcss_task_ = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task_index);
+    return mmcss_task_ != nullptr;
+  }
+
+  void leaveRenderThread() noexcept override {
+    if (mmcss_task_ != nullptr) {
+      AvRevertMmThreadCharacteristics(mmcss_task_);
+      mmcss_task_ = nullptr;
+    }
+  }
+
 private:
   IMMDeviceEnumerator* enumerator_{nullptr};
   IMMDevice* device_{nullptr};
@@ -346,6 +368,8 @@ private:
   bool float32_{false};
   UINT32 buffer_frames_{0};
   bool com_initialized_{false};
+  /// MMCSS registration of the render thread; touched only on that thread.
+  HANDLE mmcss_task_{nullptr};
 };
 
 } // namespace
@@ -735,6 +759,7 @@ void WASAPIAudioDriver::audioLoop() noexcept {
   bool discontinuity = true;
   bool rendered_block = false;
   bool terminal_failure = false;
+  runtime_->enterRenderThread();
 
   while (running_.load(std::memory_order_acquire)) {
     // A wake with no room to write means the device still holds a full buffer.
@@ -840,6 +865,7 @@ void WASAPIAudioDriver::audioLoop() noexcept {
     discontinuity = false;
   }
 
+  runtime_->leaveRenderThread();
   if (terminal_failure) {
     markTerminalFailure();
   }
