@@ -40,6 +40,34 @@ constexpr int64_t wasapiSharedBufferDuration(uint32_t buffer_frames, uint32_t sa
   return requested > minimum ? requested : minimum;
 }
 
+/// Engine period, in frames, for an IAudioClient3 low-latency shared stream, or
+/// zero to open the classic two-period buffer instead.
+///
+/// A host that asks for a buffer shorter than the engine's default period is
+/// asking for low latency. The period is the smallest one the engine allows
+/// that holds the request: a multiple of the fundamental period inside
+/// [minimum, maximum]. When that is no shorter than the default period, or the
+/// engine reports no shorter period at all, the low-latency stream gains
+/// nothing and the classic buffer keeps its late-wake margin.
+constexpr uint32_t wasapiLowLatencyEnginePeriod(uint32_t requested_frames, uint32_t default_period,
+                                                uint32_t fundamental_period,
+                                                uint32_t minimum_period,
+                                                uint32_t maximum_period) noexcept {
+  if (requested_frames == 0 || default_period == 0 || fundamental_period == 0 ||
+      minimum_period == 0 || minimum_period > maximum_period || minimum_period >= default_period ||
+      requested_frames >= default_period) {
+    return 0;
+  }
+  const uint32_t wanted = requested_frames > minimum_period ? requested_frames : minimum_period;
+  const uint64_t steps =
+      (static_cast<uint64_t>(wanted) + fundamental_period - 1) / fundamental_period;
+  const uint64_t period = steps * fundamental_period;
+  if (period > maximum_period || period >= default_period) {
+    return 0;
+  }
+  return static_cast<uint32_t>(period);
+}
+
 /// What IAudioClient::IsFormatSupported said about the requested format.
 enum class WASAPIFormatSupport : uint8_t {
   Exact,       ///< S_OK
@@ -72,11 +100,10 @@ struct WASAPIFormatChoice {
 
 /// Chooses the shared-mode format to initialize with.
 ///
-/// The channel count is always exact: a device that proposes a different
-/// channel count is refused, because a host-routed physical map must not be
-/// silently remixed. A rate-only difference is not a refusal: the request is
-/// kept and the engine converts it (AUTOCONVERTPCM with the default
-/// sample-rate-conversion quality).
+/// The stream is opened at the endpoint's own channel count, so a device that
+/// proposes a different count than its mix format is refused. A rate-only
+/// difference is not a refusal: the request is kept and the engine converts it
+/// (AUTOCONVERTPCM with the default sample-rate-conversion quality).
 constexpr WASAPIFormatChoice chooseWASAPIFormat(const WASAPIFormatOffer& offer) noexcept {
   switch (offer.support) {
   case WASAPIFormatSupport::Exact:

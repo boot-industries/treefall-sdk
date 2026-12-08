@@ -315,10 +315,10 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
         # Driver callbacks.
         TargetRow("CoreAudio render callback", _COREAUDIO, "CoreAudioDriver", ("renderCallback",)),
         TargetRow(
-            "WASAPI render loop",
+            "WASAPI render loop {name}",
             "src/platform/audio_drivers/wasapi/wasapi_driver.cpp",
             "WASAPIAudioDriver",
-            ("audioLoop",),
+            ("audioLoop", "renderChunk", "recordOutputDiscontinuity"),
         ),
         TargetRow(
             "CoreAudio callback helper {name}",

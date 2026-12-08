@@ -242,6 +242,12 @@ struct AudioIoRouteState {
   bool output_is_bluetooth = false;
   bool endpoints_related = false;
   bool output_mono_fallback = false;
+  /// True while the route follows the system default output and the system
+  /// default is now a different endpoint than the one the route opened. That
+  /// alone does not lose the route: a backend that can keep rendering on the
+  /// endpoint it opened does so until the host reinitializes. WASAPI reports
+  /// it; other backends leave it false.
+  bool output_default_changed = false;
 };
 /// Outcome of a backend runtime condition that can invalidate active audio I/O.
 /// A terminal outcome means the driver has stopped rendering and requires an

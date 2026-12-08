@@ -50,6 +50,36 @@ TEST(WASAPIFormatNegotiationTest, SharedBufferHoldsAtLeastTwoDevicePeriods) {
   EXPECT_EQ(detail::wasapiSharedBufferDuration(512, 0, 100'000), 0);
 }
 
+TEST(WASAPIFormatNegotiationTest, LowLatencyPeriodIsTheSmallestAllowedOneThatHoldsTheRequest) {
+  // A 48 kHz engine: 480-frame default period, 32-frame steps, 128 to 480.
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(128, 480, 32, 128, 480), 128u);
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(256, 480, 32, 128, 480), 256u);
+  // A request between two steps takes the next one up.
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(300, 480, 32, 128, 480), 320u);
+  // A request below the engine's minimum is raised to it.
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(64, 480, 32, 128, 480), 128u);
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(100, 480, 48, 144, 480), 144u);
+}
+
+TEST(WASAPIFormatNegotiationTest, LowLatencyIsDeclinedWhenItWouldNotShortenThePeriod) {
+  // A host buffer at or above the default period keeps the two-period buffer.
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(480, 480, 32, 128, 480), 0u);
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(512, 480, 32, 128, 480), 0u);
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(2048, 480, 32, 128, 480), 0u);
+  // So does a request whose next step up is the default period itself.
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(470, 480, 32, 128, 480), 0u);
+  // An engine with no period shorter than its default has nothing to offer.
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(128, 480, 480, 480, 480), 0u);
+  // A step above the engine's maximum cannot be opened.
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(200, 480, 32, 128, 160), 0u);
+  // Unknown or inconsistent engine figures never select a period.
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(0, 480, 32, 128, 480), 0u);
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(128, 0, 32, 128, 480), 0u);
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(128, 480, 0, 128, 480), 0u);
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(128, 480, 32, 0, 480), 0u);
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(128, 480, 32, 256, 128), 0u);
+}
+
 TEST(WASAPIFormatNegotiationTest, MatchingRateInitializesWithoutConversion) {
   const auto choice =
       detail::chooseWASAPIFormat(offer(detail::WASAPIFormatSupport::Exact, 48000, 48000));
