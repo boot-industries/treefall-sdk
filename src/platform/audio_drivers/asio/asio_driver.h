@@ -20,6 +20,7 @@
 #endif
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -62,9 +63,13 @@ std::shared_ptr<IASIOHostBackend> createSystemASIOBackend();
 /// The backend the process catalogue and `createASIOAudioDriver` use.
 std::shared_ptr<IASIOHostBackend> asioProcessBackend();
 
-/// Replaces the process backend (null restores the system backend) and drops
-/// every cached probe result. For tests; no driver may be open.
+/// Replaces the process backend (null restores the system backend) and the
+/// probe timeout default. For tests; no driver may be open.
 void setASIOBackendForTesting(std::shared_ptr<IASIOHostBackend> backend);
+
+/// Sets how long a probe of one driver may take before the query reports the
+/// driver unavailable. For tests.
+void setASIOProbeTimeoutForTesting(std::chrono::milliseconds timeout);
 
 /// Reads the facts of a driver that is already created and initialised: output
 /// channels and their sample types, supported rates and buffer limits. Returns
@@ -129,20 +134,43 @@ inline constexpr uint32_t kASIOProbeSampleRates[] = {44100, 48000, 88200, 96000,
 /// driver's limits; when it is larger than the request, each driver buffer is
 /// delivered as several blocks, none larger than the request. Float samples are
 /// converted to the driver's integer layouts with clamping and rounding; the
-/// float layouts pass through.
+/// float layouts pass through. Both halves of every output buffer are zero when
+/// `start()` calls `ASIOStart`, so a restart never replays the previous period.
 ///
-/// Driver messages only publish atomics for the control thread, never
-/// reinitialise or stop from inside the driver's callback: a reset request
-/// (`FormatChanged`), a buffer size change (`BufferSizeChanged`) or a changed
-/// sample rate (`SampleRateChanged`) turns the route state into
-/// `ReconfigurationRequired` until the host reinitializes; a resync request
-/// counts one output discontinuity; a latency change is re-read on the next
-/// latency query.
+/// Driver messages: a reset request (`FormatChanged`), a buffer size change
+/// (`BufferSizeChanged`) or a changed sample rate (`SampleRateChanged`) is a
+/// terminal route outcome, as on the other backends. The driver thread only
+/// publishes it (it never reinitialises or stops from inside the driver's
+/// callback); from then on the backend never calls the host callback again,
+/// writes nothing but silence into the driver buffers, reports `isRunning()`
+/// false and `ReconfigurationRequired`, and refuses `start()`. The host calls
+/// `stop()` (optional) and `initialize()` again. The buffer size change is
+/// answered with 0 because this backend cannot adopt a new size in place, so
+/// the driver falls back to a reset request. A resync request counts one output
+/// discontinuity; a latency change is re-read on the next latency query.
+///
+/// One driver per process: the driver's C callbacks carry no context pointer,
+/// so a single `ASIOAudioDriver` can be open at a time. A second object that
+/// initialises while the first is open applies this rule: a holder that is not
+/// running surrenders the slot (it releases its driver and reports the terminal
+/// `OutputRouteUnavailable` outcome until initialised again); a holder that is
+/// running is never torn down by another object, and the newcomer fails with
+/// `NotReady`. `AudioDriverManager::setActiveDevice` stops the active ASIO
+/// driver before it opens the next ASIO candidate, so switching ASIO device, or
+/// changing rate or buffer size on the same driver, costs an audible gap. When
+/// the candidate then fails, the manager initialises the previous route again
+/// (open but stopped: the host starts it); when that fails too the previous
+/// driver reports the failure truthfully.
 ///
 /// Threading: every `IASIO` control call runs on one driver-owned STA thread
-/// with a message pump; the public methods marshal to it and block. Only one
-/// ASIO driver can be open per process, because the driver's C callbacks carry
-/// no context pointer.
+/// with a message pump; the public control methods marshal to it and block, and
+/// are serialised by one mutex per object. Every driver-thread entry point
+/// (`bufferSwitch`, `bufferSwitchTimeInfo`, `asioMessage`,
+/// `sampleRateDidChange`) is counted in flight with a lock-free counter, and
+/// teardown waits for that count to drain before it releases the driver,
+/// clears the buffers the callbacks read and destroys the object. A callback
+/// that arrives after teardown does nothing. A driver whose callback never
+/// returns therefore blocks teardown.
 class ASIOAudioDriver final : public IAudioDriver, private detail::IASIOOpenDriver {
 public:
   ASIOAudioDriver();
@@ -172,42 +200,59 @@ private:
   };
 
   detail::ASIODriverFacts liveFacts() const override;
+  detail::ASIOSurrender surrenderSlot() noexcept override;
 
   SessionGraphError openDriver(const AudioDriverConfig& requested,
                                const std::vector<uint16_t>& channel_map);
   void openOnApartment(const detail::ASIODriverEntry& entry, const AudioDriverConfig& requested,
                        const std::vector<uint16_t>& channel_map, OpenOutcome& outcome);
+  void stopOnApartment() noexcept;
   void closeOnApartment() noexcept;
+  /// Releases everything. Caller holds `control_mutex_` (or has just won the
+  /// surrender); `release_slot` is false when the claimant takes the slot over.
+  void teardownLocked(bool release_slot) noexcept;
   void teardown() noexcept;
   void refreshLatencies() const;
+  void refreshLatenciesOnApartment() const;
+  void setDetail(std::string text);
+  std::string detailText() const;
+  void zeroBuffers() noexcept;
   void publishOutcome(AudioRouteRuntimeOutcome outcome, int32_t backend_error) noexcept;
+  void publishTerminalOutcome(AudioRouteRuntimeOutcome outcome) noexcept;
   void markTerminalFailure(int32_t backend_error) noexcept;
   void clearCallback() noexcept;
 
   // Driver callbacks (any driver thread). The C entry points forward to the
   // single open instance.
+  static ASIOCallbacks* callbackTable() noexcept;
   static void onBufferSwitch(long index, ASIOBool direct_process);
   static void onSampleRateDidChange(ASIOSampleRate rate);
   static long onAsioMessage(long selector, long value, void* message, double* opt);
-  static ASIOTime* onBufferSwitchTimeInfo(ASIOTime* time, long index, ASIOBool direct_process);
-  void renderBuffer(long index, const ASIOTime* time) noexcept;
+  static ASIOTime* onBufferSwitchTimeInfo(ASIOTime* time_info, long index, ASIOBool direct_process);
+  void renderBuffer(long index, const ASIOTime* time_info) noexcept;
   void writeSilence(long index) noexcept;
+  void limitSilence(long frames) noexcept;
   void sampleRateChanged(double rate) noexcept;
   long handleMessage(long selector, long value) noexcept;
   uint64_t hostTimeNanoseconds() const noexcept;
 
   std::shared_ptr<detail::IASIOHostBackend> backend_;
   std::unique_ptr<detail::ASIOApartment> apartment_;
-  ASIOCallbacks callbacks_{};
 
-  // Control-thread state. IASIO members are touched on the apartment thread
-  // only; the control thread is blocked while a marshalled call runs.
+  /// Serialises the control methods of this object against each other and
+  /// against a claimant that wants the slot (which only ever try-locks it).
+  mutable std::mutex control_mutex_;
+
+  // Control-thread state (guarded by `control_mutex_`). IASIO members are
+  // touched on the apartment thread only; the control thread is blocked while
+  // a marshalled call runs.
   AudioDriverConfig config_{};
   uint32_t requested_sample_rate_{0};
   uint32_t requested_buffer_size_{0};
+  uint16_t requested_output_channels_{0};
   std::string selected_device_id_;
   std::string active_device_id_;
-  std::string detail_;
+  std::string detail_; // guarded by facts_mutex_: written by a claimant too
   IASIO* asio_{nullptr};
   bool slot_held_{false};
   bool buffers_created_{false};
@@ -227,6 +272,10 @@ private:
   std::vector<float*> planar_pointers_;
   uint32_t driver_frames_{0};
   uint32_t chunk_frames_{0};
+  /// Frames of each buffer the backend may still write once the route has a
+  /// terminal outcome: the created size, lowered when the driver announces a
+  /// smaller one.
+  std::atomic<uint32_t> silence_frames_{0};
   uint32_t sample_rate_{0};
   uint64_t qpc_frequency_{1};
   uint64_t running_frames_{0};

@@ -335,6 +335,9 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
                 "handleMessage",
                 "sampleRateChanged",
                 "hostTimeNanoseconds",
+                "publishOutcome",
+                "publishTerminalOutcome",
+                "limitSilence",
             ),
         ),
         TargetRow(
@@ -342,6 +345,18 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
             _ASIO,
             None,
             ("clampUnit", "quantize", "convertChannel"),
+        ),
+        TargetRow(
+            "ASIO driver-thread guard {name}",
+            _ASIO,
+            None,
+            (
+                ("CallbackScope()", r"\bCallbackScope\(\) noexcept"),
+                ("~CallbackScope()", r"~CallbackScope\(\)"),
+                ("driver()", r"\bASIOAudioDriver\*\s+driver\(\)\s+const\s+noexcept"),
+                ("FloatingPointModeGuard()", r"\bFloatingPointModeGuard\(\) noexcept"),
+                ("~FloatingPointModeGuard()", r"~FloatingPointModeGuard\(\)"),
+            ),
         ),
         TargetRow(
             "CoreAudio callback helper {name}",

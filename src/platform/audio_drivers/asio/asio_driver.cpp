@@ -4,6 +4,7 @@
 #include "asio_driver.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -11,6 +12,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -60,6 +62,44 @@ constexpr size_t kDeviceIdPrefixLength = sizeof(kDeviceIdPrefix) - 1;
 
 /// The single open driver; the driver's C callbacks carry no context pointer.
 std::atomic<ASIOAudioDriver*> g_open_driver{nullptr};
+
+/// Driver-thread entry points executing right now. A callback is counted in
+/// before it reads `g_open_driver`; teardown clears `g_open_driver` before it
+/// reads the count. Both use sequentially consistent operations, so either the
+/// callback sees no driver, or teardown sees the callback and waits for it.
+/// Lock-free: it runs on the driver's realtime thread.
+std::atomic<uint32_t> g_callbacks_in_flight{0};
+
+/// Counts one driver-thread entry point in flight for its whole body and
+/// resolves the open driver it may use.
+class CallbackScope {
+public:
+  CallbackScope() noexcept {
+    g_callbacks_in_flight.fetch_add(1);
+    driver_ = g_open_driver.load();
+  }
+  ~CallbackScope() {
+    g_callbacks_in_flight.fetch_sub(1);
+  }
+  CallbackScope(const CallbackScope&) = delete;
+  CallbackScope& operator=(const CallbackScope&) = delete;
+
+  ASIOAudioDriver* driver() const noexcept {
+    return driver_;
+  }
+
+private:
+  ASIOAudioDriver* driver_{nullptr};
+};
+
+/// Control thread: returns when no driver-thread entry point is executing.
+/// Unbounded by design: freeing buffers under a running callback is worse than
+/// waiting for a driver whose callback never returns.
+void waitForCallbacks() noexcept {
+  while (g_callbacks_in_flight.load() != 0) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
 
 uint8_t bytesPerSample(ASIOOutputFormat format) noexcept {
   switch (format) {
@@ -213,10 +253,6 @@ ASIOAudioDriver::ASIOAudioDriver() : ASIOAudioDriver(detail::asioProcessBackend(
 
 ASIOAudioDriver::ASIOAudioDriver(std::shared_ptr<detail::IASIOHostBackend> backend)
     : backend_(std::move(backend)) {
-  callbacks_.bufferSwitch = &ASIOAudioDriver::onBufferSwitch;
-  callbacks_.sampleRateDidChange = &ASIOAudioDriver::onSampleRateDidChange;
-  callbacks_.asioMessage = &ASIOAudioDriver::onAsioMessage;
-  callbacks_.bufferSwitchTimeInfo = &ASIOAudioDriver::onBufferSwitchTimeInfo;
   LARGE_INTEGER frequency;
   if (QueryPerformanceFrequency(&frequency) != 0 && frequency.QuadPart > 0) {
     qpc_frequency_ = static_cast<uint64_t>(frequency.QuadPart);
@@ -228,7 +264,22 @@ ASIOAudioDriver::~ASIOAudioDriver() {
   apartment_.reset();
 }
 
+ASIOCallbacks* ASIOAudioDriver::callbackTable() noexcept {
+  // Static, so a driver that calls back after this object is gone still finds
+  // valid function pointers (which then do nothing).
+  static ASIOCallbacks table = [] {
+    ASIOCallbacks callbacks{};
+    callbacks.bufferSwitch = &ASIOAudioDriver::onBufferSwitch;
+    callbacks.sampleRateDidChange = &ASIOAudioDriver::onSampleRateDidChange;
+    callbacks.asioMessage = &ASIOAudioDriver::onAsioMessage;
+    callbacks.bufferSwitchTimeInfo = &ASIOAudioDriver::onBufferSwitchTimeInfo;
+    return callbacks;
+  }();
+  return &table;
+}
+
 SessionGraphError ASIOAudioDriver::initialize(const AudioDriverConfig& requested) {
+  std::lock_guard<std::mutex> control(control_mutex_);
   if (running_.load(std::memory_order_acquire)) {
     return SessionGraphError::NotReady;
   }
@@ -277,13 +328,14 @@ SessionGraphError ASIOAudioDriver::initializeAudioOutput(const AudioOutputRouteR
 SessionGraphError ASIOAudioDriver::openDriver(const AudioDriverConfig& requested,
                                               const std::vector<uint16_t>& channel_map) {
   // Reinitialize is the explicit recovery boundary: release everything first.
-  teardown();
+  teardownLocked(true);
   config_ = {};
   requested_sample_rate_ = requested.sample_rate;
   requested_buffer_size_ = requested.buffer_size;
+  requested_output_channels_ = static_cast<uint16_t>(channel_map.size());
   selected_device_id_ = requested.output_device_id;
   active_device_id_.clear();
-  detail_.clear();
+  setDetail({});
   route_outcome_.store(AudioRouteRuntimeOutcome::Healthy, std::memory_order_release);
   route_backend_error_.store(0, std::memory_order_release);
   latencies_dirty_.store(false, std::memory_order_release);
@@ -296,7 +348,7 @@ SessionGraphError ASIOAudioDriver::openDriver(const AudioDriverConfig& requested
 
   const auto refuse = [this](SessionGraphError error, AudioRouteRuntimeOutcome outcome,
                              int32_t backend_error, std::string text) {
-    detail_ = std::move(text);
+    setDetail(std::move(text));
     publishOutcome(outcome, backend_error);
     return error;
   };
@@ -306,10 +358,12 @@ SessionGraphError ASIOAudioDriver::openDriver(const AudioDriverConfig& requested
       apartment_ = std::make_unique<detail::ASIOApartment>();
     }
   } catch (...) {
-    return SessionGraphError::InternalError;
+    return refuse(SessionGraphError::InternalError, AudioRouteRuntimeOutcome::BackendFailure, 0,
+                  "The ASIO driver thread could not be created.");
   }
   if (!apartment_->ready()) {
-    return SessionGraphError::InternalError;
+    return refuse(SessionGraphError::InternalError, AudioRouteRuntimeOutcome::BackendFailure, 0,
+                  "COM could not be initialised for the ASIO driver.");
   }
 
   const std::string wanted = requested.output_device_id.substr(kDeviceIdPrefixLength);
@@ -324,19 +378,30 @@ SessionGraphError ASIOAudioDriver::openDriver(const AudioDriverConfig& requested
       }
     }
   } catch (...) {
-    return SessionGraphError::InternalError;
+    return refuse(SessionGraphError::InternalError, AudioRouteRuntimeOutcome::BackendFailure, 0,
+                  "The installed ASIO drivers could not be listed.");
   }
   if (!found) {
     return refuse(SessionGraphError::NotReady, AudioRouteRuntimeOutcome::OutputRouteUnavailable, 0,
                   "No ASIO driver with that class id is installed.");
   }
 
-  if (!detail::claimASIODriverSlot(*this, entry.clsid)) {
+  switch (detail::claimASIODriverSlot(*this, entry.clsid)) {
+  case detail::ASIOClaim::Claimed:
+    break;
+  case detail::ASIOClaim::HolderRunning:
     return refuse(SessionGraphError::NotReady, AudioRouteRuntimeOutcome::OutputRouteUnavailable, 0,
-                  "Another ASIO driver is open in this process.");
+                  "Another ASIO driver is running in this process; stop it before opening "
+                  "another.");
+  case detail::ASIOClaim::HolderBusy:
+    return refuse(SessionGraphError::NotReady, AudioRouteRuntimeOutcome::OutputRouteUnavailable, 0,
+                  "Another ASIO driver is being opened or closed in this process; try again.");
+  case detail::ASIOClaim::DriverStuck:
+    return refuse(SessionGraphError::NotReady, AudioRouteRuntimeOutcome::OutputRouteUnavailable, 0,
+                  "The ASIO driver did not answer an earlier probe and is not loaded again.");
   }
   slot_held_ = true;
-  g_open_driver.store(this, std::memory_order_release);
+  g_open_driver.store(this);
 
   OpenOutcome outcome;
   try {
@@ -346,7 +411,7 @@ SessionGraphError ASIOAudioDriver::openDriver(const AudioDriverConfig& requested
     outcome.detail = "The ASIO driver could not be opened.";
   }
   if (outcome.error != SessionGraphError::OK) {
-    teardown();
+    teardownLocked(true);
     return refuse(outcome.error, outcome.outcome, outcome.backend_error, std::move(outcome.detail));
   }
 
@@ -360,7 +425,6 @@ SessionGraphError ASIOAudioDriver::openDriver(const AudioDriverConfig& requested
   config_.channel_map.input_channels.clear();
   config_.channel_map.output_channels = channel_map;
   config_.device_name = entry.name;
-  detail::ASIODriverFacts snapshot;
   {
     std::lock_guard<std::mutex> lock(facts_mutex_);
     output_channel_ids_.clear();
@@ -370,11 +434,7 @@ SessionGraphError ASIOAudioDriver::openDriver(const AudioDriverConfig& requested
                                       ":output:" + std::to_string(channel.index));
       }
     }
-    snapshot = facts_;
   }
-  // The catalogue reads live facts under its own lock, so it is never called
-  // while facts_mutex_ is held.
-  detail::rememberASIODriverFacts(entry.clsid, snapshot);
   initialized_.store(true, std::memory_order_release);
   return SessionGraphError::OK;
 }
@@ -404,7 +464,8 @@ void ASIOAudioDriver::openOnApartment(const detail::ASIODriverEntry& entry,
     asio_->getErrorMessage(message);
     message[sizeof(message) - 1] = '\0';
     fail(SessionGraphError::NotReady, AudioRouteRuntimeOutcome::OutputRouteUnavailable, 0,
-         message[0] != '\0' ? message : "The ASIO driver failed to initialise.");
+         message[0] != '\0' ? detail::ansiToUtf8(message)
+                            : "The ASIO driver failed to initialise.");
     return;
   }
 
@@ -498,10 +559,11 @@ void ASIOAudioDriver::openOnApartment(const detail::ASIODriverEntry& entry,
   }
   driver_frames_ = resolved;
   chunk_frames_ = chunk;
+  silence_frames_.store(resolved, std::memory_order_release);
   sample_rate_ = requested.sample_rate;
 
   error = asio_->createBuffers(buffer_infos_.data(), static_cast<long>(outputs),
-                               static_cast<long>(resolved), &callbacks_);
+                               static_cast<long>(resolved), callbackTable());
   if (error != ASE_OK) {
     fail(SessionGraphError::InternalError, AudioRouteRuntimeOutcome::BackendFailure,
          static_cast<int32_t>(error), "The driver could not create its buffers.");
@@ -517,11 +579,14 @@ void ASIOAudioDriver::openOnApartment(const detail::ASIODriverEntry& entry,
       return;
     }
   }
+  // The specification promises nothing about what a new buffer holds, and
+  // output buffer B may sound before the first buffer switch.
+  zeroBuffers();
 
   // A driver that supports ASIOOutputReady expects it after every buffer fill.
   post_output_ready_ = asio_->outputReady() == ASE_OK;
   latencies_dirty_.store(true, std::memory_order_release);
-  refreshLatencies();
+  refreshLatenciesOnApartment();
 
   physical_output_channels_ = static_cast<uint32_t>(facts.outputs.size());
   facts.current_buffer_size = resolved;
@@ -535,13 +600,16 @@ void ASIOAudioDriver::openOnApartment(const detail::ASIODriverEntry& entry,
   outcome.outcome = AudioRouteRuntimeOutcome::Healthy;
 }
 
+void ASIOAudioDriver::stopOnApartment() noexcept {
+  if (asio_ != nullptr && started_) {
+    (void)asio_->stop();
+  }
+  started_ = false;
+}
+
 void ASIOAudioDriver::closeOnApartment() noexcept {
   if (asio_ == nullptr) {
     return;
-  }
-  if (started_) {
-    (void)asio_->stop();
-    started_ = false;
   }
   if (buffers_created_) {
     (void)asio_->disposeBuffers();
@@ -552,27 +620,57 @@ void ASIOAudioDriver::closeOnApartment() noexcept {
 }
 
 void ASIOAudioDriver::teardown() noexcept {
+  std::lock_guard<std::mutex> control(control_mutex_);
+  teardownLocked(true);
+}
+
+void ASIOAudioDriver::teardownLocked(bool release_slot) noexcept {
+  // Order matters. The host callback goes first (a callback that races with
+  // the teardown writes silence), then the driver is stopped, then no new
+  // driver-thread entry can reach this object, then the entries already inside
+  // drain, and only then is the driver released and what the callbacks read
+  // destroyed.
   stopping_.store(true, std::memory_order_release);
-  running_.store(false, std::memory_order_release);
-  render_ready_.store(false, std::memory_order_release);
+  running_.store(false);
   clearCallback();
-  if (asio_ != nullptr && apartment_ && apartment_->ready()) {
+  const bool driver_open = asio_ != nullptr && apartment_ && apartment_->ready();
+  if (driver_open) {
+    try {
+      apartment_->run([this] { stopOnApartment(); });
+    } catch (...) {
+      // The apartment thread owns the driver; nothing else can stop it.
+    }
+  }
+  render_ready_.store(false, std::memory_order_release);
+  if (slot_held_) {
+    // Only the slot holder owns `g_open_driver`, and only its callbacks can
+    // be in flight: an object that never opened a driver must not wait for
+    // another driver's callbacks.
+    ASIOAudioDriver* self = this;
+    g_open_driver.compare_exchange_strong(self, nullptr);
+    waitForCallbacks();
+  }
+  if (driver_open) {
     try {
       apartment_->run([this] { closeOnApartment(); });
     } catch (...) {
-      // The apartment thread owns the driver; nothing else can release it.
+      // As above: the driver stays with its apartment.
     }
   }
+  started_ = false;
+  buffers_created_ = false;
   buffer_infos_.clear();
   channels_.clear();
   planar_pointers_.clear();
   planar_storage_.clear();
   driver_frames_ = 0;
   chunk_frames_ = 0;
+  silence_frames_.store(0, std::memory_order_release);
   initialized_.store(false, std::memory_order_release);
   if (slot_held_) {
-    g_open_driver.store(nullptr, std::memory_order_release);
-    detail::releaseASIODriverSlot(*this);
+    if (release_slot) {
+      detail::releaseASIODriverSlot(*this);
+    }
     slot_held_ = false;
   }
   {
@@ -582,10 +680,36 @@ void ASIOAudioDriver::teardown() noexcept {
   stopping_.store(false, std::memory_order_release);
 }
 
+detail::ASIOSurrender ASIOAudioDriver::surrenderSlot() noexcept {
+  std::unique_lock<std::mutex> control(control_mutex_, std::try_to_lock);
+  if (!control.owns_lock()) {
+    return detail::ASIOSurrender::Busy;
+  }
+  if (running_.load()) {
+    return detail::ASIOSurrender::Running;
+  }
+  teardownLocked(false);
+  if (route_outcome_.load() == AudioRouteRuntimeOutcome::Healthy) {
+    setDetail("The ASIO driver was released because another ASIO driver was opened; initialize "
+              "it again to use it.");
+    publishOutcome(AudioRouteRuntimeOutcome::OutputRouteUnavailable, 0);
+  }
+  return detail::ASIOSurrender::Surrendered;
+}
+
+void ASIOAudioDriver::zeroBuffers() noexcept {
+  for (const OutputChannel& channel : channels_) {
+    const size_t bytes = static_cast<size_t>(driver_frames_) * channel.bytes_per_sample;
+    std::memset(channel.buffers[0], 0, bytes);
+    std::memset(channel.buffers[1], 0, bytes);
+  }
+}
+
 SessionGraphError ASIOAudioDriver::start(IAudioCallback* callback) {
   if (callback == nullptr) {
     return SessionGraphError::InvalidParameter;
   }
+  std::lock_guard<std::mutex> control(control_mutex_);
   if (!initialized_.load(std::memory_order_acquire) ||
       route_outcome_.load(std::memory_order_acquire) != AudioRouteRuntimeOutcome::Healthy ||
       running_.load(std::memory_order_acquire) || started_) {
@@ -595,6 +719,9 @@ SessionGraphError ASIOAudioDriver::start(IAudioCallback* callback) {
   stopping_.store(false, std::memory_order_release);
   pending_discontinuity_.store(true, std::memory_order_release);
   running_frames_ = 0;
+  // Both halves are silent before the driver starts: a restart must not
+  // replay the period the last run left behind.
+  zeroBuffers();
   callback_target_.replaceAndDrain(callback);
 
   ASIOError error = ASE_OK;
@@ -614,12 +741,20 @@ SessionGraphError ASIOAudioDriver::start(IAudioCallback* callback) {
     markTerminalFailure(static_cast<int32_t>(error));
     return SessionGraphError::InternalError;
   }
-  running_.store(true, std::memory_order_release);
+  running_.store(true);
+  // A reset request that arrived between ASIOStart and here has already
+  // cleared a running flag that was not yet set; its outcome says so.
+  if (route_outcome_.load() != AudioRouteRuntimeOutcome::Healthy) {
+    running_.store(false);
+    clearCallback();
+    return SessionGraphError::NotReady;
+  }
   return SessionGraphError::OK;
 }
 
 SessionGraphError ASIOAudioDriver::stop() {
-  running_.store(false, std::memory_order_release);
+  std::lock_guard<std::mutex> control(control_mutex_);
+  running_.store(false);
   if (!started_) {
     clearCallback();
     return SessionGraphError::OK;
@@ -659,6 +794,18 @@ std::string ASIOAudioDriver::getDriverName() const {
 }
 
 void ASIOAudioDriver::refreshLatencies() const {
+  if (!latencies_dirty_.load(std::memory_order_acquire)) {
+    return;
+  }
+  // A control call (or a claimant taking the slot over) owns the driver right
+  // now; the figure refreshes on the next query.
+  std::unique_lock<std::mutex> control(control_mutex_, std::try_to_lock);
+  if (control.owns_lock()) {
+    refreshLatenciesOnApartment();
+  }
+}
+
+void ASIOAudioDriver::refreshLatenciesOnApartment() const {
   if (!latencies_dirty_.exchange(false, std::memory_order_acq_rel) || asio_ == nullptr ||
       !apartment_) {
     return;
@@ -721,7 +868,7 @@ AudioIoRouteState ASIOAudioDriver::getAudioIoRouteState() const {
   refreshLatencies();
   AudioIoRouteState state;
   const AudioRouteRuntimeOutcome outcome = route_outcome_.load(std::memory_order_acquire);
-  state.detail = detail_;
+  state.detail = detailText();
   if (running_.load(std::memory_order_acquire) && outcome == AudioRouteRuntimeOutcome::Healthy) {
     state.state = AudioRouteState::Running;
   } else if (outcome == AudioRouteRuntimeOutcome::OutputRouteUnavailable) {
@@ -746,7 +893,7 @@ AudioIoRouteState ASIOAudioDriver::getAudioIoRouteState() const {
   state.selected_output_device_id = selected_device_id_;
   state.requested_sample_rate = requested_sample_rate_;
   state.requested_buffer_size = requested_buffer_size_;
-  state.requested_output_channels = config_.num_outputs;
+  state.requested_output_channels = requested_output_channels_;
   if (!initialized_.load(std::memory_order_acquire)) {
     return state;
   }
@@ -781,19 +928,38 @@ detail::ASIODriverFacts ASIOAudioDriver::liveFacts() const {
   return facts_;
 }
 
+void ASIOAudioDriver::setDetail(std::string text) {
+  std::lock_guard<std::mutex> lock(facts_mutex_);
+  detail_ = std::move(text);
+}
+
+std::string ASIOAudioDriver::detailText() const {
+  std::lock_guard<std::mutex> lock(facts_mutex_);
+  return detail_;
+}
+
 void ASIOAudioDriver::publishOutcome(AudioRouteRuntimeOutcome outcome,
                                      int32_t backend_error) noexcept {
   // The first outcome after a successful open describes the cause; later ones
   // (a reset request that follows a rate change) do not replace it.
   AudioRouteRuntimeOutcome expected = AudioRouteRuntimeOutcome::Healthy;
-  if (route_outcome_.compare_exchange_strong(expected, outcome, std::memory_order_acq_rel)) {
+  if (route_outcome_.compare_exchange_strong(expected, outcome)) {
     route_backend_error_.store(backend_error, std::memory_order_release);
   }
 }
 
+void ASIOAudioDriver::publishTerminalOutcome(AudioRouteRuntimeOutcome outcome) noexcept {
+  // Driver thread: the outcome is the terminal state. It is only published;
+  // the render path sees it and stops calling the host (nothing is drained or
+  // stopped from inside a driver callback). The sequentially consistent
+  // order pairs with the re-check in start().
+  publishOutcome(outcome, 0);
+  running_.store(false);
+}
+
 void ASIOAudioDriver::markTerminalFailure(int32_t backend_error) noexcept {
   publishOutcome(AudioRouteRuntimeOutcome::BackendFailure, backend_error);
-  running_.store(false, std::memory_order_release);
+  running_.store(false);
   clearCallback();
 }
 
@@ -802,29 +968,30 @@ void ASIOAudioDriver::clearCallback() noexcept {
 }
 
 void ASIOAudioDriver::onBufferSwitch(long index, ASIOBool) {
-  ASIOAudioDriver* driver = g_open_driver.load(std::memory_order_acquire);
-  if (driver != nullptr) {
+  const CallbackScope scope;
+  if (ASIOAudioDriver* driver = scope.driver()) {
     driver->renderBuffer(index, nullptr);
   }
 }
 
-ASIOTime* ASIOAudioDriver::onBufferSwitchTimeInfo(ASIOTime* time, long index, ASIOBool) {
-  ASIOAudioDriver* driver = g_open_driver.load(std::memory_order_acquire);
-  if (driver != nullptr) {
-    driver->renderBuffer(index, time);
+ASIOTime* ASIOAudioDriver::onBufferSwitchTimeInfo(ASIOTime* time_info, long index, ASIOBool) {
+  const CallbackScope scope;
+  if (ASIOAudioDriver* driver = scope.driver()) {
+    driver->renderBuffer(index, time_info);
   }
   return nullptr;
 }
 
 void ASIOAudioDriver::onSampleRateDidChange(ASIOSampleRate rate) {
-  ASIOAudioDriver* driver = g_open_driver.load(std::memory_order_acquire);
-  if (driver != nullptr) {
+  const CallbackScope scope;
+  if (ASIOAudioDriver* driver = scope.driver()) {
     driver->sampleRateChanged(rate);
   }
 }
 
 long ASIOAudioDriver::onAsioMessage(long selector, long value, void*, double*) {
-  ASIOAudioDriver* driver = g_open_driver.load(std::memory_order_acquire);
+  const CallbackScope scope;
+  ASIOAudioDriver* driver = scope.driver();
   return driver != nullptr ? driver->handleMessage(selector, value) : 0;
 }
 
@@ -835,12 +1002,13 @@ long ASIOAudioDriver::handleMessage(long selector, long value) noexcept {
     case kAsioSelectorSupported:
     case kAsioEngineVersion:
     case kAsioResetRequest:
-    case kAsioBufferSizeChange:
     case kAsioResyncRequest:
     case kAsioLatenciesChanged:
     case kAsioSupportsTimeInfo:
       return 1;
     default:
+      // Not kAsioBufferSizeChange: the backend cannot adopt a new size in
+      // place, so the driver must fall back to a reset request.
       return 0;
     }
   case kAsioEngineVersion:
@@ -848,11 +1016,12 @@ long ASIOAudioDriver::handleMessage(long selector, long value) noexcept {
   case kAsioSupportsTimeInfo:
     return 1;
   case kAsioResetRequest:
-    publishOutcome(AudioRouteRuntimeOutcome::FormatChanged, 0);
+    publishTerminalOutcome(AudioRouteRuntimeOutcome::FormatChanged);
     return 1;
   case kAsioBufferSizeChange:
-    publishOutcome(AudioRouteRuntimeOutcome::BufferSizeChanged, 0);
-    return 1;
+    limitSilence(value);
+    publishTerminalOutcome(AudioRouteRuntimeOutcome::BufferSizeChanged);
+    return 0;
   case kAsioResyncRequest:
     output_discontinuities_.fetch_add(1, std::memory_order_acq_rel);
     pending_discontinuity_.store(true, std::memory_order_release);
@@ -865,11 +1034,25 @@ long ASIOAudioDriver::handleMessage(long selector, long value) noexcept {
   }
 }
 
+void ASIOAudioDriver::limitSilence(long frames) noexcept {
+  // A driver that announces a new buffer size may already have shrunk its
+  // buffers: never write beyond the smaller size, and nothing at all when the
+  // announced size is not usable.
+  if (frames <= 0) {
+    silence_frames_.store(0, std::memory_order_release);
+    return;
+  }
+  const auto limit = static_cast<uint32_t>(frames);
+  uint32_t current = silence_frames_.load(std::memory_order_acquire);
+  while (limit < current && !silence_frames_.compare_exchange_weak(current, limit)) {
+  }
+}
+
 void ASIOAudioDriver::sampleRateChanged(double rate) noexcept {
   if (std::fabs(rate - static_cast<double>(sample_rate_)) < 0.5) {
     return;
   }
-  publishOutcome(AudioRouteRuntimeOutcome::SampleRateChanged, 0);
+  publishTerminalOutcome(AudioRouteRuntimeOutcome::SampleRateChanged);
 }
 
 uint64_t ASIOAudioDriver::hostTimeNanoseconds() const noexcept {
@@ -885,27 +1068,32 @@ uint64_t ASIOAudioDriver::hostTimeNanoseconds() const noexcept {
 }
 
 void ASIOAudioDriver::writeSilence(long index) noexcept {
+  const size_t frames = silence_frames_.load(std::memory_order_acquire);
   for (const OutputChannel& channel : channels_) {
-    std::memset(channel.buffers[index], 0,
-                static_cast<size_t>(driver_frames_) * channel.bytes_per_sample);
+    std::memset(channel.buffers[index], 0, frames * channel.bytes_per_sample);
   }
 }
 
-void ASIOAudioDriver::renderBuffer(long index, const ASIOTime* time) noexcept {
+void ASIOAudioDriver::renderBuffer(long index, const ASIOTime* time_info) noexcept {
   const FloatingPointModeGuard floating_point_guard;
   const uint64_t entry_nanoseconds = hostTimeNanoseconds();
   if (!render_ready_.load(std::memory_order_acquire) || (index != 0 && index != 1)) {
     return;
   }
 
+  // A route with a terminal outcome never reaches the host again, whether or
+  // not the host has noticed yet.
   using Lease = detail::RealtimeBorrowedTarget<IAudioCallback>::Lease;
-  Lease lease = stopping_.load(std::memory_order_acquire) ? Lease{} : callback_target_.tryAcquire();
+  const bool live =
+      !stopping_.load(std::memory_order_acquire) &&
+      route_outcome_.load(std::memory_order_acquire) == AudioRouteRuntimeOutcome::Healthy;
+  Lease lease = live ? callback_target_.tryAcquire() : Lease{};
   if (lease) {
     const bool position_valid =
-        time != nullptr && (time->timeInfo.flags & kSamplePositionValid) != 0;
+        time_info != nullptr && (time_info->timeInfo.flags & kSamplePositionValid) != 0;
     const uint64_t base_position =
-        position_valid ? (static_cast<uint64_t>(time->timeInfo.samplePosition.hi) << 32) |
-                             static_cast<uint64_t>(time->timeInfo.samplePosition.lo)
+        position_valid ? (static_cast<uint64_t>(time_info->timeInfo.samplePosition.hi) << 32) |
+                             static_cast<uint64_t>(time_info->timeInfo.samplePosition.lo)
                        : running_frames_;
     bool discontinuity = pending_discontinuity_.exchange(false, std::memory_order_acq_rel);
 

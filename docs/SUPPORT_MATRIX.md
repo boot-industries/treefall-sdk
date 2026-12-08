@@ -38,7 +38,16 @@ backend-specific conformance and real-device acceptance record.
   licensing step). The backend is output only and is exercised by fake-driver
   tests; no real ASIO driver or device has been run, so it is not
   release-supported. Its target is source-only and never enters install, export,
-  or manifest surfaces.
+  or manifest surfaces. Because the driver manager references the ASIO backend,
+  a tree configured with `TREEFALL_ENABLE_ASIO=ON` cannot produce an installable
+  package: `cmake --install` and packaging fail with an explicit error, and the
+  build-tree package export is not written. Install and package from a tree with
+  ASIO off.
+- ASIO enumeration reads the registry and never loads driver code. Asking for
+  one driver's info or capabilities probes it on demand on a worker thread,
+  bounded by a timeout, never while another ASIO driver is open, and the result
+  is not cached. One ASIO driver is open per process: a stopped holder
+  surrenders the slot to a newcomer, a running holder refuses it.
 - Linux exposes Dummy only; no production ALSA, JACK, or PipeWire provider is
   claimed.
 - `TREEFALL_ENABLE_AUDIO_CALLBACK_TIMING` defaults OFF. Timing diagnostics are

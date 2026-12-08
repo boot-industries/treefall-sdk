@@ -66,8 +66,9 @@ tests and runs under Wine, not from a Windows machine.
   with `TREEFALL_ASIO_SDK_PATH` builds `createASIOAudioDriver()` and lists
   `asio:<CLSID>` devices in the driver manager. It needs a separately supplied
   Steinberg ASIO SDK, is off by default, stays out of install, export and the
-  package manifest, and is covered by fake-driver tests only. With ASIO on,
-  CMake 3.26 or newer is required.
+  package manifest (a tree with ASIO on refuses `cmake --install`), and is
+  covered by fake-driver tests only. With ASIO on, CMake 3.26 or newer is
+  required.
 
 ### Changed
 
