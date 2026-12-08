@@ -399,11 +399,19 @@ channel maps, actual format, latency terms, and a detail string. Poll it on a
 control thread after an I/O failure; `InputUnavailable` and
 `OutputUnavailable` identify a distinct failed duplex endpoint.
 
-`setEndpointChangeCallback()` is notification-only. On CoreAudio it runs on an
-internal control worker, never the realtime audio callback or the CoreAudio
-property-listener thread. The callback may replace or unregister itself, or
+`setEndpointChangeCallback()` is notification-only. On CoreAudio and WASAPI it
+runs on an internal control worker, never the realtime audio callback or the
+system's property-listener or MMDevice notification thread. On Windows a burst
+of notifications (unplugging one device raises several) becomes one callback
+after a short quiet period. The callback may replace or unregister itself, or
 destroy the manager. It must arrange application-thread re-enumeration and
 must not perform realtime work.
+
+On Windows an active render endpoint stays listed when the system refuses to
+activate it (another application holds it, or its driver fails). Its channel
+count and rate come from the endpoint's stored device format when that is
+readable; otherwise the endpoint reports `FormatUnavailable` with no channels,
+rates or buffer sizes instead of guessed values.
 
 
 ---
