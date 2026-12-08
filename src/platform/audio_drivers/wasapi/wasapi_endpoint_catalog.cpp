@@ -32,6 +32,7 @@ WasapiEndpointFacts makeWasapiEndpointFacts(const WasapiEndpointReadings& readin
   facts.info.driverType = "WASAPI";
   facts.info.isDefaultDevice = readings.is_default;
   facts.default_period_frames = readings.default_period_frames;
+  facts.minimum_period_frames = readings.minimum_period_frames;
 
   WasapiFormatReading format;
   if (readings.mix_format.usable()) {
@@ -57,8 +58,14 @@ WasapiEndpointFacts makeWasapiEndpointFacts(const WasapiEndpointReadings& readin
 
 AudioEndpointCapabilities makeWasapiEndpointCapabilities(const WasapiEndpointFacts& facts) {
   if (facts.format_source != WasapiFormatSource::Unknown) {
-    return makeWasapiEndpointCapabilities(facts.info, facts.mix_sample_rate,
-                                          facts.default_period_frames);
+    // An engine that offers a shorter period than its default can open a
+    // low-latency stream at it, so buffer sizes down to that period are real.
+    const uint32_t smallest_period =
+        facts.minimum_period_frames != 0 &&
+                facts.minimum_period_frames < facts.default_period_frames
+            ? facts.minimum_period_frames
+            : facts.default_period_frames;
+    return makeWasapiEndpointCapabilities(facts.info, facts.mix_sample_rate, smallest_period);
   }
   AudioEndpointCapabilities endpoint;
   endpoint.device_id = facts.info.deviceId;
@@ -71,7 +78,7 @@ AudioEndpointCapabilities makeWasapiEndpointCapabilities(const WasapiEndpointFac
 
 AudioEndpointCapabilities makeWasapiEndpointCapabilities(const AudioDeviceInfo& info,
                                                          uint32_t mixSampleRate,
-                                                         uint32_t defaultPeriodFrames) {
+                                                         uint32_t smallestPeriodFrames) {
   AudioEndpointCapabilities endpoint;
   endpoint.device_id = info.deviceId;
   endpoint.display_name = info.name;
@@ -98,7 +105,7 @@ AudioEndpointCapabilities makeWasapiEndpointCapabilities(const AudioDeviceInfo& 
   endpoint.nominal_sample_rate = mixSampleRate;
 
   for (const uint32_t size : kSessionBufferSizes) {
-    if (size >= defaultPeriodFrames) {
+    if (size >= smallestPeriodFrames) {
       endpoint.supported_buffer_sizes.push_back(size);
     }
   }

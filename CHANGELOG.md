@@ -45,7 +45,10 @@ tests and runs under Wine, not from a Windows machine.
   that holds the request, when the engine offers one and no rate conversion is
   needed, and the render thread keeps two engine periods queued instead of the
   whole endpoint buffer. `actual_buffer_size` and the latency breakdown report
-  that queue. Otherwise the stream keeps the two-period buffer.
+  that queue. Otherwise the stream keeps the two-period buffer. Endpoint
+  capabilities offer buffer sizes down to the engine's shortest period when it
+  reports one below its default; before, nothing below the default period was
+  offered.
 - **Windows endpoint notifications.** `setEndpointChangeCallback()` works on
   Windows: device added, removed, state changed, default render device changed
   and device format changed are coalesced into one callback on an internal

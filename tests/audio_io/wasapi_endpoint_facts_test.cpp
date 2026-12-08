@@ -40,6 +40,32 @@ TEST(WasapiEndpointFactsTest, MixFormatSuppliesChannelsAndRate) {
   EXPECT_EQ(facts.info.supportedSampleRates, (std::vector<uint32_t>{48000}));
 }
 
+TEST(WasapiEndpointFactsTest, BufferSizesReachDownToTheShortestEnginePeriod) {
+  auto input = readings();
+  input.mix_format = {2, 48000};
+  input.default_period_frames = 480;
+
+  // No shorter period reported: nothing below the default period is offered.
+  EXPECT_EQ(makeWasapiEndpointCapabilities(makeWasapiEndpointFacts(input)).supported_buffer_sizes,
+            (std::vector<uint32_t>{512, 1024, 2048}));
+
+  // The engine offers 128-frame periods: a low-latency stream can open there.
+  input.minimum_period_frames = 128;
+  EXPECT_EQ(makeWasapiEndpointCapabilities(makeWasapiEndpointFacts(input)).supported_buffer_sizes,
+            (std::vector<uint32_t>{128, 256, 512, 1024, 2048}));
+  input.minimum_period_frames = 144;
+  EXPECT_EQ(makeWasapiEndpointCapabilities(makeWasapiEndpointFacts(input)).supported_buffer_sizes,
+            (std::vector<uint32_t>{256, 512, 1024, 2048}));
+
+  // A minimum that is not below the default changes nothing.
+  input.minimum_period_frames = 480;
+  EXPECT_EQ(makeWasapiEndpointCapabilities(makeWasapiEndpointFacts(input)).supported_buffer_sizes,
+            (std::vector<uint32_t>{512, 1024, 2048}));
+  input.minimum_period_frames = 960;
+  EXPECT_EQ(makeWasapiEndpointCapabilities(makeWasapiEndpointFacts(input)).supported_buffer_sizes,
+            (std::vector<uint32_t>{512, 1024, 2048}));
+}
+
 TEST(WasapiEndpointFactsTest, MixFormatWinsOverTheDeviceFormatProperty) {
   auto input = readings();
   input.mix_format = {6, 44100};

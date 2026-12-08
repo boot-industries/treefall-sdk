@@ -167,6 +167,7 @@ void readEnginePeriods(IAudioClient& client, const WAVEFORMATEX& mix_format,
       appendUnique(readings.buffer_sizes, default_frames);
       appendUnique(readings.buffer_sizes, maximum_frames);
       readings.default_period_frames = default_frames;
+      readings.minimum_period_frames = minimum_frames;
     }
   }
   if (readings.buffer_sizes.empty()) {

@@ -46,6 +46,9 @@ struct WasapiEndpointReadings {
   WasapiFormatReading device_format{};
   /// Default shared-mode engine period in frames, or 0 when unknown.
   uint32_t default_period_frames = 0;
+  /// Shortest shared-mode engine period `IAudioClient3` offers, in frames, or 0
+  /// when the endpoint has no `IAudioClient3` or did not report one.
+  uint32_t minimum_period_frames = 0;
   /// Sample rates the audio client confirmed. Empty when none were probed.
   std::vector<uint32_t> verified_sample_rates;
   /// Buffer sizes in frames the audio client reported. Empty when unknown.
@@ -60,6 +63,8 @@ struct WasapiEndpointFacts {
   uint32_t mix_sample_rate = 0;
   /// Default shared-mode engine period in frames, or 0 when unknown.
   uint32_t default_period_frames = 0;
+  /// Shortest shared-mode engine period, in frames, or 0 when unknown.
+  uint32_t minimum_period_frames = 0;
   /// Which source supplied the channel count and sample rate.
   WasapiFormatSource format_source = WasapiFormatSource::Unknown;
 };
@@ -77,16 +82,19 @@ WasapiEndpointFacts makeWasapiEndpointFacts(const WasapiEndpointReadings& readin
 ///
 /// `info.deviceId` is already the `wasapi:`-prefixed backend identifier. The
 /// shared-mode engine converts the sample rate, so the common session rates are
-/// offered together with the mix rate. Buffer sizes below the engine period are
-/// not offered; an empty list means every standard size is below the engine
-/// period, which hosts treat as unconstrained.
+/// offered together with the mix rate. `smallestPeriodFrames` is the shortest
+/// engine period a stream on the endpoint can open at. Buffer sizes below it
+/// are not offered; an empty list means every standard size is below it, which
+/// hosts treat as unconstrained.
 AudioEndpointCapabilities makeWasapiEndpointCapabilities(const AudioDeviceInfo& info,
                                                          uint32_t mixSampleRate,
-                                                         uint32_t defaultPeriodFrames);
+                                                         uint32_t smallestPeriodFrames);
 
 /// Projects endpoint facts onto the public capability record.
 ///
-/// Facts with a known format use the projection above. Unknown facts keep the
+/// Facts with a known format use the projection above, with the engine's
+/// shortest period when it offers one below its default (a low-latency stream
+/// can open at it) and its default period otherwise. Unknown facts keep the
 /// endpoint listed as an output with `FormatUnavailable`, with no channels,
 /// sample rates or buffer sizes and a zero nominal rate.
 AudioEndpointCapabilities makeWasapiEndpointCapabilities(const WasapiEndpointFacts& facts);
