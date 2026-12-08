@@ -389,6 +389,21 @@ if(WIN32 AND ORPHEUS_ENABLE_WASAPI)
     set_tests_properties(wasapi_driver_test PROPERTIES LABELS "extended;hardware")
 endif()
 
+# ASIO backend (Windows, optional, source-only). Fake IASIO drivers only: no
+# real-device evidence, and the target needs the separately supplied vendor SDK.
+if(WIN32 AND ORPHEUS_ENABLE_ASIO)
+    add_executable(asio_driver_test asio_driver_test.cpp)
+    target_link_libraries(asio_driver_test
+        PRIVATE orpheus_audio_driver_asio orpheus_audio_driver_manager
+                orpheus_test_rt_guard GTest::gtest GTest::gtest_main)
+    target_include_directories(asio_driver_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/include
+        ${CMAKE_SOURCE_DIR}/src/core
+        ${CMAKE_SOURCE_DIR}/src/platform/audio_drivers/asio)
+    add_test(NAME asio_driver_test COMMAND asio_driver_test)
+    set_tests_properties(asio_driver_test PROPERTIES LABELS "extended")
+endif()
+
 # Audio Driver Manager tests
 add_executable(driver_manager_test
     driver_manager_test.cpp
