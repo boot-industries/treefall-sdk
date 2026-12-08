@@ -1976,6 +1976,25 @@ TEST(WASAPIDriverTest, AClassicStreamKeepsItsWholeBufferQueued) {
   EXPECT_EQ(driver.stop(), SessionGraphError::OK);
 }
 
+TEST(WASAPIDriverTest, RealRuntimeRenderThreadRaisesItsPriorityAndRestoresIt) {
+  auto runtime = detail::createWASAPIRenderRuntime();
+  int baseline = THREAD_PRIORITY_ERROR_RETURN;
+  int after = THREAD_PRIORITY_ERROR_RETURN;
+  bool raised = false;
+  std::thread worker([&] {
+    baseline = GetThreadPriority(GetCurrentThread());
+    raised = runtime->enterRenderThread();
+    runtime->leaveRenderThread();
+    after = GetThreadPriority(GetCurrentThread());
+  });
+  worker.join();
+  // The scheduler service may be missing (it is a stub under Wine); the
+  // thread's own priority is then what the hook reports.
+  EXPECT_TRUE(raised);
+  ASSERT_NE(baseline, THREAD_PRIORITY_ERROR_RETURN);
+  EXPECT_EQ(after, baseline);
+}
+
 TEST(WASAPIDriverTest, RealRuntimeRenderThreadFlushesDenormalsAndRestoresTheThread) {
 #if ORPHEUS_TEST_HAS_MXCSR
   constexpr unsigned int kFlushBits = 0x8040u;

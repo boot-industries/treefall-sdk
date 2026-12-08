@@ -85,6 +85,11 @@ tests and runs under Wine, not from a Windows machine.
 - One render wake-up without the device's event refills the stream and keeps
   running; three in a row are a terminal failure. Before, one 2 s timeout ended
   the route.
+- The WASAPI render thread runs at time-critical priority and registers with
+  the multimedia class scheduler as "Pro Audio", and restores both on exit.
+  Before, it rendered at normal priority. A shared-mode buffer holds at least
+  two device periods (`IAudioClient::GetDevicePeriod`), so one late wake-up no
+  longer empties it.
 - The WASAPI runtime holds the multithreaded COM apartment for its lifetime
   instead of pairing `CoInitializeEx`/`CoUninitialize` across threads, and the
   render thread sets flush-to-zero and denormals-are-zero and restores its

@@ -476,17 +476,29 @@ public:
     saved_mxcsr_ = _mm_getcsr();
     _mm_setcsr(saved_mxcsr_ | kMxcsrFlushDenormals);
 #endif
+    // The thread's own priority first: it is what keeps the thread ahead of
+    // normal work where the multimedia class scheduler does nothing (its
+    // service can be disabled, and Wine's is a stub). Where the scheduler
+    // works it takes the priority over, and hands this one back on revert.
+    const HANDLE thread = GetCurrentThread();
+    saved_thread_priority_ = GetThreadPriority(thread);
+    thread_priority_raised_ = saved_thread_priority_ != THREAD_PRIORITY_ERROR_RETURN &&
+                              SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL) != 0;
     // "Pro Audio" is the multimedia class scheduler task for low-latency
     // audio: the thread runs at real-time priority, ahead of normal work.
     DWORD task_index = 0;
     mmcss_task_ = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task_index);
-    return mmcss_task_ != nullptr;
+    return mmcss_task_ != nullptr || thread_priority_raised_;
   }
 
   void leaveRenderThread() noexcept override {
     if (mmcss_task_ != nullptr) {
       AvRevertMmThreadCharacteristics(mmcss_task_);
       mmcss_task_ = nullptr;
+    }
+    if (thread_priority_raised_) {
+      SetThreadPriority(GetCurrentThread(), saved_thread_priority_);
+      thread_priority_raised_ = false;
     }
 #if ORPHEUS_WASAPI_HAS_MXCSR
     _mm_setcsr(saved_mxcsr_);
@@ -611,6 +623,9 @@ private:
   std::unique_ptr<detail::WasapiEndpointNotifier> notifier_;
   std::atomic<bool> default_moved_{false};
   std::atomic<int32_t> last_error_{0};
+  /// Render thread only: its priority before enterRenderThread raised it.
+  int saved_thread_priority_{0};
+  bool thread_priority_raised_{false};
   /// Render-thread state: touched only between enter and leave.
   HANDLE mmcss_task_{nullptr};
   bool render_com_initialized_{false};

@@ -106,9 +106,10 @@ public:
   virtual int32_t lastError() const noexcept = 0;
   /// Called on the render thread before its first wait. The Windows runtime
   /// joins the multithreaded apartment, turns on flush-to-zero and
-  /// denormals-are-zero, and registers the thread with MMCSS as "Pro Audio";
-  /// returns false when that registration fails (the thread then renders at
-  /// its default priority).
+  /// denormals-are-zero, raises the thread to time-critical priority and
+  /// registers it with MMCSS as "Pro Audio". Returns false when neither the
+  /// priority nor the registration took (the thread then renders at its
+  /// default priority).
   virtual bool enterRenderThread() noexcept = 0;
   /// Called on the render thread after its last block, on every exit path.
   virtual void leaveRenderThread() noexcept = 0;
