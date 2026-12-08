@@ -77,9 +77,10 @@ public:
 
   virtual SessionGraphError initialize(const AudioDriverConfig& requested,
                                        WASAPIResolvedFormat& resolved) = 0;
-  /// Queues silence for the free part of the stopped stream's endpoint buffer,
-  /// so the first wake finds a full period queued. `frames` receives the count.
-  virtual WASAPIRenderStatus prefillSilence(uint32_t& frames) noexcept = 0;
+  /// Queues silence in the stopped stream's endpoint buffer until
+  /// `target_frames` are queued (or the buffer is full), so the first wake
+  /// finds that much slack. `frames` receives the count written.
+  virtual WASAPIRenderStatus prefillSilence(uint32_t target_frames, uint32_t& frames) noexcept = 0;
   virtual WASAPIRenderStatus start() noexcept = 0;
   virtual void signalStop() noexcept = 0;
   virtual WASAPIRenderStatus wait() noexcept = 0;
@@ -190,6 +191,10 @@ private:
   /// Largest block handed to the callback: the requested buffer size, or the
   /// endpoint buffer when that is smaller.
   uint32_t chunk_frames_{0};
+  /// Frames the render thread keeps queued in the endpoint buffer: the whole
+  /// buffer, or two engine periods on a low-latency stream, whose endpoint
+  /// buffer is far longer than the latency it was opened for.
+  uint32_t fill_frames_{0};
   /// Frames written to the stream since start(). Set by start() before the
   /// worker launches, then owned by the worker.
   uint64_t frames_written_{0};

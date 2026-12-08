@@ -233,12 +233,15 @@ public:
     if (FAILED(client_->GetService(__uuidof(IAudioClock), reinterpret_cast<void**>(&clock_)))) {
       clock_ = nullptr;
     }
+    LARGE_INTEGER counter_frequency{};
     if (clock_ != nullptr &&
-        (FAILED(clock_->GetFrequency(&clock_frequency_)) || clock_frequency_ == 0)) {
+        (FAILED(clock_->GetFrequency(&clock_frequency_)) || clock_frequency_ == 0 ||
+         QueryPerformanceFrequency(&counter_frequency) == 0 || counter_frequency.QuadPart <= 0)) {
       clock_->Release();
       clock_ = nullptr;
       clock_frequency_ = 0;
     }
+    counter_frequency_ = clock_ != nullptr ? static_cast<uint64_t>(counter_frequency.QuadPart) : 0;
 
     event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (event_ == nullptr) {
@@ -288,7 +291,8 @@ public:
     return SessionGraphError::OK;
   }
 
-  detail::WASAPIRenderStatus prefillSilence(uint32_t& frames) noexcept override {
+  detail::WASAPIRenderStatus prefillSilence(uint32_t target_frames,
+                                            uint32_t& frames) noexcept override {
     frames = 0;
     if (client_ == nullptr || render_client_ == nullptr) {
       return detail::WASAPIRenderStatus::BackendFailure;
@@ -298,10 +302,11 @@ public:
     if (FAILED(result)) {
       return failureStatus(result);
     }
-    if (padding >= buffer_frames_) {
+    const UINT32 target = std::min<UINT32>(target_frames, buffer_frames_);
+    if (padding >= target) {
       return detail::WASAPIRenderStatus::Ready;
     }
-    const UINT32 free_frames = buffer_frames_ - padding;
+    const UINT32 free_frames = target - padding;
     BYTE* device_buffer = nullptr;
     result = render_client_->GetBuffer(free_frames, &device_buffer);
     if (FAILED(result)) {
@@ -435,17 +440,22 @@ public:
       return false;
     }
     UINT64 position = 0;
-    UINT64 counter_time = 0;
-    if (clock_->GetPosition(&position, &counter_time) != S_OK || counter_time == 0) {
+    UINT64 counter_stamp = 0;
+    LARGE_INTEGER counter{};
+    if (clock_->GetPosition(&position, &counter_stamp) != S_OK ||
+        QueryPerformanceCounter(&counter) == 0 || counter.QuadPart <= 0) {
       return false;
     }
-    // Position is in units of the clock frequency. Split the division so a
-    // long-running stream cannot overflow the intermediate product.
+    // Position is in units of the clock frequency. Split the divisions so a
+    // long-running stream or a long-running machine cannot overflow the
+    // intermediate products.
     played_frames = position / clock_frequency_ * stream_rate_ +
                     position % clock_frequency_ * stream_rate_ / clock_frequency_;
-    // IAudioClock reports the performance counter in 100-nanosecond units.
-    host_time_ns = counter_time * 100u;
-    return true;
+    const uint64_t ticks = static_cast<uint64_t>(counter.QuadPart);
+    const uint64_t now_ns = ticks / counter_frequency_ * 1'000'000'000ULL +
+                            ticks % counter_frequency_ * 1'000'000'000ULL / counter_frequency_;
+    host_time_ns = detail::wasapiClockHostTime(counter_stamp, now_ns);
+    return host_time_ns != 0;
   }
 
   bool defaultEndpointMoved() const noexcept override {
@@ -582,6 +592,8 @@ private:
   IAudioRenderClient* render_client_{nullptr};
   IAudioClock* clock_{nullptr};
   UINT64 clock_frequency_{0};
+  /// QueryPerformanceFrequency; zero when the device clock is unavailable.
+  uint64_t counter_frequency_{0};
   HANDLE event_{nullptr};
   bool float32_{false};
   UINT32 buffer_frames_{0};
@@ -726,6 +738,7 @@ SessionGraphError WASAPIAudioDriver::initialize(const AudioDriverConfig& request
   planar_pointers_.clear();
   output_lanes_.clear();
   chunk_frames_ = 0;
+  fill_frames_ = 0;
   resolved_ = {};
   initialized_.store(false, std::memory_order_release);
 
@@ -768,6 +781,16 @@ SessionGraphError WASAPIAudioDriver::initialize(const AudioDriverConfig& request
     // The callback never sees more than the host asked for; a larger endpoint
     // buffer is rendered in several blocks.
     chunk_frames = std::min<uint32_t>(requested.buffer_size, runtime_->bufferFrames());
+    // A low-latency stream keeps the same number of engine periods queued as
+    // a classic buffer holds: one being played and one of margin for a late
+    // wake. Filling its whole endpoint buffer would put back the latency the
+    // short period was opened to remove.
+    fill_frames_ = runtime_->bufferFrames();
+    if (resolved.low_latency && resolved.engine_period_frames != 0) {
+      fill_frames_ = static_cast<uint32_t>(std::min<uint64_t>(
+          fill_frames_, static_cast<uint64_t>(resolved.engine_period_frames) *
+                            static_cast<uint64_t>(detail::kWASAPIMinimumBufferPeriods)));
+    }
     const size_t channels = lanes.size();
     planar_storage_.assign(channels * chunk_frames, 0.0f);
     planar_pointers_.resize(channels);
@@ -838,7 +861,7 @@ SessionGraphError WASAPIAudioDriver::start(IAudioCallback* callback) {
   // buffer of slack, and makes the first block a period instead of the whole
   // endpoint buffer.
   uint32_t prefilled = 0;
-  auto start_result = runtime_->prefillSilence(prefilled);
+  auto start_result = runtime_->prefillSilence(fill_frames_, prefilled);
   if (start_result == detail::WASAPIRenderStatus::Ready) {
     start_result = runtime_->start();
   }
@@ -920,8 +943,7 @@ uint32_t WASAPIAudioDriver::getLatencySamples() const {
   if (!initialized_.load(std::memory_order_acquire) || !resolved_.stream_latency_frames) {
     return 0;
   }
-  const uint64_t total =
-      static_cast<uint64_t>(runtime_->bufferFrames()) + *resolved_.stream_latency_frames;
+  const uint64_t total = static_cast<uint64_t>(fill_frames_) + *resolved_.stream_latency_frames;
   return static_cast<uint32_t>(std::min<uint64_t>(total, std::numeric_limits<uint32_t>::max()));
 }
 
@@ -999,7 +1021,7 @@ AudioIoRouteState WASAPIAudioDriver::getAudioIoRouteState() const {
       resolved_.endpoint_id.empty() ? config_.output_device_id : resolved_.endpoint_id;
   state.active_output_channel_map = output_lanes_;
   state.actual_sample_rate = config_.sample_rate;
-  state.actual_buffer_size = runtime_->bufferFrames();
+  state.actual_buffer_size = fill_frames_;
   state.output_client_sample_rate = config_.sample_rate;
   state.output_physical_sample_rate = resolved_.device_sample_rate;
   state.resolved_output_channels = config_.num_outputs;
@@ -1017,7 +1039,7 @@ AudioIoRouteState WASAPIAudioDriver::getAudioIoRouteState() const {
     state.latency.output_safety_offset_frames = 0;
     state.latency.output_stream_frames = *resolved_.stream_latency_frames;
     state.latency.output_converter_frames = 0;
-    state.latency.callback_buffer_frames = runtime_->bufferFrames();
+    state.latency.callback_buffer_frames = fill_frames_;
     state.latency.aggregate_or_audio_unit_frames = 0;
     state.latency.complete = true;
   }
@@ -1179,6 +1201,10 @@ void WASAPIAudioDriver::audioLoop() noexcept {
       failure = detail::WASAPIRenderStatus::BackendFailure;
       break;
     }
+    // The queue already holds what this stream keeps queued.
+    if (padding >= fill_frames_) {
+      continue;
+    }
     // An empty buffer after a rendered block means the device played every
     // queued frame before this wake: it ran dry, so the output has a gap.
     if (rendered_block && padding == 0) {
@@ -1186,7 +1212,7 @@ void WASAPIAudioDriver::audioLoop() noexcept {
       recordOutputDiscontinuity();
     }
 
-    const uint32_t frames = buffer_frames - padding;
+    const uint32_t frames = fill_frames_ - padding;
     BYTE* device_buffer = nullptr;
     const auto acquire_result = runtime_->acquire(frames, device_buffer);
     if (acquire_result != detail::WASAPIRenderStatus::Ready) {
@@ -1244,6 +1270,7 @@ void WASAPIAudioDriver::cleanup() noexcept {
   planar_storage_.clear();
   output_lanes_.clear();
   chunk_frames_ = 0;
+  fill_frames_ = 0;
   resolved_ = {};
   initialized_.store(false, std::memory_order_release);
 }

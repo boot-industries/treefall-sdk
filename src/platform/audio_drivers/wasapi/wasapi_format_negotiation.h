@@ -68,6 +68,26 @@ constexpr uint32_t wasapiLowLatencyEnginePeriod(uint32_t requested_frames, uint3
   return static_cast<uint32_t>(period);
 }
 
+/// Host time, in nanoseconds, to pair with a device-clock position reading.
+///
+/// IAudioClock::GetPosition stamps its reading with the performance counter in
+/// 100-ns units; that stamp is when the position was true, which can be a
+/// device period before the call. It is used when it is plausible: not after
+/// `now_ns` (the performance counter read right after the call) and no more
+/// than a second before it. Anything else, a zero or a wrapped value from a
+/// clock that computes it wrongly, falls back to `now_ns`.
+constexpr uint64_t wasapiClockHostTime(uint64_t clock_stamp_100ns, uint64_t now_ns) noexcept {
+  constexpr uint64_t kMaximumStampAge = 1'000'000'000ULL;
+  constexpr uint64_t kLargestStamp = ~uint64_t{0} / 100u;
+  if (clock_stamp_100ns != 0 && clock_stamp_100ns <= kLargestStamp) {
+    const uint64_t stamp_ns = clock_stamp_100ns * 100u;
+    if (stamp_ns <= now_ns && now_ns - stamp_ns <= kMaximumStampAge) {
+      return stamp_ns;
+    }
+  }
+  return now_ns;
+}
+
 /// What IAudioClient::IsFormatSupported said about the requested format.
 enum class WASAPIFormatSupport : uint8_t {
   Exact,       ///< S_OK

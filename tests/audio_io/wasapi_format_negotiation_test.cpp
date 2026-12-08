@@ -80,6 +80,21 @@ TEST(WASAPIFormatNegotiationTest, LowLatencyIsDeclinedWhenItWouldNotShortenThePe
   EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(128, 480, 32, 256, 128), 0u);
 }
 
+TEST(WASAPIFormatNegotiationTest, ClockHostTimeUsesThePositionStampOnlyWhenItIsPlausible) {
+  constexpr uint64_t kNow = 500'000'000'000ULL;
+  // A stamp a few milliseconds old is when the position was true.
+  EXPECT_EQ(detail::wasapiClockHostTime(4'999'900'000ULL, kNow), 499'990'000'000ULL);
+  EXPECT_EQ(detail::wasapiClockHostTime(5'000'000'000ULL, kNow), kNow);
+  // Exactly one second old is still accepted; older is not.
+  EXPECT_EQ(detail::wasapiClockHostTime(4'990'000'000ULL, kNow), 499'000'000'000ULL);
+  EXPECT_EQ(detail::wasapiClockHostTime(4'989'999'999ULL, kNow), kNow);
+  // A stamp from the future, a zero, and a wrapped value fall back to now.
+  EXPECT_EQ(detail::wasapiClockHostTime(5'000'000'001ULL, kNow), kNow);
+  EXPECT_EQ(detail::wasapiClockHostTime(0, kNow), kNow);
+  EXPECT_EQ(detail::wasapiClockHostTime(18'446'652'336'353'632'616ULL, kNow), kNow);
+  EXPECT_EQ(detail::wasapiClockHostTime(~uint64_t{0} / 100u + 1u, kNow), kNow);
+}
+
 TEST(WASAPIFormatNegotiationTest, MatchingRateInitializesWithoutConversion) {
   const auto choice =
       detail::chooseWASAPIFormat(offer(detail::WASAPIFormatSupport::Exact, 48000, 48000));

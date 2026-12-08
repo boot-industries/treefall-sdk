@@ -73,6 +73,8 @@ public:
     resolved.stream_flags = choice.stream_flags;
     resolved.endpoint_id = endpoint_id;
     resolved.stream_latency_frames = stream_latency_frames;
+    resolved.engine_period_frames = engine_period_frames;
+    resolved.low_latency = low_latency;
     auto& shape = resolved.format_shape;
     shape.sample_rate = requested.sample_rate;
     shape.channels = device_channels;
@@ -101,11 +103,15 @@ public:
     return SessionGraphError::OK;
   }
 
-  detail::WASAPIRenderStatus prefillSilence(uint32_t& frames) noexcept override {
+  detail::WASAPIRenderStatus prefillSilence(uint32_t target_frames,
+                                            uint32_t& frames) noexcept override {
     ++prefill_calls;
     calls.emplace_back("prefill");
+    prefill_target.store(target_frames);
+    // Mirror the runtime: the stopped stream is empty, so the target is what
+    // gets queued, limited by the buffer.
     frames = prefill_status == detail::WASAPIRenderStatus::Ready
-                 ? prefill_frames.value_or(buffer_frames)
+                 ? std::min(target_frames, buffer_frames)
                  : 0;
     return prefill_status;
   }
@@ -287,8 +293,10 @@ public:
   uint32_t channel_mask{0};
   bool null_buffer{false};
   bool dirty_device_buffer{false};
-  /// Frames of silence the runtime queues before start; the whole buffer when unset.
-  std::optional<uint32_t> prefill_frames;
+  /// Engine period and stream kind the fake endpoint resolves to.
+  uint32_t engine_period_frames{0};
+  bool low_latency{false};
+  std::atomic<uint32_t> prefill_target{0};
   std::optional<uint32_t> stream_latency_frames;
   bool clock_valid{false};
   uint64_t clock_played_frames{0};
@@ -1909,6 +1917,73 @@ TEST(WASAPIDriverTest, RouteStateCarriesACompleteLatencyBreakdownOnlyWhenTheEngi
     EXPECT_EQ(driver.getLatencySamples(), 0u);
     EXPECT_FALSE(driver.getCapabilities().reports_hardware_latency);
   }
+}
+
+TEST(WASAPIDriverTest, ALowLatencyStreamKeepsTwoEnginePeriodsQueuedNotTheWholeBuffer) {
+  // A low-latency stream: a 128-frame engine period on a 1056-frame endpoint
+  // buffer. Filling the buffer would be 22 ms of latency at 48 kHz; two
+  // periods are 5.3 ms.
+  auto fake = std::make_unique<FakeRenderRuntime>();
+  auto* runtime = fake.get();
+  runtime->buffer_frames = 1056;
+  runtime->engine_period_frames = 128;
+  runtime->low_latency = true;
+  runtime->stream_latency_frames = 96;
+  // First wake: one period has played. Second: the queue is still at its
+  // level. Third: the device ran dry.
+  runtime->padding_sequence = {128, 256, 0};
+  runtime->resetWaits({detail::WASAPIRenderStatus::Ready, detail::WASAPIRenderStatus::Ready,
+                       detail::WASAPIRenderStatus::Ready});
+  WASAPIAudioDriver driver(std::move(fake));
+  auto config = validConfig();
+  config.buffer_size = 128;
+  ASSERT_EQ(driver.initialize(config), SessionGraphError::OK);
+
+  const auto state = driver.getAudioIoRouteState();
+  EXPECT_EQ(state.actual_buffer_size, 256u);
+  EXPECT_EQ(state.latency.callback_buffer_frames, std::optional<uint32_t>{256u});
+  EXPECT_EQ(driver.getLatencySamples(), 352u);
+  EXPECT_EQ(driver.getConfig().buffer_size, 128u);
+
+  CaptureCallback callback;
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  ASSERT_TRUE(runtime->waitForBlockedWait());
+  EXPECT_EQ(runtime->prefill_target.load(), 256u);
+  // Wake one tops the queue up by the period that played; wake two writes
+  // nothing; wake three refills both periods in two blocks and counts the gap.
+  ASSERT_EQ(callback.callback_count.load(), 3u);
+  EXPECT_EQ(callback.blocks[0].frames, 128u);
+  EXPECT_EQ(callback.blocks[0].position, 256u);
+  EXPECT_EQ(callback.blocks[1].frames, 128u);
+  EXPECT_EQ(callback.blocks[1].position, 384u);
+  EXPECT_TRUE(callback.blocks[1].discontinuity);
+  EXPECT_EQ(callback.blocks[2].frames, 128u);
+  EXPECT_EQ(callback.blocks[2].position, 512u);
+  EXPECT_FALSE(callback.blocks[2].discontinuity);
+  EXPECT_EQ(runtime->acquire_calls.load(), 2u);
+  EXPECT_EQ(runtime->acquired_frames.load(), 256u);
+  EXPECT_EQ(driver.getTelemetry().output_discontinuities, 1u);
+  EXPECT_EQ(driver.stop(), SessionGraphError::OK);
+}
+
+TEST(WASAPIDriverTest, AClassicStreamKeepsItsWholeBufferQueued) {
+  auto fake = std::make_unique<FakeRenderRuntime>();
+  auto* runtime = fake.get();
+  runtime->buffer_frames = 960;
+  runtime->engine_period_frames = 480;
+  runtime->resetWaits({detail::WASAPIRenderStatus::Ready});
+  WASAPIAudioDriver driver(std::move(fake));
+  auto config = validConfig();
+  config.buffer_size = 512;
+  ASSERT_EQ(driver.initialize(config), SessionGraphError::OK);
+  EXPECT_EQ(driver.getAudioIoRouteState().actual_buffer_size, 960u);
+
+  CaptureCallback callback;
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  ASSERT_TRUE(runtime->waitForBlockedWait());
+  EXPECT_EQ(runtime->prefill_target.load(), 960u);
+  EXPECT_EQ(runtime->acquired_frames.load(), 960u);
+  EXPECT_EQ(driver.stop(), SessionGraphError::OK);
 }
 
 TEST(WASAPIDriverTest, RealRuntimeRenderThreadFlushesDenormalsAndRestoresTheThread) {
