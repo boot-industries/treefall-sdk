@@ -377,6 +377,19 @@ set_tests_properties(
   abi_link
   PROPERTIES LABELS "extended;package")
 
+# A tree with the source-only ASIO backend refuses to install, so the fixtures
+# that install the package cannot run in it. They run in every default tree.
+if(WIN32 AND ORPHEUS_ENABLE_ASIO)
+  set_tests_properties(
+    cmake_find_package
+    cmake_package_runtime_consumer
+    cmake_audio_io_retired_enum_rejection
+    cmake_audio_io_retired_telemetry_field_rejection
+    cmake_private_session_header_rejection
+    cmake_time_point_constexpr_rejection
+    PROPERTIES DISABLED ON)
+endif()
+
 # On Linux with GCC + ASan, dlopen-ing sanitized shared libraries from the
 # (unsanitized) abi_link host aborts with "ASan runtime does not come first in
 # initial library list" unless the runtime is preloaded. Mirror of the macOS
