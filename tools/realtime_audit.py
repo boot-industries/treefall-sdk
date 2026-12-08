@@ -301,6 +301,7 @@ _ROUTING = "src/core/routing/routing_matrix.cpp"
 _METER_STATE = "src/core/routing/routing_meter_state.cpp"
 _CLIP_SOURCE = "src/core/transport/clip_source.cpp"
 _COREAUDIO = "src/platform/audio_drivers/coreaudio/coreaudio_driver.cpp"
+_ASIO = "src/platform/audio_drivers/asio/asio_driver.cpp"
 _GAIN_SMOOTHER_H = "src/core/routing/gain_smoother.h"
 
 
@@ -319,6 +320,28 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
             "src/platform/audio_drivers/wasapi/wasapi_driver.cpp",
             "WASAPIAudioDriver",
             ("audioLoop", "renderChunk", "recordOutputDiscontinuity"),
+        ),
+        TargetRow(
+            "ASIO driver callback {name}",
+            _ASIO,
+            "ASIOAudioDriver",
+            (
+                "onBufferSwitch",
+                "onBufferSwitchTimeInfo",
+                "onSampleRateDidChange",
+                "onAsioMessage",
+                "renderBuffer",
+                "writeSilence",
+                "handleMessage",
+                "sampleRateChanged",
+                "hostTimeNanoseconds",
+            ),
+        ),
+        TargetRow(
+            "ASIO sample conversion {name}",
+            _ASIO,
+            None,
+            ("clampUnit", "quantize", "convertChannel"),
         ),
         TargetRow(
             "CoreAudio callback helper {name}",

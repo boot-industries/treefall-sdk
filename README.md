@@ -445,8 +445,9 @@ The Treefall SDK provides deterministic session/transport control for profession
   `TREEFALL_SNDFILE_PROVIDER=Auto|SndFile|PkgConfig|None` CMake choice resolves
   one imported provider target; `None` builds dependency-free stubs and raw
   producer paths never enter installed exports.
-- **Platform drivers** – CoreAudio (supported), Dummy (supported); WASAPI and
-  Linux device backends are not yet release-supported
+- **Platform drivers** – CoreAudio (supported), Dummy (supported); WASAPI, the
+  optional source-only ASIO output backend (separately supplied vendor SDK,
+  fake-driver tests only) and Linux device backends are not yet release-supported
 - **Offline render-to-disk** – Call public transport `processAudio` synchronously,
   then interleave/write after each call returns. The
   [installed offline recipe](examples/offline_renderer/README.md) uses no device,

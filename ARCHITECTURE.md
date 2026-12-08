@@ -691,7 +691,7 @@ Treefall SDK has been extended with six major features for professional workflow
 **Platform Support:**
 
 - ✅ macOS: Full CoreAudio support
-- ⚠️ Windows: WASAPI/ASIO stubs (planned v1.1)
+- ⚠️ Windows: WASAPI shared-mode and an optional source-only ASIO output backend; neither is release-supported (see `docs/SUPPORT_MATRIX.md`)
 - ⚠️ Linux: ALSA stubs (planned v1.1)
 
 **Files:** `include/orpheus/audio_driver_manager.h`

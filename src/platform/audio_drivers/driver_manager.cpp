@@ -9,6 +9,9 @@
 #include "wasapi/wasapi_endpoint_monitor.h"
 #include "wasapi/wasapi_text.h"
 #endif
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_ASIO)
+#include "asio/asio_catalog.h"
+#endif
 
 #include <orpheus/audio_driver.h>
 #include <orpheus/audio_driver_manager.h>
@@ -381,6 +384,11 @@ std::vector<AudioDeviceInfo> AudioDriverManager::enumerateDevices() {
   devices.insert(devices.end(), linux_devices.begin(), linux_devices.end());
 #endif
 
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_ASIO)
+  auto asio_devices = detail::asioDeviceInfos();
+  devices.insert(devices.end(), asio_devices.begin(), asio_devices.end());
+#endif
+
   return devices;
 }
 
@@ -406,6 +414,12 @@ std::optional<AudioDeviceInfo> AudioDriverManager::getDeviceInfo(const std::stri
     if (device.deviceId == device_id) {
       return device;
     }
+  }
+#endif
+
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_ASIO)
+  if (device_id.rfind("asio:", 0) == 0) {
+    return detail::asioDeviceInfo(device_id);
   }
 #endif
 
@@ -542,6 +556,11 @@ std::vector<AudioEndpointCapabilities> AudioDriverManager::enumerateEndpointCapa
     endpoints.push_back(detail::makeWasapiEndpointCapabilities(facts));
   }
 #endif
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_ASIO)
+  for (auto& asio_endpoint : detail::asioEndpointCapabilities()) {
+    endpoints.push_back(std::move(asio_endpoint));
+  }
+#endif
   return endpoints;
 }
 
@@ -553,6 +572,11 @@ AudioDriverManager::getEndpointCapabilities(const std::string& deviceId) {
       return detail::makeWasapiEndpointCapabilities(*facts);
     }
     return std::nullopt;
+  }
+#endif
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_ASIO)
+  if (deviceId.rfind("asio:", 0) == 0) {
+    return detail::asioEndpointCapabilitiesFor(deviceId);
   }
 #endif
   for (auto& endpoint : enumerateEndpointCapabilities()) {
@@ -995,6 +1019,12 @@ AudioDriverManager::createDriverForDevice(const std::string& device_id) {
 #if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
   if (device_id.rfind("wasapi:", 0) == 0) {
     return createWASAPIAudioDriver();
+  }
+#endif
+
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_ASIO)
+  if (device_id.rfind("asio:", 0) == 0) {
+    return createASIOAudioDriver();
   }
 #endif
 
