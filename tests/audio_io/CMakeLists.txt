@@ -397,6 +397,7 @@ add_executable(driver_manager_test
     coreaudio_endpoint_monitor_test.cpp
     coreaudio_endpoint_catalog_test.cpp
     wasapi_endpoint_catalog_test.cpp
+    wasapi_endpoint_facts_test.cpp
 )
 
 target_link_libraries(driver_manager_test
