@@ -267,7 +267,8 @@ struct AudioIoTelemetry {
   /// in the device's own timeline (CoreAudio: a valid device sample position
   /// that differs from the position following the previous block; WASAPI: a
   /// render wake-up that found the device buffer empty after the first block,
-  /// meaning the device played every queued frame; a full buffer never counts).
+  /// meaning the device played every queued frame; a full buffer never counts;
+  /// ASIO: a `kAsioResyncRequest` message from the driver).
   /// The first block after start() never counts. Not reset by initialize().
   uint64_t output_discontinuities = 0;
 };
@@ -448,6 +449,15 @@ ORPHEUS_API std::unique_ptr<IAudioDriver> createCoreAudioDriver();
 #ifdef _WIN32
 /// Factory function for shared-mode WASAPI driver.
 ORPHEUS_API std::unique_ptr<IAudioDriver> createWASAPIAudioDriver();
+
+/// Factory function for the ASIO output driver.
+///
+/// Defined only in builds configured with `TREEFALL_ENABLE_ASIO` and a
+/// separately supplied Steinberg ASIO SDK (`TREEFALL_ASIO_SDK_PATH`); the
+/// installed package never contains it, so calling it from a package consumer
+/// does not link. Device ids are `asio:<driver CLSID>`. Output only; the driver
+/// is source-only and has no real-device acceptance evidence.
+ORPHEUS_API std::unique_ptr<IAudioDriver> createASIOAudioDriver();
 #endif
 
 } // namespace orpheus
