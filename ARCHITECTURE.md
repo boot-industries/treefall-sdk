@@ -115,10 +115,14 @@ Still open: the device and host clocks are only carried, never correlated with
 each other, with `AudioLatencyBreakdown`, or with presentation time. The epoch
 counts backend-reported discontinuities only; route changes, clip seeks and
 loops, and transport segments do not advance it. `TimePoint` still carries no
-rate, origin or epoch. Backend coverage differs: CoreAudio supplies device
-position and host time when the HAL timestamp is valid, the dummy driver
-supplies both, and WASAPI shared mode supplies neither but does report
-discontinuities. ShmUI and child apps must still consume these fields.
+rate, origin or epoch. Backend coverage differs, and so does the reference
+point: CoreAudio supplies device position and host time when the HAL timestamp
+is valid; the dummy driver supplies both; WASAPI supplies the stream position
+(frames written since start) and, when the endpoint's device clock gives a
+reading, the host time at which that clock reaches the block; the optional ASIO
+backend supplies the driver's sample position when the driver marks it valid
+and the host time of its buffer switch. ShmUI and child apps must still consume
+these fields.
 
 ### Atomic observation publication
 

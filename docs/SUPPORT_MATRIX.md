@@ -43,9 +43,10 @@ backend-specific conformance and real-device acceptance record.
   claimed.
 - `TREEFALL_ENABLE_AUDIO_CALLBACK_TIMING` defaults OFF. Timing diagnostics are
   compiled and executed only when explicitly enabled and a monitor is attached.
-- WASAPI accepts only the requested output-channel count. A mix/closest format
-  with another count returns `InvalidParameter` rather than silently changing
-  the request.
+- WASAPI opens the endpoint at its own shared-mode channel count and writes the
+  host's channels to the lanes the output map names (any distinct lanes); the
+  other lanes carry silence. A lane the endpoint does not have returns
+  `InvalidParameter`: nothing is folded down or remixed to make a request fit.
 
 ## Required toolchain combinations
 
