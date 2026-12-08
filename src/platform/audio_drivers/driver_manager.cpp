@@ -4,6 +4,14 @@
 #if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
 #include "coreaudio/coreaudio_endpoint_monitor.h"
 #endif
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
+#include "wasapi/wasapi_device_format.h"
+#include "wasapi/wasapi_endpoint_monitor.h"
+#include "wasapi/wasapi_text.h"
+#endif
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_ASIO)
+#include "asio/asio_catalog.h"
+#endif
 
 #include <orpheus/audio_driver.h>
 #include <orpheus/audio_driver_manager.h>
@@ -13,8 +21,11 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
+#include <cstring>
 #include <cwchar>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <thread>
 #include <utility>
@@ -34,6 +45,7 @@
 #include <audioclient.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <mmdeviceapi.h>
+#include <objbase.h>
 #endif
 
 namespace orpheus {
@@ -49,33 +61,168 @@ bool isBufferSizeSupported(const std::vector<uint32_t>& supported, uint32_t size
 }
 
 #if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
-std::string wideToUtf8(const wchar_t* value) {
-  if (value == nullptr || *value == L'\0') {
-    return {};
+// Holds the multithreaded apartment for the lifetime of the object. The caller
+// may be a thread that never initialized COM or one in a single-threaded
+// apartment (a JUCE host), so enumeration never pairs CoInitializeEx with
+// CoUninitialize on that thread: it keeps the MTA alive and uses it directly.
+class ScopedMtaUsage {
+public:
+  ScopedMtaUsage() {
+    if (FAILED(CoIncrementMTAUsage(&m_cookie))) {
+      m_cookie = nullptr;
+    }
   }
-  const int size =
-      WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, -1, nullptr, 0, nullptr, nullptr);
-  if (size <= 1) {
-    return {};
+  ~ScopedMtaUsage() {
+    if (m_cookie != nullptr) {
+      CoDecrementMTAUsage(m_cookie);
+    }
   }
-  std::string result(static_cast<size_t>(size), '\0');
-  WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, -1, result.data(), size, nullptr,
-                      nullptr);
-  result.pop_back();
-  return result;
-}
+  ScopedMtaUsage(const ScopedMtaUsage&) = delete;
+  ScopedMtaUsage& operator=(const ScopedMtaUsage&) = delete;
 
-template <typename T> void releaseCom(T*& object) {
-  if (object != nullptr) {
+  bool held() const {
+    return m_cookie != nullptr;
+  }
+
+private:
+  CO_MTA_USAGE_COOKIE m_cookie{nullptr};
+};
+
+template <typename T> struct ComRelease {
+  void operator()(T* object) const noexcept {
     object->Release();
-    object = nullptr;
+  }
+};
+template <typename T> using ComPtr = std::unique_ptr<T, ComRelease<T>>;
+
+struct CoTaskMemRelease {
+  void operator()(void* memory) const noexcept {
+    CoTaskMemFree(memory);
+  }
+};
+template <typename T> using CoTaskMemPtr = std::unique_ptr<T, CoTaskMemRelease>;
+
+detail::WasapiFormatReading readFormat(const WAVEFORMATEX& format) {
+  return {static_cast<uint32_t>(format.nChannels), static_cast<uint32_t>(format.nSamplesPerSec)};
+}
+
+// The shared-mode device format the endpoint stores. It is readable without
+// activating the endpoint, so it survives an endpoint another application
+// holds or a driver that refuses activation.
+detail::WasapiFormatReading readDeviceFormatProperty(IPropertyStore& properties) {
+  detail::WasapiFormatReading reading;
+  PROPVARIANT value;
+  PropVariantInit(&value);
+  if (SUCCEEDED(properties.GetValue(detail::kWasapiDeviceFormatKey, &value)) &&
+      value.vt == VT_BLOB && value.blob.cbSize >= sizeof(WAVEFORMATEX) &&
+      value.blob.pBlobData != nullptr) {
+    WAVEFORMATEX format;
+    std::memcpy(&format, value.blob.pBlobData, sizeof(format));
+    reading = readFormat(format);
+  }
+  PropVariantClear(&value);
+  return reading;
+}
+
+// The engine's shared-mode periods for the endpoint's mix format. IAudioClient3
+// reports the default and the shortest period it can run at; an endpoint
+// without it has the one default period.
+void readEnginePeriods(IAudioClient& client, const WAVEFORMATEX& mix_format,
+                       detail::WasapiEndpointReadings& readings) {
+  IAudioClient3* raw_client3 = nullptr;
+  if (SUCCEEDED(
+          client.QueryInterface(__uuidof(IAudioClient3), reinterpret_cast<void**>(&raw_client3))) &&
+      raw_client3 != nullptr) {
+    const ComPtr<IAudioClient3> client3(raw_client3);
+    UINT32 default_frames = 0;
+    UINT32 fundamental_frames = 0;
+    UINT32 minimum_frames = 0;
+    UINT32 maximum_frames = 0;
+    if (SUCCEEDED(client3->GetSharedModeEnginePeriod(
+            &mix_format, &default_frames, &fundamental_frames, &minimum_frames, &maximum_frames))) {
+      readings.default_period_frames = default_frames;
+      readings.minimum_period_frames = minimum_frames;
+    }
+  }
+  if (readings.default_period_frames == 0) {
+    REFERENCE_TIME default_period = 0;
+    REFERENCE_TIME minimum_period = 0;
+    if (SUCCEEDED(client.GetDevicePeriod(&default_period, &minimum_period)) && default_period > 0) {
+      readings.default_period_frames = static_cast<uint32_t>(
+          (static_cast<uint64_t>(default_period) * mix_format.nSamplesPerSec) / 10'000'000ULL);
+    }
   }
 }
 
-void appendUnique(std::vector<uint32_t>& values, uint32_t value) {
-  if (value > 0 && std::find(values.begin(), values.end(), value) == values.end()) {
-    values.push_back(value);
+// Reads what is readable about one render endpoint. Only an endpoint with no
+// readable id is dropped: a refused activation or mix format leaves the
+// endpoint listed with whatever the property store could still supply.
+std::optional<detail::WasapiEndpointFacts> readEndpointFacts(IMMDevice& device,
+                                                             const wchar_t* default_id) {
+  wchar_t* raw_id = nullptr;
+  if (FAILED(device.GetId(&raw_id))) {
+    return std::nullopt;
   }
+  const CoTaskMemPtr<wchar_t> id(raw_id);
+  detail::WasapiEndpointReadings readings;
+  readings.endpoint_id = detail::wasapiWideToUtf8(id.get());
+  if (readings.endpoint_id.empty()) {
+    return std::nullopt;
+  }
+  readings.is_default = default_id != nullptr && std::wcscmp(id.get(), default_id) == 0;
+
+  IPropertyStore* raw_properties = nullptr;
+  if (SUCCEEDED(device.OpenPropertyStore(STGM_READ, &raw_properties)) &&
+      raw_properties != nullptr) {
+    const ComPtr<IPropertyStore> properties(raw_properties);
+    PROPVARIANT name;
+    PropVariantInit(&name);
+    if (SUCCEEDED(properties->GetValue(PKEY_Device_FriendlyName, &name)) && name.vt == VT_LPWSTR) {
+      readings.friendly_name = detail::wasapiWideToUtf8(name.pwszVal);
+    }
+    PropVariantClear(&name);
+    readings.device_format = readDeviceFormatProperty(*properties);
+  }
+
+  IAudioClient* raw_client = nullptr;
+  if (SUCCEEDED(device.Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                                reinterpret_cast<void**>(&raw_client))) &&
+      raw_client != nullptr) {
+    const ComPtr<IAudioClient> client(raw_client);
+    WAVEFORMATEX* raw_mix_format = nullptr;
+    if (SUCCEEDED(client->GetMixFormat(&raw_mix_format)) && raw_mix_format != nullptr) {
+      const CoTaskMemPtr<WAVEFORMATEX> mix_format(raw_mix_format);
+      readings.mix_format = readFormat(*mix_format);
+      if (readings.mix_format.usable()) {
+        readEnginePeriods(*client, *mix_format, readings);
+      }
+    }
+  }
+  return detail::makeWasapiEndpointFacts(readings);
+}
+
+ComPtr<IMMDeviceEnumerator> createDeviceEnumerator() {
+  IMMDeviceEnumerator* enumerator = nullptr;
+  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                              __uuidof(IMMDeviceEnumerator),
+                              reinterpret_cast<void**>(&enumerator)))) {
+    return nullptr;
+  }
+  return ComPtr<IMMDeviceEnumerator>(enumerator);
+}
+
+CoTaskMemPtr<wchar_t> readDefaultRenderId(IMMDeviceEnumerator& enumerator) {
+  IMMDevice* raw_device = nullptr;
+  if (FAILED(enumerator.GetDefaultAudioEndpoint(eRender, eConsole, &raw_device)) ||
+      raw_device == nullptr) {
+    return nullptr;
+  }
+  const ComPtr<IMMDevice> device(raw_device);
+  wchar_t* id = nullptr;
+  if (FAILED(device->GetId(&id))) {
+    return nullptr;
+  }
+  return CoTaskMemPtr<wchar_t>(id);
 }
 #endif
 
@@ -87,11 +234,17 @@ public:
 #if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
   using EndpointMonitorFactory = std::function<std::unique_ptr<CoreAudioEndpointMonitor>()>;
 #endif
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
+  using WasapiEndpointMonitorFactory = std::function<std::unique_ptr<WasapiEndpointMonitor>()>;
+#endif
 
   AudioDriverManager();
   explicit AudioDriverManager(DriverFactory factory);
 #if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
   AudioDriverManager(DriverFactory factory, EndpointMonitorFactory endpoint_monitor_factory);
+#endif
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
+  AudioDriverManager(DriverFactory factory, WasapiEndpointMonitorFactory endpoint_monitor_factory);
 #endif
   ~AudioDriverManager() override;
 
@@ -113,6 +266,8 @@ private:
   std::vector<AudioDeviceInfo> enumerateCoreAudioDevices();
   std::vector<AudioDeviceInfo> enumerateWindowsDevices();
   std::vector<detail::WasapiEndpointFacts> enumerateWindowsEndpointFacts();
+  std::optional<detail::WasapiEndpointFacts>
+  lookupWindowsEndpointFacts(const std::string& device_id);
   std::vector<AudioDeviceInfo> enumerateLinuxDevices();
   std::vector<AudioEndpointCapabilities> enumerateCoreAudioEndpointCapabilities();
   AudioDeviceInfo getDummyDeviceInfo();
@@ -120,6 +275,10 @@ private:
 #if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
   EndpointMonitorFactory m_endpointMonitorFactory{&createCoreAudioEndpointMonitor};
   std::unique_ptr<CoreAudioEndpointMonitor> m_endpointMonitor;
+#endif
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
+  WasapiEndpointMonitorFactory m_endpointMonitorFactory{&createWasapiEndpointMonitor};
+  std::unique_ptr<WasapiEndpointMonitor> m_endpointMonitor;
 #endif
 
   std::unique_ptr<IAudioDriver> m_activeDriver;
@@ -145,9 +304,18 @@ AudioDriverManager::AudioDriverManager(DriverFactory factory,
     : m_endpointMonitorFactory(std::move(endpoint_monitor_factory)),
       m_driverFactory(std::move(factory)) {}
 #endif
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
+AudioDriverManager::AudioDriverManager(DriverFactory factory,
+                                       WasapiEndpointMonitorFactory endpoint_monitor_factory)
+    : m_endpointMonitorFactory(std::move(endpoint_monitor_factory)),
+      m_driverFactory(std::move(factory)) {}
+#endif
 
 AudioDriverManager::~AudioDriverManager() {
 #if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
+  m_endpointMonitor.reset();
+#endif
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
   m_endpointMonitor.reset();
 #endif
   std::lock_guard<std::mutex> transition_lock(m_transitionMutex);
@@ -183,6 +351,11 @@ std::vector<AudioDeviceInfo> AudioDriverManager::enumerateDevices() {
   devices.insert(devices.end(), linux_devices.begin(), linux_devices.end());
 #endif
 
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_ASIO)
+  auto asio_devices = detail::asioDeviceInfos();
+  devices.insert(devices.end(), asio_devices.begin(), asio_devices.end());
+#endif
+
   return devices;
 }
 
@@ -198,9 +371,9 @@ std::optional<AudioDeviceInfo> AudioDriverManager::getDeviceInfo(const std::stri
     }
   }
 #elif defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
-  for (const auto& device : enumerateWindowsDevices()) {
-    if (device.deviceId == device_id) {
-      return device;
+  if (device_id.rfind("wasapi:", 0) == 0) {
+    if (auto facts = lookupWindowsEndpointFacts(device_id)) {
+      return std::move(facts->info);
     }
   }
 #elif defined(__linux__)
@@ -208,6 +381,12 @@ std::optional<AudioDeviceInfo> AudioDriverManager::getDeviceInfo(const std::stri
     if (device.deviceId == device_id) {
       return device;
     }
+  }
+#endif
+
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_ASIO)
+  if (device_id.rfind("asio:", 0) == 0) {
+    return detail::asioDeviceInfo(device_id);
   }
 #endif
 
@@ -222,18 +401,36 @@ SessionGraphError AudioDriverManager::setActiveDevice(const std::string& device_
     std::lock_guard<std::mutex> transition_lock(m_transitionMutex);
     try {
       // Enumeration and backend calls may block or reenter state getters.
-      const auto device_info = getDeviceInfo(device_id);
+      std::optional<AudioDeviceInfo> device_info;
+      bool driver_checks_format = false;
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_ASIO)
+      if (device_id.rfind("asio:", 0) == 0) {
+        auto lookup = detail::lookupASIODevice(device_id);
+        device_info = std::move(lookup.info);
+        // A driver that cannot be probed because another ASIO driver is open
+        // (the active one, for a switch) has no facts yet; its own
+        // initialize() checks the rate exactly and resolves the buffer size.
+        driver_checks_format = lookup.state == detail::ASIOProbeState::Unprobed;
+      } else {
+        device_info = getDeviceInfo(device_id);
+      }
+#else
+      device_info = getDeviceInfo(device_id);
+#endif
       if (!device_info.has_value() ||
-          !isSampleRateSupported(device_info->supportedSampleRates, sample_rate) ||
-          !isBufferSizeSupported(device_info->supportedBufferSizes, buffer_size)) {
+          (!driver_checks_format &&
+           (!isSampleRateSupported(device_info->supportedSampleRates, sample_rate) ||
+            !isBufferSizeSupported(device_info->supportedBufferSizes, buffer_size)))) {
         return SessionGraphError::InvalidParameter;
       }
 
       std::string candidate_device_id = device_id;
       IAudioDriver* old_driver;
+      [[maybe_unused]] std::string old_device_id;
       {
         std::lock_guard<std::mutex> state_lock(m_mutex);
         old_driver = m_activeDriver.get();
+        old_device_id = m_currentDeviceId;
         notification = m_deviceChangeCallback;
       }
       // The transition lock keeps the manager's old driver owned and published
@@ -254,8 +451,30 @@ SessionGraphError AudioDriverManager::setActiveDevice(const std::string& device_
       if (!candidate) {
         return SessionGraphError::InternalError;
       }
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_ASIO)
+      // Only one ASIO driver can be open per process, and a driver cannot be
+      // opened twice. Switching ASIO device, or changing rate or buffer size
+      // on the same driver, therefore stops the active ASIO driver first (an
+      // audible gap) and lets the candidate take over its slot. When the
+      // candidate fails, the previous route is initialised again (open but
+      // stopped; the host starts it); when that fails too the previous driver
+      // reports the loss in its route state. Nothing else is ever torn down.
+      std::optional<AudioDriverConfig> previous_route;
+      if (old_driver && device_id.rfind("asio:", 0) == 0 && old_device_id.rfind("asio:", 0) == 0) {
+        previous_route = old_driver->getConfig();
+        const SessionGraphError stop_result = old_driver->stop();
+        if (stop_result != SessionGraphError::OK) {
+          return stop_result;
+        }
+      }
+#endif
       const SessionGraphError init_result = candidate->initialize(config);
       if (init_result != SessionGraphError::OK) {
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_ASIO)
+        if (previous_route && old_driver->getAudioIoRouteState().active_output_device_id.empty()) {
+          (void)old_driver->initialize(*previous_route);
+        }
+#endif
         return init_result;
       }
       const auto& candidate_config = candidate->getConfig();
@@ -341,8 +560,12 @@ std::vector<AudioEndpointCapabilities> AudioDriverManager::enumerateEndpointCapa
 #endif
 #if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
   for (const auto& facts : enumerateWindowsEndpointFacts()) {
-    endpoints.push_back(detail::makeWasapiEndpointCapabilities(facts.info, facts.mix_sample_rate,
-                                                               facts.default_period_frames));
+    endpoints.push_back(detail::makeWasapiEndpointCapabilities(facts));
+  }
+#endif
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_ASIO)
+  for (auto& asio_endpoint : detail::asioEndpointCapabilities()) {
+    endpoints.push_back(std::move(asio_endpoint));
   }
 #endif
   return endpoints;
@@ -352,13 +575,15 @@ std::optional<AudioEndpointCapabilities>
 AudioDriverManager::getEndpointCapabilities(const std::string& deviceId) {
 #if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
   if (deviceId.rfind("wasapi:", 0) == 0) {
-    for (const auto& facts : enumerateWindowsEndpointFacts()) {
-      if (facts.info.deviceId == deviceId) {
-        return detail::makeWasapiEndpointCapabilities(facts.info, facts.mix_sample_rate,
-                                                      facts.default_period_frames);
-      }
+    if (const auto facts = lookupWindowsEndpointFacts(deviceId)) {
+      return detail::makeWasapiEndpointCapabilities(*facts);
     }
     return std::nullopt;
+  }
+#endif
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_ASIO)
+  if (deviceId.rfind("asio:", 0) == 0) {
+    return detail::asioEndpointCapabilitiesFor(deviceId);
   }
 #endif
   for (auto& endpoint : enumerateEndpointCapabilities()) {
@@ -372,6 +597,20 @@ AudioDriverManager::getEndpointCapabilities(const std::string& deviceId) {
 void AudioDriverManager::setEndpointChangeCallback(std::function<void()> callback) {
 #if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
   CoreAudioEndpointMonitor* monitor = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_endpointMonitor) {
+      m_endpointMonitor = m_endpointMonitorFactory();
+    }
+    monitor = m_endpointMonitor.get();
+  }
+  // Replacing or clearing the callback may stop and join the monitor worker.
+  // A callback in flight on that worker may call back into this manager, so
+  // the join must not run under m_mutex. The monitor serializes itself, and
+  // the pointer stays valid until this manager is destroyed.
+  monitor->setCallback(std::move(callback));
+#elif defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
+  WasapiEndpointMonitor* monitor = nullptr;
   {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (!m_endpointMonitor) {
@@ -682,134 +921,79 @@ AudioDriverManager::enumerateCoreAudioEndpointCapabilities() {
 #if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
 std::vector<detail::WasapiEndpointFacts> AudioDriverManager::enumerateWindowsEndpointFacts() {
   std::vector<detail::WasapiEndpointFacts> devices;
-  const HRESULT com_result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-  const bool uninitialize = SUCCEEDED(com_result);
-  if (FAILED(com_result) && com_result != RPC_E_CHANGED_MODE) {
+  const ScopedMtaUsage mta_usage;
+  if (!mta_usage.held()) {
     return devices;
   }
-
-  IMMDeviceEnumerator* enumerator = nullptr;
-  IMMDeviceCollection* collection = nullptr;
-  IMMDevice* default_device = nullptr;
-  LPWSTR default_id = nullptr;
-  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
-                              __uuidof(IMMDeviceEnumerator),
-                              reinterpret_cast<void**>(&enumerator))) ||
-      FAILED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &collection))) {
-    releaseCom(collection);
-    releaseCom(enumerator);
-    if (uninitialize) {
-      CoUninitialize();
-    }
+  const ComPtr<IMMDeviceEnumerator> enumerator = createDeviceEnumerator();
+  if (!enumerator) {
     return devices;
   }
-  if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &default_device))) {
-    default_device->GetId(&default_id);
+  IMMDeviceCollection* raw_collection = nullptr;
+  if (FAILED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &raw_collection)) ||
+      raw_collection == nullptr) {
+    return devices;
   }
+  const ComPtr<IMMDeviceCollection> collection(raw_collection);
+  const CoTaskMemPtr<wchar_t> default_id = readDefaultRenderId(*enumerator);
 
   UINT count = 0;
   collection->GetCount(&count);
   for (UINT index = 0; index < count; ++index) {
-    IMMDevice* device = nullptr;
-    IPropertyStore* properties = nullptr;
-    IAudioClient* client = nullptr;
-    LPWSTR id = nullptr;
-    WAVEFORMATEX* mix_format = nullptr;
-    PROPVARIANT name;
-    PropVariantInit(&name);
-
-    if (FAILED(collection->Item(index, &device)) || FAILED(device->GetId(&id)) ||
-        FAILED(device->OpenPropertyStore(STGM_READ, &properties)) ||
-        FAILED(properties->GetValue(PKEY_Device_FriendlyName, &name)) ||
-        FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
-                                reinterpret_cast<void**>(&client))) ||
-        FAILED(client->GetMixFormat(&mix_format)) || mix_format == nullptr) {
-      PropVariantClear(&name);
-      CoTaskMemFree(id);
-      CoTaskMemFree(mix_format);
-      releaseCom(client);
-      releaseCom(properties);
-      releaseCom(device);
+    IMMDevice* raw_device = nullptr;
+    if (FAILED(collection->Item(index, &raw_device)) || raw_device == nullptr) {
       continue;
     }
-
-    AudioDeviceInfo info{};
-    const std::string raw_id = wideToUtf8(id);
-    info.deviceId = "wasapi:" + raw_id;
-    info.name = name.vt == VT_LPWSTR ? wideToUtf8(name.pwszVal) : raw_id;
-    info.driverType = "WASAPI";
-    info.minChannels = mix_format->nChannels;
-    info.maxChannels = mix_format->nChannels;
-    info.isDefaultDevice = default_id != nullptr && std::wcscmp(id, default_id) == 0;
-
-    constexpr std::array<uint32_t, 6> sample_rates = {44100, 48000, 88200, 96000, 176400, 192000};
-    const size_t format_bytes = sizeof(WAVEFORMATEX) + mix_format->cbSize;
-    for (const uint32_t sample_rate : sample_rates) {
-      std::vector<unsigned char> candidate_bytes(
-          reinterpret_cast<const unsigned char*>(mix_format),
-          reinterpret_cast<const unsigned char*>(mix_format) + format_bytes);
-      auto* candidate_format = reinterpret_cast<WAVEFORMATEX*>(candidate_bytes.data());
-      candidate_format->nSamplesPerSec = sample_rate;
-      candidate_format->nAvgBytesPerSec = sample_rate * candidate_format->nBlockAlign;
-      WAVEFORMATEX* closest = nullptr;
-      if (client->IsFormatSupported(AUDCLNT_SHAREMODE_SHARED, candidate_format, &closest) == S_OK) {
-        appendUnique(info.supportedSampleRates, sample_rate);
-      }
-      CoTaskMemFree(closest);
+    const ComPtr<IMMDevice> device(raw_device);
+    if (auto facts = readEndpointFacts(*device, default_id.get())) {
+      devices.push_back(std::move(*facts));
     }
-    appendUnique(info.supportedSampleRates, mix_format->nSamplesPerSec);
-    std::sort(info.supportedSampleRates.begin(), info.supportedSampleRates.end());
-
-    uint32_t default_period_frames = 0;
-    IAudioClient3* client3 = nullptr;
-    if (SUCCEEDED(
-            client->QueryInterface(__uuidof(IAudioClient3), reinterpret_cast<void**>(&client3)))) {
-      UINT32 default_frames = 0;
-      UINT32 fundamental_frames = 0;
-      UINT32 minimum_frames = 0;
-      UINT32 maximum_frames = 0;
-      if (SUCCEEDED(client3->GetSharedModeEnginePeriod(mix_format, &default_frames,
-                                                       &fundamental_frames, &minimum_frames,
-                                                       &maximum_frames))) {
-        appendUnique(info.supportedBufferSizes, minimum_frames);
-        appendUnique(info.supportedBufferSizes, default_frames);
-        appendUnique(info.supportedBufferSizes, maximum_frames);
-        default_period_frames = default_frames;
-      }
-      releaseCom(client3);
-    }
-    if (info.supportedBufferSizes.empty()) {
-      REFERENCE_TIME default_period = 0;
-      REFERENCE_TIME minimum_period = 0;
-      if (SUCCEEDED(client->GetDevicePeriod(&default_period, &minimum_period))) {
-        appendUnique(info.supportedBufferSizes,
-                     static_cast<uint32_t>(
-                         (static_cast<uint64_t>(minimum_period) * mix_format->nSamplesPerSec) /
-                         10'000'000ULL));
-        default_period_frames = static_cast<uint32_t>(
-            (static_cast<uint64_t>(default_period) * mix_format->nSamplesPerSec) / 10'000'000ULL);
-        appendUnique(info.supportedBufferSizes, default_period_frames);
-      }
-    }
-    std::sort(info.supportedBufferSizes.begin(), info.supportedBufferSizes.end());
-    devices.push_back({std::move(info), mix_format->nSamplesPerSec, default_period_frames});
-
-    PropVariantClear(&name);
-    CoTaskMemFree(id);
-    CoTaskMemFree(mix_format);
-    releaseCom(client);
-    releaseCom(properties);
-    releaseCom(device);
-  }
-
-  CoTaskMemFree(default_id);
-  releaseCom(default_device);
-  releaseCom(collection);
-  releaseCom(enumerator);
-  if (uninitialize) {
-    CoUninitialize();
   }
   return devices;
+}
+
+std::optional<detail::WasapiEndpointFacts>
+AudioDriverManager::lookupWindowsEndpointFacts(const std::string& device_id) {
+  constexpr size_t kPrefixLength = sizeof("wasapi:") - 1;
+  if (device_id.rfind("wasapi:", 0) != 0) {
+    return std::nullopt;
+  }
+  const std::wstring wide_id = detail::wasapiUtf8ToWide(device_id.substr(kPrefixLength));
+  if (wide_id.empty()) {
+    return std::nullopt;
+  }
+  const ScopedMtaUsage mta_usage;
+  if (!mta_usage.held()) {
+    return std::nullopt;
+  }
+  const ComPtr<IMMDeviceEnumerator> enumerator = createDeviceEnumerator();
+  if (!enumerator) {
+    return std::nullopt;
+  }
+  IMMDevice* raw_device = nullptr;
+  if (FAILED(enumerator->GetDevice(wide_id.c_str(), &raw_device)) || raw_device == nullptr) {
+    return std::nullopt;
+  }
+  const ComPtr<IMMDevice> device(raw_device);
+
+  DWORD state = 0;
+  if (FAILED(device->GetState(&state)) || state != DEVICE_STATE_ACTIVE) {
+    return std::nullopt;
+  }
+  IMMEndpoint* raw_endpoint = nullptr;
+  if (FAILED(
+          device->QueryInterface(__uuidof(IMMEndpoint), reinterpret_cast<void**>(&raw_endpoint))) ||
+      raw_endpoint == nullptr) {
+    return std::nullopt;
+  }
+  const ComPtr<IMMEndpoint> endpoint(raw_endpoint);
+  EDataFlow flow = eAll;
+  if (FAILED(endpoint->GetDataFlow(&flow)) || flow != eRender) {
+    return std::nullopt;
+  }
+
+  const CoTaskMemPtr<wchar_t> default_id = readDefaultRenderId(*enumerator);
+  return readEndpointFacts(*device, default_id.get());
 }
 
 std::vector<AudioDeviceInfo> AudioDriverManager::enumerateWindowsDevices() {
@@ -843,6 +1027,12 @@ AudioDriverManager::createDriverForDevice(const std::string& device_id) {
   }
 #endif
 
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_ASIO)
+  if (device_id.rfind("asio:", 0) == 0) {
+    return createASIOAudioDriver();
+  }
+#endif
+
   return nullptr;
 }
 
@@ -857,6 +1047,15 @@ std::unique_ptr<IAudioDriverManager> createAudioDriverManagerForTesting(
 std::unique_ptr<IAudioDriverManager> createAudioDriverManagerForTesting(
     std::function<std::unique_ptr<IAudioDriver>(const std::string&)> factory,
     std::function<std::unique_ptr<CoreAudioEndpointMonitor>()> endpoint_monitor_factory) {
+  return std::make_unique<AudioDriverManager>(std::move(factory),
+                                              std::move(endpoint_monitor_factory));
+}
+#endif
+
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
+std::unique_ptr<IAudioDriverManager> createAudioDriverManagerForTesting(
+    std::function<std::unique_ptr<IAudioDriver>(const std::string&)> factory,
+    std::function<std::unique_ptr<WasapiEndpointMonitor>()> endpoint_monitor_factory) {
   return std::make_unique<AudioDriverManager>(std::move(factory),
                                               std::move(endpoint_monitor_factory));
 }

@@ -96,7 +96,13 @@ ones your change touches before pushing:
   and `*.hpp` under `src` and `include`. Newer local clang-format releases
   disagree with 14: do not write brace-only scopes such as
   `{ std::lock_guard g(m); }` (use `m.lock(); m.unlock();`), and wrap long
-  declarations by hand within the 100-column limit the way 14 does.
+  declarations by hand within the 100-column limit the way 14 does. Without a
+  system package, `uv tool install clang-format==14.0.6` provides version 14.
+- Windows (job `cpp-build-test-windows`): real MSVC 2022 with `/W4 /WX
+  /permissive-`, Debug and Release, then plain `ctest` on a runner with no
+  audio device. A cross-build with clang-cl does not see MSVC-only warnings
+  (narrowing conversions, unreferenced parameters, unreachable code), and a
+  test that needs an endpoint or a vendor driver must skip cleanly there.
 - Version contract: `python3 tools/version_contract.py --check`.
 - Linux TSan (job `linux-tsan`): Debug with `-fsanitize=thread`; it builds and
   runs only the focused targets named in the workflow, with
@@ -257,12 +263,18 @@ Do not silently implement or mark these complete:
 - Windows/WASAPI support promotion remains gated on the evidence in ORP143 §7.
 - Clock-domain correlation beyond the delivered plumbing. The transport carries
   the backend's device sample position, host time and discontinuity into
-  telemetry schema 4. Still open: correlating the device and host clocks with
-  `AudioLatencyBreakdown` and presentation time, a rate/origin/epoch on
-  `TimePoint`, real WASAPI position and host time (shared mode reports 0), and
+  telemetry schema 4, and since 0.9.6 WASAPI and the optional ASIO backend
+  supply both (owner approval 2026-12-07). Still open: correlating the device
+  and host clocks with `AudioLatencyBreakdown` and presentation time, a
+  rate/origin/epoch on `TimePoint`, one reference point across backends, and
   consumer adoption of `processAudioWithTimeReference`. Owner and target
   release are to be assigned by the repository owner; `ARCHITECTURE.md`
   §Temporal Coherence states exactly what is delivered.
+- ASIO support promotion. The backend is optional and source-only
+  (`TREEFALL_ENABLE_ASIO`, a separately supplied vendor SDK), covered by
+  fake-driver tests only. Promotion needs a real-device acceptance record, and
+  distributing a build that includes it needs the integrator's own licence
+  with the SDK's vendor. Never track a vendor SDK file here.
 - Bluetooth directional-SRC candidate (PR #250): parked pending hardware
   re-acceptance; not a current priority.
 - Physical Treefall rename (CMake project, native targets and library files,

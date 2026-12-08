@@ -301,6 +301,7 @@ _ROUTING = "src/core/routing/routing_matrix.cpp"
 _METER_STATE = "src/core/routing/routing_meter_state.cpp"
 _CLIP_SOURCE = "src/core/transport/clip_source.cpp"
 _COREAUDIO = "src/platform/audio_drivers/coreaudio/coreaudio_driver.cpp"
+_ASIO = "src/platform/audio_drivers/asio/asio_driver.cpp"
 _GAIN_SMOOTHER_H = "src/core/routing/gain_smoother.h"
 
 
@@ -315,10 +316,47 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
         # Driver callbacks.
         TargetRow("CoreAudio render callback", _COREAUDIO, "CoreAudioDriver", ("renderCallback",)),
         TargetRow(
-            "WASAPI render loop",
+            "WASAPI render loop {name}",
             "src/platform/audio_drivers/wasapi/wasapi_driver.cpp",
             "WASAPIAudioDriver",
-            ("audioLoop",),
+            ("audioLoop", "renderChunk", "recordOutputDiscontinuity"),
+        ),
+        TargetRow(
+            "ASIO driver callback {name}",
+            _ASIO,
+            "ASIOAudioDriver",
+            (
+                "onBufferSwitch",
+                "onBufferSwitchTimeInfo",
+                "onSampleRateDidChange",
+                "onAsioMessage",
+                "renderBuffer",
+                "writeSilence",
+                "handleMessage",
+                "sampleRateChanged",
+                "hostTimeNanoseconds",
+                "publishOutcome",
+                "publishTerminalOutcome",
+                "limitSilence",
+            ),
+        ),
+        TargetRow(
+            "ASIO sample conversion {name}",
+            _ASIO,
+            None,
+            ("clampUnit", "quantize", "convertChannel"),
+        ),
+        TargetRow(
+            "ASIO driver-thread guard {name}",
+            _ASIO,
+            None,
+            (
+                ("CallbackScope()", r"\bCallbackScope\(\) noexcept"),
+                ("~CallbackScope()", r"~CallbackScope\(\)"),
+                ("driver()", r"\bASIOAudioDriver\*\s+driver\(\)\s+const\s+noexcept"),
+                ("FloatingPointModeGuard()", r"\bFloatingPointModeGuard\(\) noexcept"),
+                ("~FloatingPointModeGuard()", r"~FloatingPointModeGuard\(\)"),
+            ),
         ),
         TargetRow(
             "CoreAudio callback helper {name}",

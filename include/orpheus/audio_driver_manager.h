@@ -183,9 +183,20 @@ public:
   /// Notify the host that endpoint discovery may have changed. The callback is
   /// notification-only; hosts re-enumerate on their control/message thread.
   ///
-  /// On CoreAudio the callback executes on an internal control worker, never
-  /// the CoreAudio property-listener thread or an audio callback. It may
-  /// replace or unregister itself, or destroy the manager.
+  /// On CoreAudio and WASAPI the callback executes on an internal control
+  /// worker, never the CoreAudio property-listener thread, the MMDevice
+  /// notification thread or an audio callback. It may replace or unregister
+  /// itself, or destroy the manager.
+  ///
+  /// On Windows a burst of device notifications (unplugging one device raises
+  /// several) is coalesced into one callback after a short quiet period.
+  /// Plugging, unplugging, a device state change, a default render device
+  /// change and a device format change all notify; capture-only changes may
+  /// notify too. Replacing the callback waits for one in flight, and clearing
+  /// it joins the worker, so neither returns while the previous callback runs
+  /// (unless called from that callback). When the system refuses the
+  /// notification registration no notification is delivered; the next call to
+  /// this method retries the registration.
   virtual void setEndpointChangeCallback(std::function<void()> callback) {
     (void)callback;
   }

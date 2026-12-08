@@ -12,7 +12,7 @@ slug still resolves.
 Treefall provides deterministic session/transport control, sample-accurate clip
 playback, and real-time audio infrastructure.
 
-**Current version:** 0.9.5 (pre-1.0 SDK; stable C ABI 1.0). The authoritative
+**Current version:** 0.9.6 (pre-1.0 SDK; stable C ABI 1.0). The authoritative
 value is `project(orpheus VERSION ...)` in [`CMakeLists.txt`](CMakeLists.txt);
 `tools/version_contract.py` synchronizes public claims and CI rejects drift.
 
@@ -399,11 +399,19 @@ channel maps, actual format, latency terms, and a detail string. Poll it on a
 control thread after an I/O failure; `InputUnavailable` and
 `OutputUnavailable` identify a distinct failed duplex endpoint.
 
-`setEndpointChangeCallback()` is notification-only. On CoreAudio it runs on an
-internal control worker, never the realtime audio callback or the CoreAudio
-property-listener thread. The callback may replace or unregister itself, or
+`setEndpointChangeCallback()` is notification-only. On CoreAudio and WASAPI it
+runs on an internal control worker, never the realtime audio callback or the
+system's property-listener or MMDevice notification thread. On Windows a burst
+of notifications (unplugging one device raises several) becomes one callback
+after a short quiet period. The callback may replace or unregister itself, or
 destroy the manager. It must arrange application-thread re-enumeration and
 must not perform realtime work.
+
+On Windows an active render endpoint stays listed when the system refuses to
+activate it (another application holds it, or its driver fails). Its channel
+count and rate come from the endpoint's stored device format when that is
+readable; otherwise the endpoint reports `FormatUnavailable` with no channels,
+rates or buffer sizes instead of guessed values.
 
 
 ---
@@ -437,8 +445,9 @@ The Treefall SDK provides deterministic session/transport control for profession
   `TREEFALL_SNDFILE_PROVIDER=Auto|SndFile|PkgConfig|None` CMake choice resolves
   one imported provider target; `None` builds dependency-free stubs and raw
   producer paths never enter installed exports.
-- **Platform drivers** – CoreAudio (supported), Dummy (supported); WASAPI and
-  Linux device backends are not yet release-supported
+- **Platform drivers** – CoreAudio (supported), Dummy (supported); WASAPI, the
+  optional source-only ASIO output backend (separately supplied vendor SDK,
+  fake-driver tests only) and Linux device backends are not yet release-supported
 - **Offline render-to-disk** – Call public transport `processAudio` synchronously,
   then interleave/write after each call returns. The
   [installed offline recipe](examples/offline_renderer/README.md) uses no device,

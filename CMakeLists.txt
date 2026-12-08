@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 cmake_minimum_required(VERSION 3.22)
 
-project(orpheus VERSION 0.9.5 LANGUAGES CXX)
+project(orpheus VERSION 0.9.6 LANGUAGES CXX)
 
 set(ORPHEUS_ABI_MAJOR 1)
 set(ORPHEUS_ABI_MINOR 0)
@@ -51,6 +51,18 @@ endforeach()
 
 set(ORPHEUS_ROOT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 include(${ORPHEUS_ROOT_SOURCE_DIR}/cmake/TreefallOptions.cmake)
+
+# The ASIO backend is source-only: its archive is deliberately not installed (it
+# is built against the vendor's headers), so `orpheus_audio_driver_manager`,
+# which references it, would be an archive that cannot link in a consumer. An
+# ASIO tree therefore refuses to install and does not write the build-tree
+# package either. Install rules are always active (there is no switch that
+# turns them off), so the refusal is an install-time error placed first in the
+# install script, plus this notice.
+if(WIN32 AND ORPHEUS_ENABLE_ASIO)
+  message(STATUS "Treefall SDK: ASIO is enabled; this tree cannot be installed or exported")
+  install(CODE [[message(FATAL_ERROR "This build tree has ORPHEUS_ENABLE_ASIO=ON. The ASIO backend is source-only, so the installed package would contain a driver manager that cannot link. Configure a tree with ORPHEUS_ENABLE_ASIO=OFF to install or package the SDK.")]])
+endif()
 
 option(ORP_WITH_TESTS "Build Treefall SDK tests" ON)
 option(ORPHEUS_ENABLE_EXTENDED_TESTS
@@ -349,9 +361,11 @@ install(FILES
   ${CMAKE_CURRENT_BINARY_DIR}/OrpheusSDKConfigVersion.cmake
   DESTINATION ${INSTALL_CONFIGDIR})
 
-export(EXPORT OrpheusSDKTargets
-  FILE ${CMAKE_CURRENT_BINARY_DIR}/OrpheusSDKTargets.cmake
-  NAMESPACE Orpheus::)
+if(NOT (WIN32 AND ORPHEUS_ENABLE_ASIO))
+  export(EXPORT OrpheusSDKTargets
+    FILE ${CMAKE_CURRENT_BINARY_DIR}/OrpheusSDKTargets.cmake
+    NAMESPACE Orpheus::)
+endif()
 
 set(CPACK_PACKAGE_NAME "treefall-sdk")
 set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})

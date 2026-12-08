@@ -133,6 +133,12 @@ if(WIN32 AND ORPHEUS_ENABLE_WASAPI)
     add_library(orpheus_audio_driver_wasapi STATIC
         wasapi/wasapi_driver.cpp
         wasapi/wasapi_driver.h
+        wasapi/wasapi_device_format.h
+        wasapi/wasapi_endpoint_monitor.cpp
+        wasapi/wasapi_endpoint_monitor.h
+        wasapi/wasapi_endpoint_notifier.cpp
+        wasapi/wasapi_endpoint_notifier.h
+        wasapi/wasapi_text.h
     )
 
     target_include_directories(orpheus_audio_driver_wasapi
@@ -167,24 +173,39 @@ if(WIN32 AND ORPHEUS_ENABLE_WASAPI)
         PUBLIC orpheus_audio_driver_wasapi)
 endif()
 
-# ASIO driver (Windows, optional)
+# ASIO driver (Windows, optional, source-only)
+#
+# Needs Steinberg's ASIO SDK, supplied separately (it is dual-licensed and is
+# never copied into this repository). Only its headers under common/ are used.
+# The target is excluded from install, export and the package manifest, so the
+# manager links it through BUILD_LOCAL_INTERFACE (CMake 3.26) and stays
+# exportable.
 if(WIN32 AND ORPHEUS_ENABLE_ASIO)
-    if(NOT DEFINED ASIO_SDK_PATH)
-        message(FATAL_ERROR "ASIO_SDK_PATH must be set when ORPHEUS_ENABLE_ASIO=ON")
-    endif()
-
-    set(ORPHEUS_ASIO_DRIVER_SOURCE
-        "${ORPHEUS_ROOT_SOURCE_DIR}/src/platform/audio_drivers/asio/asio_driver.cpp")
-    if(NOT EXISTS "${ORPHEUS_ASIO_DRIVER_SOURCE}")
+    if(CMAKE_VERSION VERSION_LESS 3.26)
         message(FATAL_ERROR
-            "ORPHEUS_ENABLE_ASIO=ON requires the in-tree ASIO backend source at "
-            "${ORPHEUS_ASIO_DRIVER_SOURCE}, which is not present. The ASIO backend is a "
-            "gated, source-only capability; provide the integration sources or configure "
-            "with -DORPHEUS_ENABLE_ASIO=OFF.")
+            "ORPHEUS_ENABLE_ASIO=ON needs CMake 3.26 or newer (BUILD_LOCAL_INTERFACE keeps "
+            "the source-only ASIO target out of the exported package).")
+    endif()
+    if(NOT DEFINED ASIO_SDK_PATH OR "${ASIO_SDK_PATH}" STREQUAL "")
+        message(FATAL_ERROR
+            "ORPHEUS_ENABLE_ASIO=ON requires the Steinberg ASIO SDK: set "
+            "TREEFALL_ASIO_SDK_PATH (or ASIO_SDK_PATH) to the SDK directory that "
+            "contains common/iasiodrv.h.")
+    endif()
+    if(NOT EXISTS "${ASIO_SDK_PATH}/common/iasiodrv.h")
+        message(FATAL_ERROR
+            "ASIO_SDK_PATH=${ASIO_SDK_PATH} does not contain common/iasiodrv.h; point it "
+            "at the extracted Steinberg ASIO SDK directory.")
     endif()
 
     add_library(orpheus_audio_driver_asio STATIC
+        asio/asio_apartment.cpp
+        asio/asio_apartment.h
+        asio/asio_catalog.cpp
+        asio/asio_catalog.h
         asio/asio_driver.cpp
+        asio/asio_driver.h
+        asio/asio_system_backend.cpp
     )
 
     target_include_directories(orpheus_audio_driver_asio
@@ -193,14 +214,19 @@ if(WIN32 AND ORPHEUS_ENABLE_ASIO)
             $<INSTALL_INTERFACE:include>
         PRIVATE
             ${ORPHEUS_ROOT_SOURCE_DIR}/src/core
-            ${ASIO_SDK_PATH}/common
-            ${ASIO_SDK_PATH}/host
-            ${ASIO_SDK_PATH}/host/pc
+    )
+    # Vendor headers: build-tree only, and SYSTEM so their warnings stay theirs.
+    target_include_directories(orpheus_audio_driver_asio SYSTEM
+        PUBLIC
+            $<BUILD_INTERFACE:${ASIO_SDK_PATH}/common>
     )
 
     target_link_libraries(orpheus_audio_driver_asio
         PUBLIC
             orpheus_session  # For SessionGraphError
+            Ole32
+            Advapi32
+            User32
     )
 
     target_compile_features(orpheus_audio_driver_asio PUBLIC cxx_std_20)
@@ -215,6 +241,8 @@ if(WIN32 AND ORPHEUS_ENABLE_ASIO)
     orpheus_enable_sanitizers(orpheus_audio_driver_asio)
 
     message(STATUS "Treefall SDK: ASIO driver enabled (SDK path: ${ASIO_SDK_PATH})")
+    target_link_libraries(orpheus_audio_driver_manager
+        PUBLIC $<BUILD_LOCAL_INTERFACE:orpheus_audio_driver_asio>)
 endif()
 
 # Aggregate library (links all enabled drivers)

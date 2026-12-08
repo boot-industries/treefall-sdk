@@ -346,23 +346,9 @@ if(ORPHEUS_ENABLE_COREAUDIO AND ORPHEUS_ENABLE_EXTENDED_TESTS)
     set_tests_properties(coreaudio_driver_test PROPERTIES LABELS "extended;hardware")
 endif()
 
-# WASAPI native request speaker-mask reconciliation. Host-neutral: the
-# decision a self-authored request uses is verified on every platform, while
-# the descriptor transformation that applies it is covered by the Windows
-# driver test.
-add_executable(wasapi_format_reconciliation_test
-    wasapi_format_reconciliation_test.cpp
-)
-target_link_libraries(wasapi_format_reconciliation_test
-    PRIVATE
-        GTest::gtest
-        GTest::gtest_main
-)
-add_test(NAME wasapi_format_reconciliation_test COMMAND wasapi_format_reconciliation_test)
-
-# Shared-mode format decision (rate conversion flags, exact channel count).
-# Host-neutral, so the decision the Windows runtime applies is verified on
-# every platform.
+# Shared-mode format decision (rate conversion flags, endpoint channel count,
+# low-latency engine period). Host-neutral, so the decision the Windows runtime
+# applies is verified on every platform.
 add_executable(wasapi_format_negotiation_test
     wasapi_format_negotiation_test.cpp
 )
@@ -378,7 +364,11 @@ target_include_directories(wasapi_format_negotiation_test
 add_test(NAME wasapi_format_negotiation_test COMMAND wasapi_format_negotiation_test)
 
 if(WIN32 AND ORPHEUS_ENABLE_WASAPI)
-    add_executable(wasapi_driver_test wasapi_driver_test.cpp)
+    add_executable(wasapi_driver_test
+        wasapi_driver_test.cpp
+        wasapi_endpoint_notifier_test.cpp
+        wasapi_endpoint_monitor_test.cpp
+        wasapi_manager_endpoint_test.cpp)
     target_link_libraries(wasapi_driver_test
         PRIVATE orpheus_audio_driver_wasapi orpheus_audio_driver_manager
                 GTest::gtest GTest::gtest_main)
@@ -389,12 +379,28 @@ if(WIN32 AND ORPHEUS_ENABLE_WASAPI)
     set_tests_properties(wasapi_driver_test PROPERTIES LABELS "extended;hardware")
 endif()
 
+# ASIO backend (Windows, optional, source-only). Fake IASIO drivers only: no
+# real-device evidence, and the target needs the separately supplied vendor SDK.
+if(WIN32 AND ORPHEUS_ENABLE_ASIO)
+    add_executable(asio_driver_test asio_driver_test.cpp)
+    target_link_libraries(asio_driver_test
+        PRIVATE orpheus_audio_driver_asio orpheus_audio_driver_manager
+                orpheus_test_rt_guard GTest::gtest GTest::gtest_main)
+    target_include_directories(asio_driver_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/include
+        ${CMAKE_SOURCE_DIR}/src/core
+        ${CMAKE_SOURCE_DIR}/src/platform/audio_drivers/asio)
+    add_test(NAME asio_driver_test COMMAND asio_driver_test)
+    set_tests_properties(asio_driver_test PROPERTIES LABELS "extended")
+endif()
+
 # Audio Driver Manager tests
 add_executable(driver_manager_test
     driver_manager_test.cpp
     coreaudio_endpoint_monitor_test.cpp
     coreaudio_endpoint_catalog_test.cpp
     wasapi_endpoint_catalog_test.cpp
+    wasapi_endpoint_facts_test.cpp
 )
 
 target_link_libraries(driver_manager_test

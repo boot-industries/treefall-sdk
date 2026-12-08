@@ -17,7 +17,7 @@ Orpheus names are the frozen compatibility identity for C ABI 1.x.
 | Dummy audio driver | Supported | Supported | Supported |
 | CoreAudio device backend | Supported on Apple platforms | Unavailable | Unavailable |
 | WASAPI device backend | Unavailable | Source/fake-test capable only; not release-supported pending package/ABI and physical-hardware evidence | Unavailable |
-| ASIO device backend | Unavailable | Optional source-only integration requiring a separately supplied ASIO SDK; excluded from install/export/manifest | Unavailable |
+| ASIO device backend | Unavailable | Optional, source-only, output-only integration (`TREEFALL_ENABLE_ASIO` with `TREEFALL_ASIO_SDK_PATH`) that needs a separately supplied Steinberg ASIO SDK; covered by fake-driver tests only, no real-device evidence, not release-supported; excluded from install/export/manifest | Unavailable |
 | ALSA device backend | Unavailable | Unavailable | Not implemented |
 | JACK device backend | Unavailable | Unavailable | Not implemented |
 | PipeWire device backend | Unavailable | Unavailable | Not implemented |
@@ -32,16 +32,30 @@ backend-specific conformance and real-device acceptance record.
 - CoreAudio is the only shipped production device backend, and only on Apple.
 - WASAPI remains source/fake-test capable but is not release-supported until
   Windows package/ABI and physical-hardware evidence exists.
-- ASIO remains opt-in Windows source integration with a separately supplied SDK;
-  its target is source-only and never enters install, export, or manifest
-  surfaces.
+- ASIO remains opt-in Windows source integration with a separately supplied SDK
+  (Steinberg's headers are never copied into this repository; the SDK is
+  dual-licensed and distributing a build that includes it is the integrator's
+  licensing step). The backend is output only and is exercised by fake-driver
+  tests; no real ASIO driver or device has been run, so it is not
+  release-supported. Its target is source-only and never enters install, export,
+  or manifest surfaces. Because the driver manager references the ASIO backend,
+  a tree configured with `TREEFALL_ENABLE_ASIO=ON` cannot produce an installable
+  package: `cmake --install` and packaging fail with an explicit error, and the
+  build-tree package export is not written. Install and package from a tree with
+  ASIO off.
+- ASIO enumeration reads the registry and never loads driver code. Asking for
+  one driver's info or capabilities probes it on demand on a worker thread,
+  bounded by a timeout, never while another ASIO driver is open, and the result
+  is not cached. One ASIO driver is open per process: a stopped holder
+  surrenders the slot to a newcomer, a running holder refuses it.
 - Linux exposes Dummy only; no production ALSA, JACK, or PipeWire provider is
   claimed.
 - `TREEFALL_ENABLE_AUDIO_CALLBACK_TIMING` defaults OFF. Timing diagnostics are
   compiled and executed only when explicitly enabled and a monitor is attached.
-- WASAPI accepts only the requested output-channel count. A mix/closest format
-  with another count returns `InvalidParameter` rather than silently changing
-  the request.
+- WASAPI opens the endpoint at its own shared-mode channel count and writes the
+  host's channels to the lanes the output map names (any distinct lanes); the
+  other lanes carry silence. A lane the endpoint does not have returns
+  `InvalidParameter`: nothing is folded down or remixed to make a request fit.
 
 ## Required toolchain combinations
 
@@ -104,6 +118,7 @@ Windows CI is compile/package conformance only and cannot promote the backend.
   Windows CI. Promotion from release candidate to Supported is blocked until the
   self-hosted real-device acceptance workflow publishes a passing artifact.
 - ASIO requires a separately supplied vendor SDK and is not part of release
-  artifacts or required CI.
+  artifacts or required CI. It has fake-driver tests only and no real-device
+  acceptance record.
 - Plugin hosting, network audio, WASM/mobile, and device-specific control drivers
   are outside the current released core.

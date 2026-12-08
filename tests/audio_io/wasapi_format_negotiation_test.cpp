@@ -40,6 +40,92 @@ TEST(WASAPIFormatNegotiationTest, RateConversionFlagsNeedADifferingKnownRate) {
   EXPECT_EQ(detail::wasapiRateConversionFlags(0, 48000), 0u);
 }
 
+TEST(WASAPIFormatNegotiationTest, SharedBufferHoldsAtLeastTwoDevicePeriods) {
+  // 512 frames at 48 kHz is 10.67 ms, barely more than a 10 ms device period.
+  EXPECT_EQ(detail::wasapiSharedBufferDuration(512, 48000, 100'000), 200'000);
+  // A host buffer already longer than two periods is kept.
+  EXPECT_EQ(detail::wasapiSharedBufferDuration(2048, 48000, 100'000), 426'666);
+  // An unknown device period leaves the host's size; an unknown rate gives zero.
+  EXPECT_EQ(detail::wasapiSharedBufferDuration(512, 48000, 0), 106'666);
+  EXPECT_EQ(detail::wasapiSharedBufferDuration(512, 0, 100'000), 0);
+}
+
+TEST(WASAPIFormatNegotiationTest, LowLatencyPeriodIsTheSmallestAllowedOneThatHoldsTheRequest) {
+  // A 48 kHz engine: 480-frame default period, 32-frame steps, 128 to 480.
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(128, 480, 32, 128, 480), 128u);
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(256, 480, 32, 128, 480), 256u);
+  // A request between two steps takes the next one up.
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(300, 480, 32, 128, 480), 320u);
+  // A request below the engine's minimum is raised to it.
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(64, 480, 32, 128, 480), 128u);
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(100, 480, 48, 144, 480), 144u);
+}
+
+TEST(WASAPIFormatNegotiationTest, LowLatencyIsDeclinedWhenItWouldNotShortenThePeriod) {
+  // A host buffer at or above the default period keeps the two-period buffer.
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(480, 480, 32, 128, 480), 0u);
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(512, 480, 32, 128, 480), 0u);
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(2048, 480, 32, 128, 480), 0u);
+  // So does a request whose next step up is the default period itself.
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(470, 480, 32, 128, 480), 0u);
+  // An engine with no period shorter than its default has nothing to offer.
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(128, 480, 480, 480, 480), 0u);
+  // A step above the engine's maximum cannot be opened.
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(200, 480, 32, 128, 160), 0u);
+  // Unknown or inconsistent engine figures never select a period.
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(0, 480, 32, 128, 480), 0u);
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(128, 0, 32, 128, 480), 0u);
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(128, 480, 0, 128, 480), 0u);
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(128, 480, 32, 0, 480), 0u);
+  EXPECT_EQ(detail::wasapiLowLatencyEnginePeriod(128, 480, 32, 256, 128), 0u);
+}
+
+TEST(WASAPIFormatNegotiationTest, ClockHostTimeUsesThePositionStampOnlyWhenItIsPlausible) {
+  constexpr uint64_t kNow = 500'000'000'000ULL;
+  // A stamp a few milliseconds old is when the position was true.
+  EXPECT_EQ(detail::wasapiClockHostTime(4'999'900'000ULL, kNow), 499'990'000'000ULL);
+  EXPECT_EQ(detail::wasapiClockHostTime(5'000'000'000ULL, kNow), kNow);
+  // Exactly one second old is still accepted; older is not.
+  EXPECT_EQ(detail::wasapiClockHostTime(4'990'000'000ULL, kNow), 499'000'000'000ULL);
+  EXPECT_EQ(detail::wasapiClockHostTime(4'989'999'999ULL, kNow), kNow);
+  // A stamp from the future, a zero, and a wrapped value fall back to now.
+  EXPECT_EQ(detail::wasapiClockHostTime(5'000'000'001ULL, kNow), kNow);
+  EXPECT_EQ(detail::wasapiClockHostTime(0, kNow), kNow);
+  EXPECT_EQ(detail::wasapiClockHostTime(18'446'652'336'353'632'616ULL, kNow), kNow);
+  EXPECT_EQ(detail::wasapiClockHostTime(~uint64_t{0} / 100u + 1u, kNow), kNow);
+}
+
+TEST(WASAPIFormatNegotiationTest, ALowLatencyBufferMustHoldTwoPeriods) {
+  EXPECT_TRUE(detail::wasapiLowLatencyBufferHoldsMargin(256, 128));
+  EXPECT_TRUE(detail::wasapiLowLatencyBufferHoldsMargin(1056, 128));
+  // One period queued leaves nothing for a late wake.
+  EXPECT_FALSE(detail::wasapiLowLatencyBufferHoldsMargin(128, 128));
+  EXPECT_FALSE(detail::wasapiLowLatencyBufferHoldsMargin(255, 128));
+  EXPECT_FALSE(detail::wasapiLowLatencyBufferHoldsMargin(0, 128));
+  EXPECT_FALSE(detail::wasapiLowLatencyBufferHoldsMargin(512, 0));
+}
+
+TEST(WASAPIFormatNegotiationTest, AnEmptyQueueIsStarvedOnlyWhenTheWakeIsLate) {
+  constexpr uint64_t kMs = 1'000'000ULL;
+  // Classic stream: 960 frames queued (20 ms), 480-frame period. A wake at
+  // 20 ms found the queue consumed exactly; at 30 ms a pull went short.
+  EXPECT_FALSE(detail::wasapiEmptyQueueIsStarved(10 * kMs, 960, 480, 48000));
+  EXPECT_FALSE(detail::wasapiEmptyQueueIsStarved(20 * kMs, 960, 480, 48000));
+  EXPECT_TRUE(detail::wasapiEmptyQueueIsStarved(25 * kMs, 960, 480, 48000));
+  EXPECT_TRUE(detail::wasapiEmptyQueueIsStarved(30 * kMs, 960, 480, 48000));
+  // Low-latency stream: 256 queued, 128-frame period (2.67 ms ticks).
+  EXPECT_FALSE(detail::wasapiEmptyQueueIsStarved(5'333'333ULL, 256, 128, 48000));
+  EXPECT_TRUE(detail::wasapiEmptyQueueIsStarved(8 * kMs, 256, 128, 48000));
+  // Wine drains a 512-frame queue in one pull every 10.67 ms: on-time wakes
+  // are not gaps, a wake two pulls late is.
+  EXPECT_FALSE(detail::wasapiEmptyQueueIsStarved(11 * kMs, 512, 256, 48000));
+  EXPECT_TRUE(detail::wasapiEmptyQueueIsStarved(22 * kMs, 512, 256, 48000));
+  // An unknown period leaves no slack; an unknown rate counts the wake.
+  EXPECT_FALSE(detail::wasapiEmptyQueueIsStarved(19 * kMs, 960, 0, 48000));
+  EXPECT_TRUE(detail::wasapiEmptyQueueIsStarved(20 * kMs, 960, 0, 48000));
+  EXPECT_TRUE(detail::wasapiEmptyQueueIsStarved(0, 960, 480, 0));
+}
+
 TEST(WASAPIFormatNegotiationTest, MatchingRateInitializesWithoutConversion) {
   const auto choice =
       detail::chooseWASAPIFormat(offer(detail::WASAPIFormatSupport::Exact, 48000, 48000));
