@@ -22,7 +22,9 @@ carries no dates. Supported platforms and backends are defined by
 
 - **Windows device I/O.** WASAPI builds and passes fake-device tests but is not
   release-supported until hosted package and ABI checks and a real-device
-  acceptance record pass. ASIO stays an optional source-only integration.
+  acceptance record pass. ASIO is an optional, source-only, output-only integration
+  that needs a separately supplied vendor SDK; it has fake-driver tests only and no
+  real-device evidence, so it is not release-supported.
 - **Linux device I/O.** ALSA, JACK and PipeWire backends are not implemented.
 - **Clock-domain correlation.** The transport carries device sample position,
   host time and discontinuity into telemetry. Correlating device and host
