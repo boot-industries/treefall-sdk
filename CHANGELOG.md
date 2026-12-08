@@ -9,6 +9,93 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.6] - 2026-12-07
+
+Treefall SDK release for the Windows audio backends; stable C ABI 1.0 is
+retained. Rebuild all C++ consumers against matching headers and libraries:
+`AudioIoRouteState` gains an appended field. macOS, Linux and the host-neutral
+core are unchanged. It does not change the backend support tiers in
+`docs/SUPPORT_MATRIX.md`: every Windows result below comes from fake-runtime
+tests and runs under Wine, not from a Windows machine.
+
+### Added
+
+- **WASAPI output channel map.** The stream opens at the endpoint's own
+  shared-mode channel count, and `initializeAudioOutput()` accepts any distinct
+  endpoint lanes in any order. Host channels are written to the lanes the map
+  names and the other lanes carry silence. A stereo route now opens on a 5.1 or
+  7.1 endpoint, which 0.9.5 refused. A lane the endpoint does not have returns
+  `InvalidParameter`; nothing is remixed.
+- **WASAPI latency.** `getAudioIoRouteState().latency` is complete when the
+  engine reports its stream latency: `callback_buffer_frames` is the endpoint
+  buffer the render thread keeps full, `output_stream_frames` is
+  `IAudioClient::GetStreamLatency`, and the terms Windows does not report
+  separately are zero. `getLatencySamples()` is their sum. An engine that
+  reports no figure leaves the breakdown incomplete.
+- **WASAPI time reference.** Blocks carry `device_sample_position` (frames
+  written since `start()`, the silence queued before the first block included)
+  and `host_time_nanoseconds` (the `QueryPerformanceCounter`-domain time at
+  which the endpoint's device clock reaches the block, from `IAudioClock`; zero
+  when the clock gives no reading). The clock's own stamp is used when it is
+  at most a second older than the performance counter; otherwise the counter
+  is used.
+- **WASAPI low-latency shared stream.** A requested buffer shorter than the
+  engine's default period opens through
+  `IAudioClient3::InitializeSharedAudioStream` at the smallest engine period
+  that holds the request, when the engine offers one and no rate conversion is
+  needed, and the render thread keeps two engine periods queued instead of the
+  whole endpoint buffer. `actual_buffer_size` and the latency breakdown report
+  that queue. Otherwise the stream keeps the two-period buffer.
+- **Windows endpoint notifications.** `setEndpointChangeCallback()` works on
+  Windows: device added, removed, state changed, default render device changed
+  and device format changed are coalesced into one callback on an internal
+  worker (200 ms quiet period, 1 s cap).
+- **Route loss on Windows.** An invalidated endpoint is
+  `AudioRouteRuntimeOutcome::OutputRouteUnavailable` and
+  `AudioRouteState::OutputUnavailable`, with the HRESULT in
+  `AudioIoTelemetry::route_backend_error`; removal of the opened endpoint wakes
+  the render thread at once. `AudioIoRouteState::output_default_changed`
+  (appended) reports that a follow-default route's system default has moved
+  while the route keeps playing on the endpoint it opened; once that endpoint
+  is also lost the state is `ReconfigurationRequired`.
+- **ASIO output backend (optional, source-only).** `TREEFALL_ENABLE_ASIO=ON`
+  with `TREEFALL_ASIO_SDK_PATH` builds `createASIOAudioDriver()` and lists
+  `asio:<CLSID>` devices in the driver manager. It needs a separately supplied
+  Steinberg ASIO SDK, is off by default, stays out of install, export and the
+  package manifest, and is covered by fake-driver tests only. With ASIO on,
+  CMake 3.26 or newer is required.
+
+### Changed
+
+- **WASAPI callback blocks never exceed the requested buffer size.** A wake
+  whose free space is larger (the first wake, a late wake, an endpoint buffer
+  Windows rounded up) is rendered in several blocks. Before, the whole free
+  space was one block, and a host transport with a smaller `maxBlockFrames`
+  rendered nothing for it. `getConfig().buffer_size` is now the largest
+  callback block; `AudioIoRouteState::actual_buffer_size` stays the endpoint
+  buffer.
+- `start()` queues a buffer of silence before the stream runs, and `stop()`
+  flushes the stream (`IAudioClient::Reset`), so a restart no longer replays
+  the tail of the previous run.
+- One render wake-up without the device's event refills the stream and keeps
+  running; three in a row are a terminal failure. Before, one 2 s timeout ended
+  the route.
+- The WASAPI runtime holds the multithreaded COM apartment for its lifetime
+  instead of pairing `CoInitializeEx`/`CoUninitialize` across threads, and the
+  render thread sets flush-to-zero and denormals-are-zero and restores its
+  state on exit. Windows enumeration holds the apartment the same way.
+- Windows enumeration keeps an endpoint whose `Activate` or `GetMixFormat`
+  fails: its facts come from the device-format property when readable, and it
+  is listed as `FormatUnavailable` otherwise. A `wasapi:` lookup resolves one
+  endpoint with `IMMDeviceEnumerator::GetDevice`, and the endpoint-capabilities
+  path no longer probes six sample rates per endpoint.
+
+### Removed
+
+- The WASAPI request-descriptor speaker-mask reconciliation and its
+  `wasapi_format_reconciliation_test`: the stream no longer rewrites the
+  endpoint's channel count, so there is no mask to reconcile.
+
 ## [0.9.5] - 2026-12-07
 
 Treefall SDK patch release; stable C ABI 1.0 and the 0.9.4 C++ headers are
