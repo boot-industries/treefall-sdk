@@ -64,11 +64,11 @@ public:
       DWORD name_length = static_cast<DWORD>(std::size(name));
       const LSTATUS status =
           RegEnumKeyExW(root, index, name, &name_length, nullptr, nullptr, nullptr, nullptr);
-      if (status == ERROR_NO_MORE_ITEMS) {
-        break;
+      if (status == ERROR_MORE_DATA) {
+        continue; // a key name longer than the buffer is not an ASIO driver key
       }
       if (status != ERROR_SUCCESS) {
-        continue;
+        break; // ERROR_NO_MORE_ITEMS ends the scan; so does any persistent error
       }
       HKEY key = nullptr;
       if (RegOpenKeyExW(root, name, 0, KEY_READ, &key) != ERROR_SUCCESS) {
