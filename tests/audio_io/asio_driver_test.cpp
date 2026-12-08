@@ -19,6 +19,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -29,6 +30,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -81,6 +83,8 @@ struct FakeDriverSpec {
   ASIOError start_error = ASE_OK;
   ASIOError stop_error = ASE_OK;
   bool use_window_timer = false;
+  /// When set, every output channel carries this name (raw ANSI bytes).
+  std::string channel_name;
 };
 
 /// Everything a fake driver records; shared so it outlives the COM object.
@@ -106,6 +110,39 @@ struct FakeState {
   /// tests can inspect what the driver wrote.
   std::vector<std::array<std::vector<std::byte>, 2>> buffers;
   double rate = 0.0;
+
+  /// Test gates: while a gate is closed, the fake driver call that reaches it
+  /// parks until the gate opens.
+  std::mutex gate_mutex;
+  std::condition_variable gate_cv;
+  bool init_gate_closed = false;
+  bool output_ready_gate_closed = false;
+  std::atomic<int> init_parked{0};
+  std::atomic<int> output_ready_parked{0};
+  /// Set when start() found a non-zero byte in a driver buffer.
+  std::atomic<bool> start_saw_audio{false};
+
+  void setGate(bool& gate, bool closed) {
+    {
+      std::lock_guard<std::mutex> lock(gate_mutex);
+      gate = closed;
+    }
+    gate_cv.notify_all();
+  }
+
+  void parkWhileClosed(const bool& gate, std::atomic<int>& parked) {
+    std::unique_lock<std::mutex> lock(gate_mutex);
+    if (!gate) {
+      return;
+    }
+    ++parked;
+    gate_cv.wait(lock, [&gate] { return !gate; });
+  }
+
+  void openGates() {
+    setGate(init_gate_closed, false);
+    setGate(output_ready_gate_closed, false);
+  }
 
   void recordControlThread() {
     std::lock_guard<std::mutex> lock(mutex);
@@ -156,6 +193,7 @@ public:
   ASIOBool init(void*) override {
     state_->recordControlThread();
     ++state_->init_calls;
+    state_->parkWhileClosed(state_->init_gate_closed, state_->init_parked);
     APTTYPE type = APTTYPE_CURRENT;
     APTTYPEQUALIFIER qualifier = APTTYPEQUALIFIER_NONE;
     if (SUCCEEDED(CoGetApartmentType(&type, &qualifier))) {
@@ -189,6 +227,14 @@ public:
   ASIOError start() override {
     state_->recordControlThread();
     ++state_->start_calls;
+    for (const auto& pair : state_->buffers) {
+      for (const auto& half : pair) {
+        if (std::any_of(half.begin(), half.end(),
+                        [](std::byte value) { return value != std::byte{0}; })) {
+          state_->start_saw_audio.store(true);
+        }
+      }
+    }
     return state_->spec.start_error;
   }
   ASIOError stop() override {
@@ -253,7 +299,11 @@ public:
     info->isActive = ASIOFalse;
     info->channelGroup = 0;
     info->type = state_->spec.channel_types[channel];
-    std::snprintf(info->name, sizeof(info->name), "Out %zu", channel + 1);
+    if (!state_->spec.channel_name.empty()) {
+      std::snprintf(info->name, sizeof(info->name), "%s", state_->spec.channel_name.c_str());
+    } else {
+      std::snprintf(info->name, sizeof(info->name), "Out %zu", channel + 1);
+    }
     return ASE_OK;
   }
   ASIOError createBuffers(ASIOBufferInfo* infos, long count, long size,
@@ -292,6 +342,7 @@ public:
   }
   ASIOError outputReady() override {
     ++state_->output_ready_calls;
+    state_->parkWhileClosed(state_->output_ready_gate_closed, state_->output_ready_parked);
     return state_->spec.output_ready_supported ? ASE_OK : ASE_NotPresent;
   }
 
@@ -315,6 +366,9 @@ public:
   }
 
   std::vector<detail::ASIODriverEntry> installedDrivers() override {
+    if (list_throws.load()) {
+      throw std::runtime_error("registry unreadable");
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     return entries_;
   }
@@ -337,6 +391,8 @@ public:
   void* systemHandle() noexcept override {
     return nullptr;
   }
+
+  std::atomic<bool> list_throws{false};
 
   int createCalls(const char* clsid) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -381,21 +437,21 @@ public:
   int calls = 0;
 };
 
-void drive(FakeState& state, long index = 0, ASIOTime* time = nullptr) {
+void drive(FakeState& state, long index = 0, ASIOTime* time_info = nullptr) {
   ASSERT_NE(state.callbacks, nullptr);
-  if (time != nullptr) {
-    state.callbacks->bufferSwitchTimeInfo(time, index, ASIOTrue);
+  if (time_info != nullptr) {
+    state.callbacks->bufferSwitchTimeInfo(time_info, index, ASIOTrue);
   } else {
     state.callbacks->bufferSwitch(index, ASIOTrue);
   }
 }
 
 ASIOTime validTime(uint64_t position) {
-  ASIOTime time = {};
-  time.timeInfo.flags = kSystemTimeValid | kSamplePositionValid;
-  time.timeInfo.samplePosition.hi = static_cast<unsigned long>(position >> 32);
-  time.timeInfo.samplePosition.lo = static_cast<unsigned long>(position & 0xffffffffu);
-  return time;
+  ASIOTime time_info = {};
+  time_info.timeInfo.flags = kSystemTimeValid | kSamplePositionValid;
+  time_info.timeInfo.samplePosition.hi = static_cast<unsigned long>(position >> 32);
+  time_info.timeInfo.samplePosition.lo = static_cast<unsigned long>(position & 0xffffffffu);
+  return time_info;
 }
 
 class ASIODriverTest : public ::testing::Test {
@@ -548,11 +604,13 @@ TEST_F(ASIODriverTest, ConvertsEveryIntegerFormatWithClampingAndRounding) {
       EXPECT_EQ(decodeInteger(state_->buffers[0][0].data() + frame * width, format.type),
                 expected[frame]);
     }
-    // The second channel received its own constant, and the unused double
-    // buffer was not touched.
+    // The second channel received its own constant, and the double buffer the
+    // block did not target is silent, not left with whatever the driver
+    // allocated.
     EXPECT_EQ(decodeInteger(state_->buffers[1][0].data(), format.type),
               static_cast<int64_t>(std::llround(0.25 * scale)));
-    EXPECT_EQ(state_->buffers[0][1][0], std::byte{0x5a});
+    EXPECT_EQ(state_->buffers[0][1][0], std::byte{0});
+    EXPECT_EQ(decodeInteger(state_->buffers[0][1].data() + 3 * width, format.type), 0);
     // Frames the host left silent convert to zero.
     EXPECT_EQ(decodeInteger(state_->buffers[0][0].data() + 12 * width, format.type), 0);
     ASSERT_EQ(driver->stop(), SessionGraphError::OK);
@@ -852,53 +910,183 @@ TEST_F(ASIODriverTest, AnswersTheHostMessagesTheSpecificationDefines) {
   EXPECT_EQ(ask(kAsioEngineVersion), 2);
   EXPECT_EQ(ask(kAsioSupportsTimeInfo), 1);
   EXPECT_EQ(ask(kAsioSupportsTimeCode), 0);
-  for (const long supported :
-       {kAsioSelectorSupported, kAsioEngineVersion, kAsioResetRequest, kAsioBufferSizeChange,
-        kAsioResyncRequest, kAsioLatenciesChanged, kAsioSupportsTimeInfo}) {
+  for (const long supported : {kAsioSelectorSupported, kAsioEngineVersion, kAsioResetRequest,
+                               kAsioResyncRequest, kAsioLatenciesChanged, kAsioSupportsTimeInfo}) {
     EXPECT_EQ(ask(kAsioSelectorSupported, supported), 1) << supported;
   }
-  for (const long unsupported :
-       {kAsioSupportsTimeCode, kAsioMMCCommand, kAsioSupportsInputMonitor, kAsioOverload}) {
+  // A buffer size change cannot be adopted in place: the driver is told so and
+  // falls back to a reset request.
+  for (const long unsupported : {kAsioBufferSizeChange, kAsioSupportsTimeCode, kAsioMMCCommand,
+                                 kAsioSupportsInputMonitor, kAsioOverload}) {
     EXPECT_EQ(ask(kAsioSelectorSupported, unsupported), 0) << unsupported;
   }
   EXPECT_EQ(ask(kAsioOverload), 0);
   EXPECT_EQ(driver->getTelemetry().route_outcome, AudioRouteRuntimeOutcome::Healthy);
 }
 
-TEST_F(ASIODriverTest, ResetAndBufferSizeRequestsRequireReconfiguration) {
+void fillBuffers(FakeState& state, std::byte value) {
+  for (auto& pair : state.buffers) {
+    for (auto& half : pair) {
+      std::fill(half.begin(), half.end(), value);
+    }
+  }
+}
+
+bool allBuffersSilent(const FakeState& state) {
+  return std::all_of(state.buffers.begin(), state.buffers.end(), [](const auto& pair) {
+    return std::all_of(pair.begin(), pair.end(), [](const std::vector<std::byte>& half) {
+      return std::all_of(half.begin(), half.end(),
+                         [](std::byte value) { return value == std::byte{0}; });
+    });
+  });
+}
+
+void waitUntil(const std::function<bool()>& condition,
+               std::chrono::milliseconds limit = std::chrono::milliseconds(5000)) {
+  const auto deadline = std::chrono::steady_clock::now() + limit;
+  while (!condition() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+}
+
+/// Opens every gate of a fake driver when it leaves scope, so a failed
+/// assertion never leaves a thread parked inside the fake.
+struct GateGuard {
+  explicit GateGuard(FakeState& fake) : state(fake) {}
+  ~GateGuard() {
+    state.openGates();
+  }
+  FakeState& state;
+};
+
+struct TerminalMessage {
+  const char* name;
+  std::function<long(ASIOCallbacks&)> send;
+  long reply;
+  AudioRouteRuntimeOutcome outcome;
+};
+
+TEST_F(ASIODriverTest, ATerminalDriverMessageStopsTheHostCallbackAndWritesOnlySilence) {
+  const TerminalMessage messages[] = {
+      {"reset",
+       [](ASIOCallbacks& callbacks) {
+         return callbacks.asioMessage(kAsioResetRequest, 0, nullptr, nullptr);
+       },
+       1, AudioRouteRuntimeOutcome::FormatChanged},
+      {"buffer size",
+       [](ASIOCallbacks& callbacks) {
+         return callbacks.asioMessage(kAsioBufferSizeChange, 256, nullptr, nullptr);
+       },
+       0, AudioRouteRuntimeOutcome::BufferSizeChanged},
+      {"sample rate",
+       [](ASIOCallbacks& callbacks) {
+         callbacks.sampleRateDidChange(44100.0);
+         return 0L;
+       },
+       0, AudioRouteRuntimeOutcome::SampleRateChanged},
+  };
+  for (const TerminalMessage& message : messages) {
+    SCOPED_TRACE(message.name);
+    auto driver = makeDriver();
+    ASSERT_EQ(driver->initializeAudioOutput(request({0, 1}, 48000, 256)), SessionGraphError::OK);
+    RecordingCallback callback;
+    callback.fill = [](const AudioProcessBlock& block) {
+      for (uint32_t frame = 0; frame < block.num_frames; ++frame) {
+        block.output_buffers[0][frame] = 0.5f;
+      }
+    };
+    ASSERT_EQ(driver->start(&callback), SessionGraphError::OK);
+    ASSERT_NO_FATAL_FAILURE(drive(*state_, 0));
+    ASSERT_EQ(callback.calls, 1);
+    const int stops = state_->stop_calls.load();
+
+    EXPECT_EQ(message.send(*state_->callbacks), message.reply);
+    EXPECT_FALSE(driver->isRunning());
+    EXPECT_EQ(driver->getTelemetry().route_outcome, message.outcome);
+    EXPECT_EQ(driver->getAudioIoRouteState().state, AudioRouteState::ReconfigurationRequired);
+
+    // The driver keeps switching buffers until the host reacts: the backend
+    // never reaches the host again and only writes silence.
+    fillBuffers(*state_, std::byte{0x77});
+    const int ready = state_->output_ready_calls.load();
+    ASSERT_NO_FATAL_FAILURE(drive(*state_, 0));
+    ASSERT_NO_FATAL_FAILURE(drive(*state_, 1));
+    EXPECT_EQ(callback.calls, 1);
+    EXPECT_TRUE(allBuffersSilent(*state_));
+    EXPECT_EQ(state_->output_ready_calls.load(), ready + 2);
+    EXPECT_EQ(driver->start(&callback), SessionGraphError::NotReady);
+
+    // stop() releases the driver; an explicit initialize recovers, with or
+    // without it.
+    ASSERT_EQ(driver->stop(), SessionGraphError::OK);
+    EXPECT_EQ(state_->stop_calls.load(), stops + 1);
+    ASSERT_EQ(driver->initializeAudioOutput(request({0, 1}, 48000, 256)), SessionGraphError::OK);
+    EXPECT_EQ(driver->getTelemetry().route_outcome, AudioRouteRuntimeOutcome::Healthy);
+    ASSERT_EQ(driver->start(&callback), SessionGraphError::OK);
+    ASSERT_NO_FATAL_FAILURE(drive(*state_, 0));
+    EXPECT_EQ(callback.calls, 2);
+
+    message.send(*state_->callbacks);
+    EXPECT_FALSE(driver->isRunning());
+    ASSERT_EQ(driver->initializeAudioOutput(request({0, 1}, 48000, 256)), SessionGraphError::OK)
+        << "initialize works after a terminal outcome, with no stop in between";
+    EXPECT_EQ(driver->getTelemetry().route_outcome, AudioRouteRuntimeOutcome::Healthy);
+  }
+}
+
+TEST_F(ASIODriverTest, TheFirstTerminalCauseIsKept) {
   auto driver = makeDriver();
   ASSERT_EQ(driver->initializeAudioOutput(request()), SessionGraphError::OK);
   RecordingCallback callback;
   ASSERT_EQ(driver->start(&callback), SessionGraphError::OK);
-  EXPECT_EQ(driver->getAudioIoRouteState().state, AudioRouteState::Running);
-
   ASSERT_EQ(state_->callbacks->asioMessage(kAsioResetRequest, 0, nullptr, nullptr), 1);
-  EXPECT_EQ(driver->getAudioIoRouteState().state, AudioRouteState::ReconfigurationRequired);
+  ASSERT_EQ(state_->callbacks->asioMessage(kAsioBufferSizeChange, 128, nullptr, nullptr), 0);
   EXPECT_EQ(driver->getTelemetry().route_outcome, AudioRouteRuntimeOutcome::FormatChanged);
-
-  // The first cause is kept.
-  ASSERT_EQ(state_->callbacks->asioMessage(kAsioBufferSizeChange, 128, nullptr, nullptr), 1);
-  EXPECT_EQ(driver->getTelemetry().route_outcome, AudioRouteRuntimeOutcome::FormatChanged);
-
-  // The route keeps rendering until the host reacts, and cannot restart.
-  ASSERT_NO_FATAL_FAILURE(drive(*state_, 0));
-  EXPECT_EQ(callback.calls, 1);
-  ASSERT_EQ(driver->stop(), SessionGraphError::OK);
-  EXPECT_EQ(driver->start(&callback), SessionGraphError::NotReady);
-
-  // Explicit reinitialize recovers.
-  ASSERT_EQ(driver->initializeAudioOutput(request()), SessionGraphError::OK);
-  EXPECT_EQ(driver->getTelemetry().route_outcome, AudioRouteRuntimeOutcome::Healthy);
-  EXPECT_EQ(driver->start(&callback), SessionGraphError::OK);
   ASSERT_EQ(driver->stop(), SessionGraphError::OK);
 }
 
-TEST_F(ASIODriverTest, ABufferSizeChangeNamesItsOutcome) {
+TEST_F(ASIODriverTest, AResetRaisedInsideTheHostCallbackNeitherBlocksNorReachesTheHostAgain) {
   auto driver = makeDriver();
   ASSERT_EQ(driver->initializeAudioOutput(request()), SessionGraphError::OK);
-  ASSERT_EQ(state_->callbacks->asioMessage(kAsioBufferSizeChange, 128, nullptr, nullptr), 1);
-  EXPECT_EQ(driver->getTelemetry().route_outcome, AudioRouteRuntimeOutcome::BufferSizeChanged);
-  EXPECT_EQ(driver->getAudioIoRouteState().state, AudioRouteState::ReconfigurationRequired);
+  RecordingCallback callback;
+  callback.fill = [this](const AudioProcessBlock&) {
+    state_->callbacks->asioMessage(kAsioResetRequest, 0, nullptr, nullptr);
+  };
+  ASSERT_EQ(driver->start(&callback), SessionGraphError::OK);
+  ASSERT_NO_FATAL_FAILURE(drive(*state_, 0));
+  ASSERT_NO_FATAL_FAILURE(drive(*state_, 1));
+  EXPECT_EQ(callback.calls, 1);
+  EXPECT_FALSE(driver->isRunning());
+  EXPECT_EQ(driver->getTelemetry().route_outcome, AudioRouteRuntimeOutcome::FormatChanged);
+  ASSERT_EQ(driver->stop(), SessionGraphError::OK);
+}
+
+TEST_F(ASIODriverTest, ABufferSizeAnnouncementLimitsWhatIsWrittenAfterwards) {
+  auto driver = makeDriver();
+  ASSERT_EQ(driver->initializeAudioOutput(request({0}, 48000, 256)), SessionGraphError::OK);
+  RecordingCallback callback;
+  ASSERT_EQ(driver->start(&callback), SessionGraphError::OK);
+  ASSERT_EQ(state_->callbacks->asioMessage(kAsioBufferSizeChange, 64, nullptr, nullptr), 0);
+
+  // The driver may already have shrunk its buffers to 64 frames: nothing is
+  // written beyond them (float32: 4 bytes per frame).
+  fillBuffers(*state_, std::byte{0x77});
+  ASSERT_NO_FATAL_FAILURE(drive(*state_, 0));
+  const std::vector<std::byte>& buffer = state_->buffers[0][0];
+  EXPECT_TRUE(std::all_of(buffer.begin(), buffer.begin() + 64 * 4,
+                          [](std::byte value) { return value == std::byte{0}; }));
+  EXPECT_EQ(buffer[64 * 4], std::byte{0x77});
+  EXPECT_EQ(callback.calls, 0);
+  ASSERT_EQ(driver->stop(), SessionGraphError::OK);
+
+  // An unusable announced size means nothing is written at all.
+  ASSERT_EQ(driver->initializeAudioOutput(request({0}, 48000, 256)), SessionGraphError::OK);
+  ASSERT_EQ(driver->start(&callback), SessionGraphError::OK);
+  ASSERT_EQ(state_->callbacks->asioMessage(kAsioBufferSizeChange, 0, nullptr, nullptr), 0);
+  fillBuffers(*state_, std::byte{0x77});
+  ASSERT_NO_FATAL_FAILURE(drive(*state_, 0));
+  EXPECT_EQ(state_->buffers[0][0][0], std::byte{0x77});
+  ASSERT_EQ(driver->stop(), SessionGraphError::OK);
 }
 
 TEST_F(ASIODriverTest, ASampleRateChangeRequiresReconfigurationButTheSameRateDoesNot) {
@@ -1000,8 +1188,8 @@ TEST_F(ASIODriverTest, AValidDriverPositionIsPropagatedWithTheChunkOffset) {
   ASSERT_EQ(driver->start(&callback), SessionGraphError::OK);
 
   const uint64_t position = 0x1'0000'0040ULL; // needs both halves of the driver's 64-bit pair
-  ASIOTime time = validTime(position);
-  ASSERT_NO_FATAL_FAILURE(drive(*state_, 0, &time));
+  ASIOTime time_info = validTime(position);
+  ASSERT_NO_FATAL_FAILURE(drive(*state_, 0, &time_info));
   ASSERT_EQ(callback.blocks.size(), 4u);
   for (size_t chunk = 0; chunk < 4; ++chunk) {
     EXPECT_EQ(callback.blocks[chunk].position, position + chunk * 64u) << chunk;
@@ -1137,24 +1325,125 @@ TEST_F(ASIODriverTest, AFailedStopIsReportedAndTerminal) {
   EXPECT_EQ(driver->initializeAudioOutput(request()), SessionGraphError::OK);
 }
 
-TEST_F(ASIODriverTest, OnlyOneDriverCanBeOpenPerProcess) {
+TEST_F(ASIODriverTest, ARunningDriverIsNeverTornDownByAnotherObject) {
   auto first = makeDriver();
   ASSERT_EQ(first->initializeAudioOutput(request()), SessionGraphError::OK);
+  RecordingCallback callback;
+  ASSERT_EQ(first->start(&callback), SessionGraphError::OK);
 
   auto second = makeDriver();
   EXPECT_EQ(second->initializeAudioOutput(request()), SessionGraphError::NotReady);
   EXPECT_EQ(state_->init_calls.load(), 1) << "the refused open never loads a second driver";
-  EXPECT_EQ(second->getAudioIoRouteState().state, AudioRouteState::OutputUnavailable);
+  const AudioIoRouteState refused = second->getAudioIoRouteState();
+  EXPECT_EQ(refused.state, AudioRouteState::OutputUnavailable);
+  EXPECT_NE(refused.detail.find("running"), std::string::npos);
 
-  // The refused instance does not disturb the open one.
-  RecordingCallback callback;
-  ASSERT_EQ(first->start(&callback), SessionGraphError::OK);
+  // The refused instance does not disturb the running one.
+  EXPECT_TRUE(first->isRunning());
+  EXPECT_EQ(first->getTelemetry().route_outcome, AudioRouteRuntimeOutcome::Healthy);
   ASSERT_NO_FATAL_FAILURE(drive(*state_, 0));
   EXPECT_GT(callback.calls, 0);
+  EXPECT_EQ(state_->destroyed.load(), 0);
+
+  // Once the holder is stopped the newcomer takes over.
+  ASSERT_EQ(first->stop(), SessionGraphError::OK);
+  EXPECT_EQ(second->initializeAudioOutput(request()), SessionGraphError::OK);
+}
+
+TEST_F(ASIODriverTest, AStoppedHolderSurrendersTheSlotAndReportsATerminalOutcome) {
+  auto first = makeDriver();
+  ASSERT_EQ(first->initializeAudioOutput(request({0, 1}, 48000, 256)), SessionGraphError::OK);
+  RecordingCallback callback;
+  ASSERT_EQ(first->start(&callback), SessionGraphError::OK);
   ASSERT_EQ(first->stop(), SessionGraphError::OK);
 
-  first.reset();
-  EXPECT_EQ(second->initializeAudioOutput(request()), SessionGraphError::OK);
+  // A rate change through a second object, while the first is still open.
+  auto second = makeDriver();
+  ASSERT_EQ(second->initializeAudioOutput(request({0, 1}, 96000, 512)), SessionGraphError::OK);
+  EXPECT_EQ(second->getConfig().sample_rate, 96000u);
+  EXPECT_EQ(second->getConfig().buffer_size, 512u);
+  EXPECT_EQ(state_->destroyed.load(), 1) << "the surrendering holder released its driver";
+  EXPECT_EQ(state_->dispose_calls.load(), 1);
+
+  EXPECT_EQ(first->getTelemetry().route_outcome, AudioRouteRuntimeOutcome::OutputRouteUnavailable);
+  const AudioIoRouteState lost = first->getAudioIoRouteState();
+  EXPECT_EQ(lost.state, AudioRouteState::OutputUnavailable);
+  EXPECT_FALSE(lost.detail.empty());
+  EXPECT_TRUE(lost.active_output_device_id.empty());
+  EXPECT_FALSE(first->isRunning());
+  EXPECT_EQ(first->start(&callback), SessionGraphError::NotReady);
+
+  ASSERT_EQ(second->start(&callback), SessionGraphError::OK);
+  ASSERT_NO_FATAL_FAILURE(drive(*state_, 0));
+  EXPECT_GT(callback.calls, 0);
+  ASSERT_EQ(second->stop(), SessionGraphError::OK);
+
+  // The surrendered object needs initialize() again, and then takes the slot
+  // back from the (stopped) second one.
+  ASSERT_EQ(first->initializeAudioOutput(request({0, 1}, 48000, 256)), SessionGraphError::OK);
+  EXPECT_EQ(first->getTelemetry().route_outcome, AudioRouteRuntimeOutcome::Healthy);
+  EXPECT_EQ(second->getAudioIoRouteState().state, AudioRouteState::OutputUnavailable);
+  ASSERT_EQ(first->start(&callback), SessionGraphError::OK);
+  ASSERT_EQ(first->stop(), SessionGraphError::OK);
+}
+
+TEST_F(ASIODriverTest, ASecondObjectSwitchesToAnotherDriverOnceTheFirstIsStopped) {
+  const auto other = backend_->add("Second ASIO", kClsidB);
+  auto first = makeDriver();
+  ASSERT_EQ(first->initializeAudioOutput(request({0, 1}, 48000, 256, kClsidA)),
+            SessionGraphError::OK);
+  RecordingCallback callback;
+  ASSERT_EQ(first->start(&callback), SessionGraphError::OK);
+
+  auto second = makeDriver();
+  ASSERT_EQ(second->initializeAudioOutput(request({0, 1}, 48000, 256, kClsidB)),
+            SessionGraphError::NotReady);
+  ASSERT_EQ(first->stop(), SessionGraphError::OK);
+  ASSERT_EQ(second->initializeAudioOutput(request({0, 1}, 48000, 256, kClsidB)),
+            SessionGraphError::OK);
+  EXPECT_EQ(state_->destroyed.load(), 1);
+  EXPECT_EQ(other->init_calls.load(), 1);
+  EXPECT_EQ(first->getAudioIoRouteState().state, AudioRouteState::OutputUnavailable);
+  ASSERT_EQ(second->start(&callback), SessionGraphError::OK);
+  ASSERT_NO_FATAL_FAILURE(drive(*other, 0));
+  EXPECT_GT(callback.calls, 0);
+  ASSERT_EQ(second->stop(), SessionGraphError::OK);
+}
+
+TEST_F(ASIODriverTest, TheSlotIsNotSurrenderedWhileTheHolderIsInsideAControlCall) {
+  const auto other = backend_->add("Second ASIO", kClsidB);
+  auto first = makeDriver();
+  ASSERT_EQ(first->initializeAudioOutput(request({0, 1}, 48000, 256, kClsidA)),
+            SessionGraphError::OK);
+  RecordingCallback callback;
+  ASSERT_EQ(first->start(&callback), SessionGraphError::OK);
+
+  // A host callback is in flight, so the holder's stop() waits for its lease.
+  std::atomic<bool> entered{false};
+  std::atomic<bool> release{false};
+  callback.fill = [&](const AudioProcessBlock&) {
+    entered.store(true);
+    while (!release.load()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  };
+  std::thread driver_thread([this] { drive(*state_, 0); });
+  waitUntil([&] { return entered.load(); });
+  ASSERT_TRUE(entered.load());
+  std::thread stopper([&] { EXPECT_EQ(first->stop(), SessionGraphError::OK); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+  auto second = makeDriver();
+  EXPECT_EQ(second->initializeAudioOutput(request({0, 1}, 48000, 256, kClsidB)),
+            SessionGraphError::NotReady)
+      << "the holder is still running or inside stop()";
+  EXPECT_EQ(other->init_calls.load(), 0);
+
+  release.store(true);
+  driver_thread.join();
+  stopper.join();
+  EXPECT_EQ(second->initializeAudioOutput(request({0, 1}, 48000, 256, kClsidB)),
+            SessionGraphError::OK);
 }
 
 TEST_F(ASIODriverTest, DestroyingARunningDriverStopsDisposesAndReleasesIt) {
@@ -1231,9 +1520,9 @@ TEST_F(ASIODriverTest, TheDriverCallbackNeverAllocates) {
   tests::support::RtGuardState::reset();
   {
     const tests::support::RtSection section;
-    ASIOTime time = validTime(1000);
+    ASIOTime time_info = validTime(1000);
     for (long index = 0; index < 2; ++index) {
-      state_->callbacks->bufferSwitchTimeInfo(&time, index, ASIOTrue);
+      state_->callbacks->bufferSwitchTimeInfo(&time_info, index, ASIOTrue);
       state_->callbacks->bufferSwitch(index, ASIOTrue);
       state_->callbacks->asioMessage(kAsioSupportsTimeInfo, 0, nullptr, nullptr);
       state_->callbacks->asioMessage(kAsioResyncRequest, 0, nullptr, nullptr);
@@ -1304,6 +1593,214 @@ TEST_F(ASIODriverTest, EveryDriverControlCallRunsOnOneSingleThreadedApartmentWit
   }
 }
 
+// --- Driver callbacks against teardown ---------------------------------------------------------
+
+TEST_F(ASIODriverTest, TeardownWaitsForADriverCallbackStillInFlight) {
+  auto driver = makeDriver();
+  ASSERT_EQ(driver->initializeAudioOutput(request()), SessionGraphError::OK);
+  GateGuard gates(*state_);
+  state_->setGate(state_->output_ready_gate_closed, true);
+
+  // The driver thread is inside the silence path, parked in outputReady().
+  std::thread callback_thread([this] { drive(*state_, 0); });
+  waitUntil([this] { return state_->output_ready_parked.load() == 1; });
+  ASSERT_EQ(state_->output_ready_parked.load(), 1);
+
+  std::atomic<bool> torn_down{false};
+  std::thread teardown_thread([&] {
+    driver.reset();
+    torn_down.store(true);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  EXPECT_FALSE(torn_down.load()) << "teardown must wait for the callback";
+  EXPECT_EQ(state_->dispose_calls.load(), 0) << "buffers are not disposed under a callback";
+  EXPECT_EQ(state_->destroyed.load(), 0) << "the driver is not released under a callback";
+
+  state_->setGate(state_->output_ready_gate_closed, false);
+  callback_thread.join();
+  teardown_thread.join();
+  EXPECT_TRUE(torn_down.load());
+  EXPECT_EQ(state_->dispose_calls.load(), 1);
+  EXPECT_EQ(state_->destroyed.load(), 1);
+}
+
+TEST_F(ASIODriverTest, StopWaitsForAHostCallbackInFlightAndNoBlockReachesTheHostAfterwards) {
+  auto driver = makeDriver();
+  ASSERT_EQ(driver->initializeAudioOutput(request()), SessionGraphError::OK);
+  std::atomic<bool> entered{false};
+  std::atomic<bool> release{false};
+  RecordingCallback callback;
+  callback.fill = [&](const AudioProcessBlock&) {
+    entered.store(true);
+    while (!release.load()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  };
+  ASSERT_EQ(driver->start(&callback), SessionGraphError::OK);
+
+  std::thread callback_thread([this] { drive(*state_, 0); });
+  waitUntil([&] { return entered.load(); });
+  ASSERT_TRUE(entered.load());
+  std::atomic<bool> stopped{false};
+  std::thread stop_thread([&] {
+    EXPECT_EQ(driver->stop(), SessionGraphError::OK);
+    stopped.store(true);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  EXPECT_FALSE(stopped.load());
+  EXPECT_EQ(state_->stop_calls.load(), 0) << "the driver is stopped after the lease drains";
+
+  release.store(true);
+  callback_thread.join();
+  stop_thread.join();
+  EXPECT_TRUE(stopped.load());
+  EXPECT_EQ(state_->stop_calls.load(), 1);
+  const int calls = callback.calls;
+  ASSERT_NO_FATAL_FAILURE(drive(*state_, 1));
+  EXPECT_EQ(callback.calls, calls);
+}
+
+TEST_F(ASIODriverTest, ADriverCallbackAfterDestructionDoesNothing) {
+  ASIOCallbacks* callbacks = nullptr;
+  {
+    auto driver = makeDriver();
+    ASSERT_EQ(driver->initializeAudioOutput(request()), SessionGraphError::OK);
+    RecordingCallback callback;
+    ASSERT_EQ(driver->start(&callback), SessionGraphError::OK);
+    callbacks = state_->callbacks;
+  }
+  ASSERT_NE(callbacks, nullptr);
+  ASSERT_EQ(state_->destroyed.load(), 1);
+
+  // A driver that calls back after it was disposed finds a valid function table
+  // and no object: nothing is written, nothing is signalled.
+  fillBuffers(*state_, std::byte{0x77});
+  const int ready = state_->output_ready_calls.load();
+  ASIOTime time_info = validTime(1000);
+  callbacks->bufferSwitch(0, ASIOTrue);
+  callbacks->bufferSwitchTimeInfo(&time_info, 1, ASIOTrue);
+  callbacks->sampleRateDidChange(96000.0);
+  EXPECT_EQ(callbacks->asioMessage(kAsioResetRequest, 0, nullptr, nullptr), 0);
+  EXPECT_EQ(callbacks->asioMessage(kAsioEngineVersion, 0, nullptr, nullptr), 0);
+  EXPECT_FALSE(allBuffersSilent(*state_));
+  for (const auto& pair : state_->buffers) {
+    for (const auto& half : pair) {
+      EXPECT_TRUE(std::all_of(half.begin(), half.end(),
+                              [](std::byte value) { return value == std::byte{0x77}; }));
+    }
+  }
+  EXPECT_EQ(state_->output_ready_calls.load(), ready);
+}
+
+// --- Silence before the driver starts ----------------------------------------------------------
+
+TEST_F(ASIODriverTest, BothHalvesOfEveryOutputBufferAreSilentAfterCreateAndBeforeEveryStart) {
+  auto driver = makeDriver();
+  ASSERT_EQ(driver->initializeAudioOutput(request({0, 1})), SessionGraphError::OK);
+  // The fake hands out buffers full of 0x5a, like a driver that returns stale memory.
+  EXPECT_TRUE(allBuffersSilent(*state_));
+
+  RecordingCallback callback;
+  callback.fill = [](const AudioProcessBlock& block) {
+    for (uint16_t channel = 0; channel < block.num_output_channels; ++channel) {
+      for (uint32_t frame = 0; frame < block.num_frames; ++frame) {
+        block.output_buffers[channel][frame] = 0.5f;
+      }
+    }
+  };
+  ASSERT_EQ(driver->start(&callback), SessionGraphError::OK);
+  EXPECT_FALSE(state_->start_saw_audio.load()) << "first start";
+  ASSERT_NO_FATAL_FAILURE(drive(*state_, 0));
+  ASSERT_NO_FATAL_FAILURE(drive(*state_, 1));
+  EXPECT_FALSE(allBuffersSilent(*state_)) << "audio was rendered into both halves";
+  ASSERT_EQ(driver->stop(), SessionGraphError::OK);
+
+  // The last run left audio in both halves; the restart must not replay it.
+  ASSERT_EQ(driver->start(&callback), SessionGraphError::OK);
+  EXPECT_FALSE(state_->start_saw_audio.load()) << "the driver started with silent buffers";
+  EXPECT_TRUE(allBuffersSilent(*state_));
+  ASSERT_EQ(driver->stop(), SessionGraphError::OK);
+}
+
+// --- Request bookkeeping and strings -----------------------------------------------------------
+
+TEST_F(ASIODriverTest, AFailedInitializeStillReportsTheRequestedChannelCount) {
+  state_->spec.channel_types = std::vector<long>(4, ASIOSTFloat32LSB);
+  auto driver = makeDriver();
+  EXPECT_EQ(driver->initializeAudioOutput(request({0, 1, 2, 3, 4, 5})),
+            SessionGraphError::InvalidParameter);
+  const AudioIoRouteState route = driver->getAudioIoRouteState();
+  EXPECT_EQ(route.requested_output_channels, 6u);
+  EXPECT_EQ(route.requested_sample_rate, 48000u);
+  EXPECT_EQ(route.state, AudioRouteState::Failed);
+}
+
+TEST_F(ASIODriverTest, ARefusalBeforeAnyDriverLoadsCarriesAnOutcomeAndADetail) {
+  backend_->list_throws.store(true);
+  auto driver = makeDriver();
+  EXPECT_EQ(driver->initializeAudioOutput(request()), SessionGraphError::InternalError);
+  EXPECT_EQ(driver->getTelemetry().route_outcome, AudioRouteRuntimeOutcome::BackendFailure);
+  const AudioIoRouteState route = driver->getAudioIoRouteState();
+  EXPECT_EQ(route.state, AudioRouteState::Failed);
+  EXPECT_FALSE(route.detail.empty());
+  EXPECT_EQ(state_->init_calls.load(), 0);
+}
+
+bool isValidUtf8(const std::string& text) {
+  size_t index = 0;
+  while (index < text.size()) {
+    const auto lead = static_cast<unsigned char>(text[index]);
+    size_t length = 0;
+    if (lead < 0x80) {
+      length = 1;
+    } else if (lead >= 0xc2 && lead <= 0xdf) {
+      length = 2;
+    } else if (lead >= 0xe0 && lead <= 0xef) {
+      length = 3;
+    } else if (lead >= 0xf0 && lead <= 0xf4) {
+      length = 4;
+    } else {
+      return false;
+    }
+    if (index + length > text.size()) {
+      return false;
+    }
+    for (size_t offset = 1; offset < length; ++offset) {
+      if ((static_cast<unsigned char>(text[index + offset]) & 0xc0) != 0x80) {
+        return false;
+      }
+    }
+    index += length;
+  }
+  return true;
+}
+
+TEST_F(ASIODriverTest, DriverStringsReachTheHostAsUtf8) {
+  // 0xE9 is a lone byte in the ANSI code page (e-acute in Windows-1252) and
+  // invalid as UTF-8 on its own.
+  state_->spec.init_succeeds = false;
+  state_->spec.init_message = "Pas de mat\xE9riel";
+  state_->spec.channel_name = "Sortie \xE9";
+  auto driver = makeDriver();
+  ASSERT_EQ(driver->initializeAudioOutput(request()), SessionGraphError::NotReady);
+  const std::string message = driver->getAudioIoRouteState().detail;
+  EXPECT_TRUE(isValidUtf8(message)) << message;
+  EXPECT_NE(message.find("Pas de mat"), std::string::npos);
+
+  state_->spec.init_succeeds = true;
+  ASSERT_EQ(driver->initializeAudioOutput(request()), SessionGraphError::OK);
+  const auto endpoint = detail::asioEndpointCapabilitiesFor(idOf(kClsidA));
+  ASSERT_TRUE(endpoint.has_value());
+  ASSERT_FALSE(endpoint->output_channels.empty());
+  const std::string name = endpoint->output_channels[0].display_name;
+  EXPECT_TRUE(isValidUtf8(name)) << name;
+  EXPECT_EQ(name.compare(0, 7, "Sortie "), 0);
+  if (GetACP() == 1252) {
+    EXPECT_EQ(name, "Sortie \xC3\xA9");
+    EXPECT_EQ(message, "Pas de mat\xC3\xA9riel");
+  }
+}
+
 // --- Manager ---------------------------------------------------------------------------------
 
 class ASIOManagerTest : public ::testing::Test {
@@ -1339,7 +1836,7 @@ protected:
   std::shared_ptr<FakeState> unprobed_;
 };
 
-TEST_F(ASIOManagerTest, ListsEveryRegisteredDriverAndKeepsOneThatFailsToLoad) {
+TEST_F(ASIOManagerTest, ListsEveryRegisteredDriverWithoutLoadingAnyDriverCode) {
   auto manager = createAudioDriverManager();
   std::vector<AudioDeviceInfo> asio;
   for (auto& device : manager->enumerateDevices()) {
@@ -1350,70 +1847,180 @@ TEST_F(ASIOManagerTest, ListsEveryRegisteredDriverAndKeepsOneThatFailsToLoad) {
   ASSERT_EQ(asio.size(), 3u);
   EXPECT_EQ(asio[0].deviceId, idOf(kClsidA));
   EXPECT_EQ(asio[0].name, "Fake Good");
-  EXPECT_EQ(asio[0].maxChannels, 4u);
-  EXPECT_EQ(asio[0].supportedSampleRates, (std::vector<uint32_t>{44100, 48000, 96000}));
-  EXPECT_EQ(asio[0].supportedBufferSizes, (std::vector<uint32_t>{128, 256, 512, 1024}));
-  EXPECT_FALSE(asio[0].isDefaultDevice);
-  // The driver that fails to load stays listed, with nothing selectable.
   EXPECT_EQ(asio[1].deviceId, idOf(kClsidB));
-  EXPECT_EQ(asio[1].name, "Fake Broken");
-  EXPECT_EQ(asio[1].maxChannels, 0u);
-  EXPECT_TRUE(asio[1].supportedSampleRates.empty());
+  EXPECT_EQ(asio[2].deviceId, idOf(kClsidC));
+  for (const AudioDeviceInfo& device : asio) {
+    EXPECT_FALSE(device.isDefaultDevice);
+    EXPECT_EQ(device.maxChannels, 0u) << "nothing is known before a driver is probed";
+    EXPECT_TRUE(device.supportedSampleRates.empty());
+  }
 
   const auto endpoints = asioEndpoints(*manager);
   ASSERT_EQ(endpoints.size(), 3u);
-  EXPECT_EQ(endpoints[0].availability, AudioEndpointAvailability::Available);
-  EXPECT_TRUE(endpoints[0].supports_output);
-  EXPECT_FALSE(endpoints[0].supports_input);
-  EXPECT_EQ(endpoints[0].nominal_sample_rate, 48000u);
-  EXPECT_EQ(endpoints[0].current_buffer_size, 512u);
-  ASSERT_EQ(endpoints[0].output_channels.size(), 4u);
-  EXPECT_EQ(endpoints[0].output_channels[2].device_index, 2u);
-  EXPECT_EQ(endpoints[0].output_channels[2].display_name, "Out 3");
-  EXPECT_EQ(endpoints[0].output_channels[2].stable_id, idOf(kClsidA) + ":output:2");
-  EXPECT_EQ(endpoints[1].availability, AudioEndpointAvailability::Unavailable);
-  EXPECT_FALSE(endpoints[1].supports_output);
-  EXPECT_TRUE(endpoints[1].output_channels.empty());
-
-  const auto single = manager->getEndpointCapabilities(idOf(kClsidB));
-  ASSERT_TRUE(single.has_value());
-  EXPECT_EQ(single->availability, AudioEndpointAvailability::Unavailable);
+  for (const AudioEndpointCapabilities& endpoint : endpoints) {
+    EXPECT_EQ(endpoint.availability, AudioEndpointAvailability::Unknown);
+    EXPECT_FALSE(endpoint.supports_output);
+    EXPECT_TRUE(endpoint.output_channels.empty());
+  }
   EXPECT_FALSE(
       manager->getEndpointCapabilities(idOf("{00000000-0000-0000-0000-000000000000}")).has_value());
+  EXPECT_FALSE(manager->getDeviceInfo("asio:{00000000-0000-0000-0000-000000000000}").has_value());
+
+  // Listing never creates a driver.
+  EXPECT_EQ(backend_->createCalls(kClsidA), 0);
+  EXPECT_EQ(backend_->createCalls(kClsidB), 0);
+  EXPECT_EQ(backend_->createCalls(kClsidC), 0);
+}
+
+TEST_F(ASIOManagerTest, ProbesOneDriverWhenAHostAsksAboutIt) {
+  auto manager = createAudioDriverManager();
+  const auto endpoint = manager->getEndpointCapabilities(idOf(kClsidA));
+  ASSERT_TRUE(endpoint.has_value());
+  EXPECT_EQ(endpoint->availability, AudioEndpointAvailability::Available);
+  EXPECT_TRUE(endpoint->supports_output);
+  EXPECT_FALSE(endpoint->supports_input);
+  EXPECT_EQ(endpoint->nominal_sample_rate, 48000u);
+  EXPECT_EQ(endpoint->current_buffer_size, 512u);
+  ASSERT_EQ(endpoint->output_channels.size(), 4u);
+  EXPECT_EQ(endpoint->output_channels[2].device_index, 2u);
+  EXPECT_EQ(endpoint->output_channels[2].display_name, "Out 3");
+  EXPECT_EQ(endpoint->output_channels[2].stable_id, idOf(kClsidA) + ":output:2");
+  EXPECT_FALSE(endpoint->is_running_somewhere);
+
   const auto info = manager->getDeviceInfo(idOf(kClsidA));
   ASSERT_TRUE(info.has_value());
   EXPECT_EQ(info->driverType, "ASIO");
+  EXPECT_EQ(info->maxChannels, 4u);
+  EXPECT_EQ(info->supportedSampleRates, (std::vector<uint32_t>{44100, 48000, 96000}));
+  EXPECT_EQ(info->supportedBufferSizes, (std::vector<uint32_t>{128, 256, 512, 1024}));
+
+  // Only the driver that was asked about was loaded, and it is unloaded again.
+  EXPECT_EQ(backend_->createCalls(kClsidA), 2);
+  EXPECT_EQ(good_->destroyed.load(), 2);
+  EXPECT_EQ(backend_->createCalls(kClsidB), 0);
+  EXPECT_EQ(backend_->createCalls(kClsidC), 0);
 }
 
-TEST_F(ASIOManagerTest, MarksDriversThatFailToInitialiseOrOfferNoUsableFormat) {
+TEST_F(ASIOManagerTest, AProbeIsNotCachedSoALaterQueryReportsWhatTheDriverIsNow) {
+  auto manager = createAudioDriverManager();
+  auto before = manager->getEndpointCapabilities(idOf(kClsidA));
+  ASSERT_TRUE(before.has_value());
+  EXPECT_EQ(before->nominal_sample_rate, 48000u);
+  EXPECT_EQ(before->output_channels.size(), 4u);
+
+  // The interface was reconfigured (and gained outputs) while the app ran.
+  good_->spec.current_rate = 96000.0;
+  good_->spec.channel_types = std::vector<long>(6, ASIOSTInt24LSB);
+  good_->spec.buffer_preferred = 256;
+  const auto after = manager->getEndpointCapabilities(idOf(kClsidA));
+  ASSERT_TRUE(after.has_value());
+  EXPECT_EQ(after->nominal_sample_rate, 96000u);
+  EXPECT_EQ(after->output_channels.size(), 6u);
+  EXPECT_EQ(after->current_buffer_size, 256u);
+  EXPECT_EQ(backend_->createCalls(kClsidA), 2);
+}
+
+TEST_F(ASIOManagerTest, ADriverThatFailsOnceIsAvailableOnTheNextQuery) {
+  auto manager = createAudioDriverManager();
+  // The driver is not reachable yet (create fails), then its device is powered
+  // on, then it fails to initialise, then it works.
+  auto first = manager->getEndpointCapabilities(idOf(kClsidB));
+  ASSERT_TRUE(first.has_value());
+  EXPECT_EQ(first->availability, AudioEndpointAvailability::Unavailable);
+  EXPECT_FALSE(first->supports_output);
+  EXPECT_TRUE(first->output_channels.empty());
+  const auto failed_info = manager->getDeviceInfo(idOf(kClsidB));
+  ASSERT_TRUE(failed_info.has_value());
+  EXPECT_EQ(failed_info->maxChannels, 0u);
+  EXPECT_TRUE(failed_info->supportedSampleRates.empty());
+
   broken_->spec.create_result = S_OK;
   broken_->spec.init_succeeds = false;
+  const auto init_failed = manager->getEndpointCapabilities(idOf(kClsidB));
+  ASSERT_TRUE(init_failed.has_value());
+  EXPECT_EQ(init_failed->availability, AudioEndpointAvailability::Unavailable);
+  EXPECT_EQ(broken_->destroyed.load(), 1) << "a driver whose init fails is released";
+
+  broken_->spec.init_succeeds = true;
+  const auto working = manager->getEndpointCapabilities(idOf(kClsidB));
+  ASSERT_TRUE(working.has_value());
+  EXPECT_EQ(working->availability, AudioEndpointAvailability::Available);
+  EXPECT_EQ(working->output_channels.size(), 8u);
+  EXPECT_EQ(backend_->createCalls(kClsidB), 4);
+
+  // And the reverse: it is unplugged again.
+  broken_->spec.create_result = E_FAIL;
+  EXPECT_EQ(manager->getEndpointCapabilities(idOf(kClsidB))->availability,
+            AudioEndpointAvailability::Unavailable);
+}
+
+TEST_F(ASIOManagerTest, MarksADriverWithNoUsableFormat) {
   unprobed_->spec.channel_types = {ASIOSTInt32MSB, ASIOSTDSDInt8MSB1};
   auto manager = createAudioDriverManager();
-  const auto endpoints = asioEndpoints(*manager);
-  ASSERT_EQ(endpoints.size(), 3u);
-  EXPECT_EQ(endpoints[1].availability, AudioEndpointAvailability::Unavailable);
-  EXPECT_EQ(broken_->destroyed.load(), 1) << "a driver whose init fails is released";
-  EXPECT_EQ(endpoints[2].availability, AudioEndpointAvailability::FormatUnavailable);
-  EXPECT_FALSE(endpoints[2].supports_output);
-  EXPECT_TRUE(endpoints[2].output_channels.empty());
+  const auto endpoint = manager->getEndpointCapabilities(idOf(kClsidC));
+  ASSERT_TRUE(endpoint.has_value());
+  EXPECT_EQ(endpoint->availability, AudioEndpointAvailability::FormatUnavailable);
+  EXPECT_FALSE(endpoint->supports_output);
+  EXPECT_TRUE(endpoint->output_channels.empty());
   const auto info = manager->getDeviceInfo(idOf(kClsidC));
   ASSERT_TRUE(info.has_value());
   EXPECT_EQ(info->maxChannels, 0u);
 }
 
-TEST_F(ASIOManagerTest, ProbesEachDriverOncePerProcess) {
+TEST_F(ASIOManagerTest, AProbeThatNeverReturnsReportsUnavailableAndIsAbandonedNotRepeated) {
+  detail::setASIOProbeTimeoutForTesting(std::chrono::milliseconds(300));
+  GateGuard gates(*good_);
+  good_->setGate(good_->init_gate_closed, true);
   auto manager = createAudioDriverManager();
-  for (int round = 0; round < 3; ++round) {
-    (void)manager->enumerateDevices();
-    (void)manager->enumerateEndpointCapabilities();
-    (void)manager->getEndpointCapabilities(idOf(kClsidA));
-    (void)manager->getDeviceInfo(idOf(kClsidB));
-  }
+
+  // The driver hangs in init(): the query gives up at the timeout.
+  const auto started = std::chrono::steady_clock::now();
+  const auto first = manager->getEndpointCapabilities(idOf(kClsidA));
+  const auto waited = std::chrono::steady_clock::now() - started;
+  ASSERT_TRUE(first.has_value());
+  EXPECT_EQ(first->availability, AudioEndpointAvailability::Unavailable);
+  EXPECT_GE(waited, std::chrono::milliseconds(250));
+  EXPECT_LT(waited, std::chrono::seconds(4));
   EXPECT_EQ(backend_->createCalls(kClsidA), 1);
-  EXPECT_EQ(backend_->createCalls(kClsidB), 1);
-  EXPECT_EQ(backend_->createCalls(kClsidC), 1);
-  EXPECT_EQ(good_->destroyed.load(), 1) << "the probe unloads the driver again";
+  EXPECT_EQ(good_->init_parked.load(), 1) << "the abandoned probe thread is parked in the driver";
+
+  // While the probe thread is still stuck, the driver is not loaded a second
+  // time and the query does not wait again.
+  const auto again_started = std::chrono::steady_clock::now();
+  const auto again = manager->getDeviceInfo(idOf(kClsidA));
+  EXPECT_LT(std::chrono::steady_clock::now() - again_started, std::chrono::milliseconds(200));
+  ASSERT_TRUE(again.has_value());
+  EXPECT_EQ(again->maxChannels, 0u);
+  EXPECT_EQ(backend_->createCalls(kClsidA), 1);
+
+  // Opening it is refused instead of hanging the caller.
+  ASIOAudioDriver driver(backend_);
+  AudioOutputRouteRequest open;
+  open.output_device_id = idOf(kClsidA);
+  open.output_channel_map = {0, 1};
+  open.requested_sample_rate = 48000;
+  open.requested_buffer_size = 256;
+  EXPECT_EQ(driver.initializeAudioOutput(open), SessionGraphError::NotReady);
+  EXPECT_NE(driver.getAudioIoRouteState().detail.find("earlier probe"), std::string::npos);
+  EXPECT_EQ(backend_->createCalls(kClsidA), 1);
+
+  // The other drivers are unaffected.
+  const auto other = manager->getEndpointCapabilities(idOf(kClsidC));
+  ASSERT_TRUE(other.has_value());
+  EXPECT_EQ(other->availability, AudioEndpointAvailability::Available);
+
+  // When the driver finally answers, the abandoned thread releases it and a
+  // later query succeeds: the failure was never remembered.
+  good_->openGates();
+  std::optional<AudioEndpointCapabilities> later;
+  waitUntil([&] {
+    later = manager->getEndpointCapabilities(idOf(kClsidA));
+    return later.has_value() && later->availability == AudioEndpointAvailability::Available;
+  });
+  ASSERT_TRUE(later.has_value());
+  EXPECT_EQ(later->availability, AudioEndpointAvailability::Available);
+  EXPECT_EQ(backend_->createCalls(kClsidA), 2);
+  EXPECT_EQ(driver.initializeAudioOutput(open), SessionGraphError::OK);
 }
 
 TEST_F(ASIOManagerTest, NeverProbesWhileADriverIsOpenAndReportsItsLiveFacts) {
@@ -1427,32 +2034,39 @@ TEST_F(ASIOManagerTest, NeverProbesWhileADriverIsOpenAndReportsItsLiveFacts) {
   EXPECT_EQ(backend_->createCalls(kClsidA), 1);
 
   auto manager = createAudioDriverManager();
-  const auto endpoints = asioEndpoints(*manager);
-  ASSERT_EQ(endpoints.size(), 3u);
+  const auto live = manager->getEndpointCapabilities(idOf(kClsidA));
+  ASSERT_TRUE(live.has_value());
   // The open driver reports what it is doing now, without being loaded again.
-  EXPECT_EQ(endpoints[0].availability, AudioEndpointAvailability::Available);
-  EXPECT_TRUE(endpoints[0].is_running_somewhere);
-  EXPECT_EQ(endpoints[0].nominal_sample_rate, 96000u);
-  EXPECT_EQ(endpoints[0].current_buffer_size, 256u);
+  EXPECT_EQ(live->availability, AudioEndpointAvailability::Available);
+  EXPECT_TRUE(live->is_running_somewhere);
+  EXPECT_EQ(live->nominal_sample_rate, 96000u);
+  EXPECT_EQ(live->current_buffer_size, 256u);
+  EXPECT_EQ(manager->getDeviceInfo(idOf(kClsidA))->maxChannels, 4u);
+  const auto listed = asioEndpoints(*manager);
+  ASSERT_EQ(listed.size(), 3u);
+  EXPECT_TRUE(listed[0].is_running_somewhere);
   EXPECT_EQ(backend_->createCalls(kClsidA), 1);
-  // Drivers that were never probed are not loaded next to an open one.
-  EXPECT_EQ(endpoints[1].availability, AudioEndpointAvailability::Unknown);
-  EXPECT_EQ(endpoints[2].availability, AudioEndpointAvailability::Unknown);
-  EXPECT_EQ(backend_->createCalls(kClsidB), 0);
-  EXPECT_EQ(backend_->createCalls(kClsidC), 0);
 
-  // Once the driver closes, the next enumeration probes them.
+  // Other drivers are not loaded next to an open one: their facts are unknown.
+  for (const char* clsid : {kClsidB, kClsidC}) {
+    const auto unknown = manager->getEndpointCapabilities(idOf(clsid));
+    ASSERT_TRUE(unknown.has_value());
+    EXPECT_EQ(unknown->availability, AudioEndpointAvailability::Unknown);
+    EXPECT_EQ(manager->getDeviceInfo(idOf(clsid))->maxChannels, 0u);
+    EXPECT_EQ(backend_->createCalls(clsid), 0);
+  }
+
+  // Once the driver closes, a query probes the next one.
   driver.reset();
-  const auto after = asioEndpoints(*manager);
-  EXPECT_EQ(after[2].availability, AudioEndpointAvailability::Available);
-  EXPECT_FALSE(after[0].is_running_somewhere);
+  const auto after = manager->getEndpointCapabilities(idOf(kClsidC));
+  ASSERT_TRUE(after.has_value());
+  EXPECT_EQ(after->availability, AudioEndpointAvailability::Available);
   EXPECT_EQ(backend_->createCalls(kClsidC), 1);
-  EXPECT_EQ(backend_->createCalls(kClsidA), 1) << "the open driver's facts were cached";
+  EXPECT_FALSE(manager->getEndpointCapabilities(idOf(kClsidA))->is_running_somewhere);
 }
 
 TEST_F(ASIOManagerTest, CreatesTheDriverForAnAsioIdAndSwitchesToIt) {
   auto manager = createAudioDriverManager();
-  (void)manager->enumerateDevices(); // probes every driver before one is opened
   ASSERT_EQ(manager->setActiveDevice(idOf(kClsidA), 48000, 256), SessionGraphError::OK);
   IAudioDriver* active = manager->getActiveDriver();
   ASSERT_NE(active, nullptr);
@@ -1462,12 +2076,144 @@ TEST_F(ASIOManagerTest, CreatesTheDriverForAnAsioIdAndSwitchesToIt) {
   EXPECT_EQ(active->getConfig().num_outputs, 2u);
   EXPECT_EQ(manager->getCurrentDevice().value_or(""), idOf(kClsidA));
 
-  // A size the driver does not list is refused before any driver is touched.
+  // A size the open driver does not list is refused before any driver is touched.
   EXPECT_EQ(manager->setActiveDevice(idOf(kClsidA), 48000, 192),
             SessionGraphError::InvalidParameter);
-  // A driver that failed to load offers nothing to select.
+  EXPECT_EQ(manager->getActiveDriver(), active);
+  EXPECT_EQ(good_->destroyed.load(), 1) << "only the probe's driver was released";
+  // B cannot be probed next to the open A, so its own initialize decides (and
+  // fails to create the driver).
+  EXPECT_EQ(manager->setActiveDevice(idOf(kClsidB), 48000, 256), SessionGraphError::NotReady);
+  EXPECT_EQ(manager->getCurrentDevice().value_or(""), idOf(kClsidA));
+}
+
+TEST_F(ASIOManagerTest, RefusesAnUnlistedFormatOfADriverThatIsProbedAndFailed) {
+  auto manager = createAudioDriverManager();
   EXPECT_EQ(manager->setActiveDevice(idOf(kClsidB), 48000, 256),
+            SessionGraphError::InvalidParameter)
+      << "with nothing open the probe fails and nothing is selectable";
+  EXPECT_EQ(manager->setActiveDevice(idOf(kClsidA), 12345, 256),
             SessionGraphError::InvalidParameter);
+  EXPECT_FALSE(manager->getCurrentDevice().has_value());
+}
+
+TEST_F(ASIOManagerTest, SwitchesFromOneAsioDriverToAnother) {
+  broken_->spec.create_result = S_OK; // B is a working driver now
+  auto manager = createAudioDriverManager();
+  ASSERT_EQ(manager->setActiveDevice(idOf(kClsidA), 48000, 256), SessionGraphError::OK);
+  RecordingCallback callback;
+  ASSERT_EQ(manager->getActiveDriver()->start(&callback), SessionGraphError::OK);
+  ASSERT_TRUE(manager->getActiveDriver()->isRunning());
+
+  // B has never been probed and cannot be while A is open: B's own initialize
+  // checks the format. The running A is stopped by the manager first.
+  ASSERT_EQ(manager->setActiveDevice(idOf(kClsidB), 96000, 512), SessionGraphError::OK);
+  IAudioDriver* active = manager->getActiveDriver();
+  ASSERT_NE(active, nullptr);
+  EXPECT_EQ(manager->getCurrentDevice().value_or(""), idOf(kClsidB));
+  EXPECT_EQ(manager->getCurrentSampleRate(), 96000u);
+  EXPECT_EQ(manager->getCurrentBufferSize(), 512u);
+  EXPECT_EQ(active->getConfig().sample_rate, 96000u);
+  EXPECT_EQ(active->getConfig().output_device_id, idOf(kClsidB));
+  EXPECT_EQ(good_->stop_calls.load(), 1);
+  EXPECT_EQ(good_->destroyed.load(), 2) << "the probe's driver and the released previous driver";
+  EXPECT_EQ(backend_->createCalls(kClsidB), 1);
+
+  ASSERT_EQ(active->start(&callback), SessionGraphError::OK);
+  ASSERT_NO_FATAL_FAILURE(drive(*broken_, 0));
+  EXPECT_GT(callback.calls, 0);
+  ASSERT_EQ(active->stop(), SessionGraphError::OK);
+
+  // And back again, through a driver whose facts are now unknown.
+  ASSERT_EQ(manager->setActiveDevice(idOf(kClsidA), 48000, 256), SessionGraphError::OK);
+  EXPECT_EQ(manager->getCurrentDevice().value_or(""), idOf(kClsidA));
+}
+
+TEST_F(ASIOManagerTest, ChangesTheRateAndBufferSizeOfTheOpenDriver) {
+  auto manager = createAudioDriverManager();
+  ASSERT_EQ(manager->setActiveDevice(idOf(kClsidA), 48000, 256), SessionGraphError::OK);
+  RecordingCallback callback;
+  ASSERT_EQ(manager->getActiveDriver()->start(&callback), SessionGraphError::OK);
+  EXPECT_EQ(backend_->createCalls(kClsidA), 2) << "one probe, one open";
+
+  ASSERT_EQ(manager->setActiveDevice(idOf(kClsidA), 96000, 512), SessionGraphError::OK);
+  IAudioDriver* active = manager->getActiveDriver();
+  ASSERT_NE(active, nullptr);
+  EXPECT_EQ(active->getConfig().sample_rate, 96000u);
+  EXPECT_EQ(active->getConfig().buffer_size, 512u);
+  EXPECT_EQ(manager->getCurrentSampleRate(), 96000u);
+  EXPECT_EQ(manager->getCurrentBufferSize(), 512u);
+  EXPECT_EQ(good_->buffer_size, 512);
+  EXPECT_EQ(backend_->createCalls(kClsidA), 3) << "the open driver was not probed again";
+  EXPECT_EQ(good_->stop_calls.load(), 1);
+
+  ASSERT_EQ(active->start(&callback), SessionGraphError::OK);
+  ASSERT_NO_FATAL_FAILURE(drive(*good_, 0));
+  EXPECT_GT(callback.calls, 0);
+  ASSERT_EQ(active->stop(), SessionGraphError::OK);
+
+  // The open driver's live facts validate the new format.
+  EXPECT_EQ(manager->setActiveDevice(idOf(kClsidA), 88200, 512),
+            SessionGraphError::InvalidParameter);
+  EXPECT_EQ(manager->getActiveDriver(), active);
+}
+
+TEST_F(ASIOManagerTest, AFailedCandidateRestoresThePreviousRoute) {
+  broken_->spec.create_result = S_OK;
+  auto manager = createAudioDriverManager();
+  ASSERT_EQ(manager->setActiveDevice(idOf(kClsidA), 48000, 256), SessionGraphError::OK);
+  IAudioDriver* previous = manager->getActiveDriver();
+  RecordingCallback callback;
+  ASSERT_EQ(previous->start(&callback), SessionGraphError::OK);
+
+  broken_->spec.init_succeeds = false; // B's device is not connected
+  EXPECT_EQ(manager->setActiveDevice(idOf(kClsidB), 48000, 256), SessionGraphError::NotReady);
+
+  // The previous route is still the active one, open again but stopped: the
+  // host starts it. It is not left in a dangling state.
+  EXPECT_EQ(manager->getActiveDriver(), previous);
+  EXPECT_EQ(manager->getCurrentDevice().value_or(""), idOf(kClsidA));
+  EXPECT_EQ(manager->getCurrentSampleRate(), 48000u);
+  EXPECT_FALSE(previous->isRunning());
+  const AudioIoRouteState route = previous->getAudioIoRouteState();
+  EXPECT_EQ(route.state, AudioRouteState::Inactive);
+  EXPECT_EQ(route.active_output_device_id, idOf(kClsidA));
+  EXPECT_EQ(route.actual_sample_rate, 48000u);
+  EXPECT_EQ(route.actual_buffer_size, 256u);
+  EXPECT_EQ(broken_->destroyed.load(), 1) << "the failed candidate was released";
+  ASSERT_EQ(previous->start(&callback), SessionGraphError::OK);
+  const int calls = callback.calls;
+  ASSERT_NO_FATAL_FAILURE(drive(*good_, 0));
+  EXPECT_GT(callback.calls, calls);
+  ASSERT_EQ(previous->stop(), SessionGraphError::OK);
+}
+
+TEST_F(ASIOManagerTest, ALostPreviousRouteIsReportedNotLeftDangling) {
+  broken_->spec.create_result = S_OK;
+  auto manager = createAudioDriverManager();
+  ASSERT_EQ(manager->setActiveDevice(idOf(kClsidA), 48000, 256), SessionGraphError::OK);
+  IAudioDriver* previous = manager->getActiveDriver();
+  RecordingCallback callback;
+  ASSERT_EQ(previous->start(&callback), SessionGraphError::OK);
+
+  // Both the candidate and the previous device are gone.
+  broken_->spec.init_succeeds = false;
+  good_->spec.create_result = E_FAIL;
+  EXPECT_EQ(manager->setActiveDevice(idOf(kClsidB), 48000, 256), SessionGraphError::NotReady);
+
+  EXPECT_EQ(manager->getActiveDriver(), previous) << "the manager still owns a valid driver";
+  EXPECT_FALSE(previous->isRunning());
+  const AudioIoRouteState route = previous->getAudioIoRouteState();
+  EXPECT_EQ(route.state, AudioRouteState::OutputUnavailable);
+  EXPECT_FALSE(route.detail.empty());
+  EXPECT_TRUE(route.active_output_device_id.empty());
+  EXPECT_EQ(previous->getTelemetry().route_outcome,
+            AudioRouteRuntimeOutcome::OutputRouteUnavailable);
+  EXPECT_EQ(previous->start(&callback), SessionGraphError::NotReady);
+
+  // The host recovers by selecting a working device again.
+  good_->spec.create_result = S_OK;
+  EXPECT_EQ(manager->setActiveDevice(idOf(kClsidA), 48000, 256), SessionGraphError::OK);
 }
 
 } // namespace

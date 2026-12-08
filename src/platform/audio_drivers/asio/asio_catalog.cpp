@@ -7,13 +7,17 @@
 #include "asio_driver.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 
 namespace orpheus::detail {
@@ -32,20 +36,37 @@ std::string upperAscii(std::string value) {
   return value;
 }
 
+constexpr std::chrono::milliseconds kDefaultProbeTimeout{5000};
+
+/// One probe of one driver, running on a worker thread.
+struct ProbeJob {
+  bool done = false;
+  /// The query that started the probe gave up waiting. The worker keeps
+  /// running; see `factsFor`.
+  bool abandoned = false;
+  ASIODriverFacts facts;
+};
+
 struct ProcessState {
-  /// Guards every member and serialises a probe against the claim of the open
-  /// slot: a driver is never probed while another is open or being opened.
+  /// Guards every member. It is never held while a driver is loaded or
+  /// released: probes run on worker threads, and the only driver code reached
+  /// under it is a stopped holder's teardown during a surrender.
   std::mutex mutex;
+  /// Signalled when a probe finishes or is abandoned.
+  std::condition_variable changed;
   std::shared_ptr<IASIOHostBackend> backend;
-  /// Probe results keyed by upper-case class id.
-  std::map<std::string, ASIODriverFacts> cache;
+  /// Probes in progress, keyed by upper-case class id. Results are not kept.
+  std::map<std::string, std::shared_ptr<ProbeJob>> probes;
+  std::chrono::milliseconds probe_timeout = kDefaultProbeTimeout;
   IASIOOpenDriver* open_driver = nullptr;
   std::string open_clsid;
 };
 
 ProcessState& processState() {
-  static ProcessState state;
-  return state;
+  // Never destroyed: a probe thread that is stuck in a driver (see `factsFor`)
+  // may outlive `main`, and must find its state intact.
+  static ProcessState* const state = new ProcessState;
+  return *state;
 }
 
 /// Sizes a range with no arithmetic step offers: its limits, the preferred
@@ -97,9 +118,17 @@ AudioEndpointAvailability availabilityOf(const ASIODriverFacts& facts) {
   return AudioEndpointAvailability::Unknown;
 }
 
-ASIODriverFacts probeEntry(IASIOHostBackend& backend, const ASIODriverEntry& entry) {
+ASIODriverFacts failedProbe(std::string text) {
   ASIODriverFacts facts;
   facts.state = ASIOProbeState::LoadFailed;
+  facts.failure = std::move(text);
+  return facts;
+}
+
+/// Loads one driver on a private apartment, reads its facts and releases it.
+/// Runs on a probe worker thread.
+ASIODriverFacts probeEntry(IASIOHostBackend& backend, const ASIODriverEntry& entry) {
+  ASIODriverFacts facts = failedProbe({});
   try {
     ASIOApartment apartment;
     if (!apartment.ready()) {
@@ -118,7 +147,8 @@ ASIODriverFacts probeEntry(IASIOHostBackend& backend, const ASIODriverEntry& ent
         char message[128] = {};
         driver->getErrorMessage(message);
         message[sizeof(message) - 1] = '\0';
-        facts.failure = message[0] != '\0' ? message : "The driver failed to initialise.";
+        facts.failure =
+            message[0] != '\0' ? ansiToUtf8(message) : "The driver failed to initialise.";
       } else {
         const int32_t error = probeLoadedASIODriver(*driver, facts);
         if (error != 0) {
@@ -137,27 +167,82 @@ ASIODriverFacts probeEntry(IASIOHostBackend& backend, const ASIODriverEntry& ent
   return facts;
 }
 
-/// Facts for one entry: the live facts of the open driver, a cached probe, or a
-/// new probe when no driver is open. While any driver is open nothing else is
-/// loaded, so an unprobed entry stays Unprobed (and uncached) until it can be.
+void runProbe(std::shared_ptr<IASIOHostBackend> backend, ASIODriverEntry entry, std::string key,
+              std::shared_ptr<ProbeJob> job) {
+  ASIODriverFacts facts = probeEntry(*backend, entry);
+  ProcessState& state = processState();
+  {
+    std::lock_guard<std::mutex> lock(state.mutex);
+    job->facts = std::move(facts);
+    job->done = true;
+    const auto running = state.probes.find(key);
+    if (running != state.probes.end() && running->second == job) {
+      state.probes.erase(running);
+    }
+  }
+  state.changed.notify_all();
+}
+
+enum class ProbeMode {
+  /// Registry listing: nothing is loaded.
+  Never,
+  /// A host asked about this driver: probe it unless it is open.
+  OnDemand,
+};
+
+/// Facts for one entry: the live facts of the open driver, otherwise (when
+/// asked to) a fresh probe, otherwise nothing. Nothing is cached, so a driver
+/// that failed once, or that changed since the last query, reports what it is
+/// now. While any driver is open no other is loaded, and the entry stays
+/// `Unprobed`.
+///
+/// A probe loads the driver on a worker thread and waits for it at most
+/// `probe_timeout`, without holding the catalogue lock. A driver that has not
+/// answered by then is reported `LoadFailed`, and its worker is abandoned: it
+/// keeps running inside the driver, and holds that driver's COM object, the
+/// private apartment thread, the backend and the probe job until the driver
+/// returns (never, for a driver that hangs). While it is abandoned the same
+/// driver is not loaded a second time (queries report it unavailable at once,
+/// and opening it is refused); when the worker does return it releases the
+/// driver and the next query probes afresh.
 ASIODriverFacts factsFor(const std::shared_ptr<IASIOHostBackend>& backend,
-                         const ASIODriverEntry& entry) {
+                         const ASIODriverEntry& entry, ProbeMode mode) {
   ProcessState& state = processState();
   const std::string key = upperAscii(entry.clsid);
-  std::lock_guard<std::mutex> lock(state.mutex);
+  std::unique_lock<std::mutex> lock(state.mutex);
   if (state.open_driver != nullptr && state.open_clsid == key) {
     return state.open_driver->liveFacts();
   }
-  const auto cached = state.cache.find(key);
-  if (cached != state.cache.end()) {
-    return cached->second;
-  }
-  if (state.open_driver != nullptr) {
+  if (mode == ProbeMode::Never || state.open_driver != nullptr) {
     return {};
   }
-  ASIODriverFacts facts = probeEntry(*backend, entry);
-  state.cache[key] = facts;
-  return facts;
+
+  std::shared_ptr<ProbeJob> job;
+  const auto running = state.probes.find(key);
+  if (running != state.probes.end()) {
+    job = running->second;
+    if (job->abandoned) {
+      return failedProbe("The driver is still not answering an earlier probe.");
+    }
+  } else {
+    job = std::make_shared<ProbeJob>();
+    state.probes.emplace(key, job);
+    try {
+      std::thread(runProbe, backend, entry, key, job).detach();
+    } catch (...) {
+      state.probes.erase(key);
+      return failedProbe("The ASIO probe thread could not start.");
+    }
+  }
+
+  state.changed.wait_for(lock, state.probe_timeout, [&job] { return job->done; });
+  if (!job->done) {
+    job->abandoned = true;
+    lock.unlock();
+    state.changed.notify_all();
+    return failedProbe("The driver did not answer within the probe timeout.");
+  }
+  return job->facts;
 }
 
 AudioDeviceInfo makeDeviceInfo(const ASIODriverEntry& entry, const ASIODriverFacts& facts) {
@@ -268,15 +353,37 @@ std::vector<uint32_t> listASIOBufferSizes(const ASIOBufferRange& range) {
   return sizes;
 }
 
-bool claimASIODriverSlot(IASIOOpenDriver& driver, const std::string& clsid) {
+ASIOClaim claimASIODriverSlot(IASIOOpenDriver& driver, const std::string& clsid) {
   ProcessState& state = processState();
-  std::lock_guard<std::mutex> lock(state.mutex);
+  const std::string key = upperAscii(clsid);
+  std::unique_lock<std::mutex> lock(state.mutex);
+  // Probes still inside their timeout finish first (they are bounded); an
+  // abandoned probe of this very driver refuses the claim instead.
+  for (;;) {
+    const auto same = state.probes.find(key);
+    if (same != state.probes.end() && same->second->abandoned) {
+      return ASIOClaim::DriverStuck;
+    }
+    const bool probing = std::any_of(state.probes.begin(), state.probes.end(),
+                                     [](const auto& probe) { return !probe.second->abandoned; });
+    if (!probing) {
+      break;
+    }
+    state.changed.wait(lock);
+  }
   if (state.open_driver != nullptr) {
-    return false;
+    switch (state.open_driver->surrenderSlot()) {
+    case ASIOSurrender::Surrendered:
+      break;
+    case ASIOSurrender::Running:
+      return ASIOClaim::HolderRunning;
+    case ASIOSurrender::Busy:
+      return ASIOClaim::HolderBusy;
+    }
   }
   state.open_driver = &driver;
-  state.open_clsid = upperAscii(clsid);
-  return true;
+  state.open_clsid = key;
+  return ASIOClaim::Claimed;
 }
 
 void releaseASIODriverSlot(IASIOOpenDriver& driver) noexcept {
@@ -288,12 +395,29 @@ void releaseASIODriverSlot(IASIOOpenDriver& driver) noexcept {
   }
 }
 
-void rememberASIODriverFacts(const std::string& clsid, const ASIODriverFacts& facts) {
-  ProcessState& state = processState();
-  std::lock_guard<std::mutex> lock(state.mutex);
-  ASIODriverFacts stored = facts;
-  stored.open_in_process = false;
-  state.cache[upperAscii(clsid)] = std::move(stored);
+std::string ansiToUtf8(const char* text) {
+  if (text == nullptr || text[0] == '\0') {
+    return {};
+  }
+  const int wide_size = MultiByteToWideChar(CP_ACP, 0, text, -1, nullptr, 0);
+  if (wide_size > 1) {
+    std::wstring wide(static_cast<size_t>(wide_size), L'\0');
+    if (MultiByteToWideChar(CP_ACP, 0, text, -1, wide.data(), wide_size) > 0) {
+      const int size =
+          WideCharToMultiByte(CP_UTF8, 0, wide.data(), wide_size - 1, nullptr, 0, nullptr, nullptr);
+      if (size > 0) {
+        std::string result(static_cast<size_t>(size), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, wide.data(), wide_size - 1, result.data(), size, nullptr,
+                            nullptr);
+        return result;
+      }
+    }
+  }
+  std::string ascii;
+  for (const char* cursor = text; *cursor != '\0'; ++cursor) {
+    ascii.push_back(static_cast<unsigned char>(*cursor) < 0x80 ? *cursor : '?');
+  }
+  return ascii;
 }
 
 std::shared_ptr<IASIOHostBackend> asioProcessBackend() {
@@ -309,7 +433,14 @@ void setASIOBackendForTesting(std::shared_ptr<IASIOHostBackend> backend) {
   ProcessState& state = processState();
   std::lock_guard<std::mutex> lock(state.mutex);
   state.backend = std::move(backend);
-  state.cache.clear();
+  state.probes.clear();
+  state.probe_timeout = kDefaultProbeTimeout;
+}
+
+void setASIOProbeTimeoutForTesting(std::chrono::milliseconds timeout) {
+  ProcessState& state = processState();
+  std::lock_guard<std::mutex> lock(state.mutex);
+  state.probe_timeout = timeout;
 }
 
 int32_t probeLoadedASIODriver(IASIO& driver, ASIODriverFacts& facts) {
@@ -330,7 +461,7 @@ int32_t probeLoadedASIODriver(IASIO& driver, ASIODriverFacts& facts) {
     channel_facts.index = static_cast<uint16_t>(channel);
     if (driver.getChannelInfo(&info) == ASE_OK) {
       info.name[sizeof(info.name) - 1] = '\0';
-      channel_facts.name = info.name;
+      channel_facts.name = ansiToUtf8(info.name);
       channel_facts.sample_type = static_cast<int32_t>(info.type);
       channel_facts.supported = asioOutputFormatFor(channel_facts.sample_type).has_value();
     }
@@ -375,25 +506,30 @@ std::vector<AudioDeviceInfo> asioDeviceInfos() {
   const auto backend = asioProcessBackend();
   std::vector<AudioDeviceInfo> devices;
   for (const ASIODriverEntry& entry : backend->installedDrivers()) {
-    devices.push_back(makeDeviceInfo(entry, factsFor(backend, entry)));
+    devices.push_back(makeDeviceInfo(entry, factsFor(backend, entry, ProbeMode::Never)));
   }
   return devices;
 }
 
-std::optional<AudioDeviceInfo> asioDeviceInfo(const std::string& device_id) {
+ASIODeviceLookup lookupASIODevice(const std::string& device_id) {
   const auto backend = asioProcessBackend();
   const auto entry = findEntry(*backend, device_id);
   if (!entry) {
-    return std::nullopt;
+    return {};
   }
-  return makeDeviceInfo(*entry, factsFor(backend, *entry));
+  const ASIODriverFacts facts = factsFor(backend, *entry, ProbeMode::OnDemand);
+  return {makeDeviceInfo(*entry, facts), facts.state};
+}
+
+std::optional<AudioDeviceInfo> asioDeviceInfo(const std::string& device_id) {
+  return lookupASIODevice(device_id).info;
 }
 
 std::vector<AudioEndpointCapabilities> asioEndpointCapabilities() {
   const auto backend = asioProcessBackend();
   std::vector<AudioEndpointCapabilities> endpoints;
   for (const ASIODriverEntry& entry : backend->installedDrivers()) {
-    endpoints.push_back(makeEndpoint(entry, factsFor(backend, entry)));
+    endpoints.push_back(makeEndpoint(entry, factsFor(backend, entry, ProbeMode::Never)));
   }
   return endpoints;
 }
@@ -404,7 +540,7 @@ std::optional<AudioEndpointCapabilities> asioEndpointCapabilitiesFor(const std::
   if (!entry) {
     return std::nullopt;
   }
-  return makeEndpoint(*entry, factsFor(backend, *entry));
+  return makeEndpoint(*entry, factsFor(backend, *entry, ProbeMode::OnDemand));
 }
 
 } // namespace orpheus::detail

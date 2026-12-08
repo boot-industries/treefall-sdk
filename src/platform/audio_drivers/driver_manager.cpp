@@ -435,18 +435,36 @@ SessionGraphError AudioDriverManager::setActiveDevice(const std::string& device_
     std::lock_guard<std::mutex> transition_lock(m_transitionMutex);
     try {
       // Enumeration and backend calls may block or reenter state getters.
-      const auto device_info = getDeviceInfo(device_id);
+      std::optional<AudioDeviceInfo> device_info;
+      bool driver_checks_format = false;
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_ASIO)
+      if (device_id.rfind("asio:", 0) == 0) {
+        auto lookup = detail::lookupASIODevice(device_id);
+        device_info = std::move(lookup.info);
+        // A driver that cannot be probed because another ASIO driver is open
+        // (the active one, for a switch) has no facts yet; its own
+        // initialize() checks the rate exactly and resolves the buffer size.
+        driver_checks_format = lookup.state == detail::ASIOProbeState::Unprobed;
+      } else {
+        device_info = getDeviceInfo(device_id);
+      }
+#else
+      device_info = getDeviceInfo(device_id);
+#endif
       if (!device_info.has_value() ||
-          !isSampleRateSupported(device_info->supportedSampleRates, sample_rate) ||
-          !isBufferSizeSupported(device_info->supportedBufferSizes, buffer_size)) {
+          (!driver_checks_format &&
+           (!isSampleRateSupported(device_info->supportedSampleRates, sample_rate) ||
+            !isBufferSizeSupported(device_info->supportedBufferSizes, buffer_size)))) {
         return SessionGraphError::InvalidParameter;
       }
 
       std::string candidate_device_id = device_id;
       IAudioDriver* old_driver;
+      [[maybe_unused]] std::string old_device_id;
       {
         std::lock_guard<std::mutex> state_lock(m_mutex);
         old_driver = m_activeDriver.get();
+        old_device_id = m_currentDeviceId;
         notification = m_deviceChangeCallback;
       }
       // The transition lock keeps the manager's old driver owned and published
@@ -467,8 +485,30 @@ SessionGraphError AudioDriverManager::setActiveDevice(const std::string& device_
       if (!candidate) {
         return SessionGraphError::InternalError;
       }
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_ASIO)
+      // Only one ASIO driver can be open per process, and a driver cannot be
+      // opened twice. Switching ASIO device, or changing rate or buffer size
+      // on the same driver, therefore stops the active ASIO driver first (an
+      // audible gap) and lets the candidate take over its slot. When the
+      // candidate fails, the previous route is initialised again (open but
+      // stopped; the host starts it); when that fails too the previous driver
+      // reports the loss in its route state. Nothing else is ever torn down.
+      std::optional<AudioDriverConfig> previous_route;
+      if (old_driver && device_id.rfind("asio:", 0) == 0 && old_device_id.rfind("asio:", 0) == 0) {
+        previous_route = old_driver->getConfig();
+        const SessionGraphError stop_result = old_driver->stop();
+        if (stop_result != SessionGraphError::OK) {
+          return stop_result;
+        }
+      }
+#endif
       const SessionGraphError init_result = candidate->initialize(config);
       if (init_result != SessionGraphError::OK) {
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_ASIO)
+        if (previous_route && old_driver->getAudioIoRouteState().active_output_device_id.empty()) {
+          (void)old_driver->initialize(*previous_route);
+        }
+#endif
         return init_result;
       }
       const auto& candidate_config = candidate->getConfig();
