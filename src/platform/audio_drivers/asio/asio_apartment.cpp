@@ -104,7 +104,9 @@ void ASIOApartment::threadMain() {
     if (drainPending()) {
       break;
     }
-    MsgWaitForMultipleObjects(1, &wake_, FALSE, INFINITE, QS_ALLINPUT);
+    // MWMO_INPUTAVAILABLE: a message a driver already peeked at during a task
+    // is still "available" and must not leave the thread asleep.
+    MsgWaitForMultipleObjectsEx(1, &wake_, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
   }
   CoUninitialize();
 }
