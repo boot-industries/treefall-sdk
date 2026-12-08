@@ -133,6 +133,9 @@ if(WIN32 AND ORPHEUS_ENABLE_WASAPI)
     add_library(orpheus_audio_driver_wasapi STATIC
         wasapi/wasapi_driver.cpp
         wasapi/wasapi_driver.h
+        wasapi/wasapi_device_format.h
+        wasapi/wasapi_endpoint_monitor.cpp
+        wasapi/wasapi_endpoint_monitor.h
         wasapi/wasapi_endpoint_notifier.cpp
         wasapi/wasapi_endpoint_notifier.h
         wasapi/wasapi_text.h
