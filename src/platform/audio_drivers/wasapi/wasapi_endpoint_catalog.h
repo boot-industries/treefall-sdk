@@ -49,10 +49,6 @@ struct WasapiEndpointReadings {
   /// Shortest shared-mode engine period `IAudioClient3` offers, in frames, or 0
   /// when the endpoint has no `IAudioClient3` or did not report one.
   uint32_t minimum_period_frames = 0;
-  /// Sample rates the audio client confirmed. Empty when none were probed.
-  std::vector<uint32_t> verified_sample_rates;
-  /// Buffer sizes in frames the audio client reported. Empty when unknown.
-  std::vector<uint32_t> buffer_sizes;
 };
 
 /// Facts the Windows enumerator reads from one render endpoint, kept beside the
@@ -73,9 +69,10 @@ struct WasapiEndpointFacts {
 ///
 /// The activated mix format wins. When it is unusable the device-format
 /// property supplies both values. When neither is usable the facts are
-/// unknown: zero channels and no rate, never a guess. Sample rates are the
-/// verified ones plus the rate of the chosen format; buffer sizes are the
-/// reported ones. Both lists are sorted and free of duplicates and zeros.
+/// unknown: zero channels and no rate, never a guess. A known format lists the
+/// same sample rates and buffer sizes as its capability record (below), so
+/// `setActiveDevice` accepts whatever either record offers; an unknown one
+/// lists none.
 WasapiEndpointFacts makeWasapiEndpointFacts(const WasapiEndpointReadings& readings);
 
 /// Projects one WASAPI render endpoint onto the public capability record.

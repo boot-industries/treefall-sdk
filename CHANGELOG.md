@@ -42,10 +42,11 @@ tests and runs under Wine, not from a Windows machine.
 - **WASAPI low-latency shared stream.** A requested buffer shorter than the
   engine's default period opens through
   `IAudioClient3::InitializeSharedAudioStream` at the smallest engine period
-  that holds the request, when the engine offers one and no rate conversion is
-  needed, and the render thread keeps two engine periods queued instead of the
-  whole endpoint buffer. `actual_buffer_size` and the latency breakdown report
-  that queue. Otherwise the stream keeps the two-period buffer. Endpoint
+  that holds the request, when the engine offers one, no rate conversion is
+  needed and the buffer it grants holds two periods. The render thread then
+  keeps two engine periods queued instead of the whole endpoint buffer;
+  `actual_buffer_size` and the latency breakdown report that queue. Otherwise
+  the stream keeps the two-period buffer. Endpoint
   capabilities offer buffer sizes down to the engine's shortest period when it
   reports one below its default; before, nothing below the default period was
   offered.
@@ -90,14 +91,24 @@ tests and runs under Wine, not from a Windows machine.
 - Windows enumeration keeps an endpoint whose `Activate` or `GetMixFormat`
   fails: its facts come from the device-format property when readable, and it
   is listed as `FormatUnavailable` otherwise. A `wasapi:` lookup resolves one
-  endpoint with `IMMDeviceEnumerator::GetDevice`, and the endpoint-capabilities
-  path no longer probes six sample rates per endpoint.
+  endpoint with `IMMDeviceEnumerator::GetDevice`.
+- A WASAPI device record (`getDeviceInfo`, `enumerateDevices`) lists the same
+  sample rates and buffer sizes as its capability record, so
+  `setActiveDevice()` accepts every rate and size `getEndpointCapabilities()`
+  offers. Before, the device record listed only the engine's own periods and
+  the rates the engine confirmed without conversion, and a common request such
+  as 512 frames was refused. Enumeration no longer probes six sample rates per
+  endpoint.
+- `AudioIoTelemetry::route_backend_error` is 0 for a WASAPI route that failed
+  without a failing system call (three silent wake-ups in a row); it no longer
+  repeats the code of an earlier, unrelated call.
 
 ### Removed
 
 - The WASAPI request-descriptor speaker-mask reconciliation and its
   `wasapi_format_reconciliation_test`: the stream no longer rewrites the
-  endpoint's channel count, so there is no mask to reconcile.
+  endpoint's channel count, so there is no mask to reconcile. The endpoint's
+  own speaker mask is passed through unchecked.
 
 ## [0.9.5] - 2026-12-07
 

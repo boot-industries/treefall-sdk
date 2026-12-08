@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include <bit>
 #include <cstdint>
 #include <limits>
 
@@ -46,7 +45,11 @@ inline constexpr bool validateWASAPIFormatShape(const WASAPIFormatShape& shape) 
       shape.average_bytes_per_second != average_bytes) {
     return false;
   }
-  return shape.channel_mask == 0 || std::popcount(shape.channel_mask) == shape.channels;
+  // The speaker mask is not checked. The stream opens on the format the
+  // endpoint itself reported, and Windows accepts that format whatever its
+  // mask says; some drivers report a mask whose bit count is not the channel
+  // count.
+  return true;
 }
 
 } // namespace orpheus::detail

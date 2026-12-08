@@ -321,6 +321,8 @@ public:
   }
 
   detail::WASAPIRenderStatus start() noexcept override {
+    // A code an earlier, rolled-back start recorded says nothing about this run.
+    last_error_.store(0, std::memory_order_release);
     return client_ == nullptr ? detail::WASAPIRenderStatus::BackendFailure
                               : statusFromHRESULT(client_->Start());
   }
@@ -520,8 +522,9 @@ private:
   }
 
   /// Opens the stream through IAudioClient3 when the host asked for less than
-  /// the engine's default period and the engine offers one. Returns false to
-  /// open the classic way. A client the engine refused is not reused: client_
+  /// the engine's default period and the engine offers one whose buffer keeps
+  /// a period of margin. Returns false to open the classic way. A client the
+  /// engine refused, or one opened on too short a buffer, is not reused: client_
   /// is then a fresh one, or null when the endpoint could not be activated
   /// again.
   bool initializeLowLatency(uint32_t requested_frames, const WAVEFORMATEX* format,
@@ -543,12 +546,16 @@ private:
       const uint32_t period = detail::wasapiLowLatencyEnginePeriod(
           requested_frames, default_period, fundamental_period, minimum_period, maximum_period);
       if (period != 0) {
-        if (SUCCEEDED(client3->InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                                                           period, format, nullptr))) {
-          opened = true;
+        UINT32 granted_frames = 0;
+        opened = SUCCEEDED(client3->InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                                                                period, format, nullptr)) &&
+                 SUCCEEDED(client_->GetBufferSize(&granted_frames)) &&
+                 detail::wasapiLowLatencyBufferHoldsMargin(granted_frames, period);
+        if (opened) {
           engine_period_frames = period;
         } else {
-          // Another stream may hold the engine at a different period.
+          // Another stream may hold the engine at a different period, or the
+          // engine granted a buffer with no room for a late wake.
           client3->Release();
           client3 = nullptr;
           client_->Release();
@@ -1059,8 +1066,10 @@ detail::WASAPIRenderStatus WASAPIAudioDriver::rollbackStart() noexcept {
   return stopped == detail::WASAPIRenderStatus::Ready ? runtime_->reset() : stopped;
 }
 
-void WASAPIAudioDriver::markTerminalFailure(detail::WASAPIRenderStatus status) noexcept {
-  route_backend_error_.store(runtime_->lastError(), std::memory_order_release);
+void WASAPIAudioDriver::markTerminalFailure(detail::WASAPIRenderStatus status,
+                                            bool backend_reported) noexcept {
+  route_backend_error_.store(backend_reported ? runtime_->lastError() : 0,
+                             std::memory_order_release);
   route_outcome_.store(status == detail::WASAPIRenderStatus::DeviceInvalidated
                            ? AudioRouteRuntimeOutcome::OutputRouteUnavailable
                            : AudioRouteRuntimeOutcome::BackendFailure,
@@ -1155,6 +1164,9 @@ void WASAPIAudioDriver::audioLoop() noexcept {
   bool rendered_block = false;
   uint32_t consecutive_timeouts = 0;
   auto failure = detail::WASAPIRenderStatus::Ready;
+  // False for a failure this loop decided without a failing backend call: the
+  // runtime's last code is then unrelated and is not published.
+  bool backend_reported = true;
   const uint32_t buffer_frames = runtime_->bufferFrames();
   const size_t frame_bytes = resolved_.format_shape.block_align;
   const int64_t sample_rate = config_.sample_rate;
@@ -1176,6 +1188,7 @@ void WASAPIAudioDriver::audioLoop() noexcept {
       }
       if (++consecutive_timeouts >= detail::kWASAPIMaxConsecutiveWaitTimeouts) {
         failure = detail::WASAPIRenderStatus::Timeout;
+        backend_reported = false;
         break;
       }
     } else if (wait_result != detail::WASAPIRenderStatus::Ready) {
@@ -1199,6 +1212,7 @@ void WASAPIAudioDriver::audioLoop() noexcept {
     }
     if (padding >= buffer_frames) {
       failure = detail::WASAPIRenderStatus::BackendFailure;
+      backend_reported = false;
       break;
     }
     // The queue already holds what this stream keeps queued.
@@ -1221,6 +1235,7 @@ void WASAPIAudioDriver::audioLoop() noexcept {
     }
     if (device_buffer == nullptr) {
       failure = detail::WASAPIRenderStatus::BackendFailure;
+      backend_reported = false;
       break;
     }
 
@@ -1258,7 +1273,7 @@ void WASAPIAudioDriver::audioLoop() noexcept {
 
   runtime_->leaveRenderThread();
   if (failure != detail::WASAPIRenderStatus::Ready) {
-    markTerminalFailure(failure);
+    markTerminalFailure(failure, backend_reported);
   }
 }
 

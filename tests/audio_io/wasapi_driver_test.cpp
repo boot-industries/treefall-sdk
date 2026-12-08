@@ -573,6 +573,7 @@ TEST(WASAPIDriverTest, ThreeWakesInARowWithoutTheDeviceEventAreATerminalFailure)
                        detail::WASAPIRenderStatus::Timeout});
   WASAPIAudioDriver driver(std::move(fake), runtime->workerLauncher());
   ASSERT_EQ(driver.initialize(validConfig()), SessionGraphError::OK);
+  runtime->last_error.store(kGenericFailureCode);
 
   CaptureCallback callback;
   ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
@@ -580,6 +581,9 @@ TEST(WASAPIDriverTest, ThreeWakesInARowWithoutTheDeviceEventAreATerminalFailure)
   // The first two late wakes still refilled the stream.
   EXPECT_EQ(callback.callback_count.load(), 2u);
   EXPECT_EQ(driver.getTelemetry().route_outcome, AudioRouteRuntimeOutcome::BackendFailure);
+  // No backend call failed, so the code an earlier call left behind is not
+  // published as the reason for this failure.
+  EXPECT_EQ(driver.getTelemetry().route_backend_error, 0);
   EXPECT_EQ(driver.getAudioIoRouteState().state, AudioRouteState::Failed);
   EXPECT_EQ(driver.start(&callback), SessionGraphError::NotReady);
   EXPECT_EQ(driver.stop(), SessionGraphError::OK);
@@ -760,41 +764,34 @@ TEST(WASAPIDriverTest, NativeDescriptorsAcceptPcm16AndFloat32IncludingExtensible
   }
 }
 
-TEST(WASAPIDriverTest, ASpeakerMaskThatDisagreesWithTheChannelCountIsRejected) {
-  // A descriptor that keeps a six-channel speaker mask while claiming two
-  // channels is self-inconsistent, whoever supplied it.
+TEST(WASAPIDriverTest, AnEndpointSpeakerMaskIsTakenAsGiven) {
+  // The stream opens on the endpoint's own format, so a mask whose bit count
+  // is not the channel count (some drivers report one) does not refuse the
+  // endpoint: 0.9.5 rewrote such a mask in its request, and a refusal here
+  // would list the endpoint as available and then fail to open it.
   auto descriptor = nativeFormat(true, true, 6, 0x3f);
   descriptor.Format.nChannels = 2;
   descriptor.Format.nBlockAlign = 8;
   descriptor.Format.nAvgBytesPerSec = 48000 * 8;
   detail::WASAPIFormatShape shape;
-  EXPECT_FALSE(
-      detail::validateWASAPINativeFormat(&descriptor, descriptorExtent(descriptor), shape));
-  descriptor.dwChannelMask = 0;
   ASSERT_TRUE(detail::validateWASAPINativeFormat(&descriptor, descriptorExtent(descriptor), shape));
   EXPECT_EQ(shape.channels, 2u);
-  EXPECT_EQ(shape.channel_mask, 0u);
+  EXPECT_EQ(shape.channel_mask, 0x3fu);
 
-  for (uint32_t mask : {0x3fu, 0u}) {
+  for (uint32_t mask : {0x3fu, 0x1u, 0u}) {
+    SCOPED_TRACE(mask);
     auto fake = std::make_unique<FakeRenderRuntime>();
     auto* runtime = fake.get();
     runtime->extensible = true;
     runtime->channel_mask = mask;
     WASAPIAudioDriver driver(std::move(fake));
-    const auto result = driver.initialize(validConfig());
-    EXPECT_EQ(result, mask == 0 ? SessionGraphError::OK : SessionGraphError::InvalidParameter);
+    ASSERT_EQ(driver.initialize(validConfig()), SessionGraphError::OK);
+    EXPECT_EQ(driver.getConfig().num_outputs, 2u);
     CaptureCallback callback;
-    if (mask != 0) {
-      EXPECT_EQ(driver.start(&callback), SessionGraphError::NotReady);
-      EXPECT_FALSE(runtime->initialized);
-      EXPECT_EQ(runtime->cleanup_calls.load(), 2u);
-    } else {
-      EXPECT_EQ(driver.getConfig().num_outputs, 2u);
-      ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
-      ASSERT_TRUE(runtime->waitForBlockedWait());
-      EXPECT_EQ(driver.stop(), SessionGraphError::OK);
-      EXPECT_EQ(callback.callback_count.load(), 0u);
-    }
+    ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+    ASSERT_TRUE(runtime->waitForBlockedWait());
+    EXPECT_EQ(driver.stop(), SessionGraphError::OK);
+    EXPECT_EQ(callback.callback_count.load(), 0u);
   }
 }
 
@@ -842,7 +839,6 @@ TEST(WASAPIDriverTest, NativeDescriptorsRejectMalformedShapes) {
     std::function<void(WAVEFORMATEXTENSIBLE&)> mutate;
   };
   const std::vector<Case> cases{
-      {"mask_count_mismatch", [](auto& d) { d.dwChannelMask = 1; }},
       {"unsupported_pcm_width", [](auto& d) { d.Format.wBitsPerSample = 24; }},
       {"float_width_mismatch",
        [](auto& d) {
@@ -937,15 +933,9 @@ TEST(WASAPIDriverTest, ResolvedShapeAndProjectionFailuresCleanUpBeforeAdmission)
       {"unsupported_width", [](auto& r) { r.format_shape.bits_per_sample = 24; }},
       {"block_alignment", [](auto& r) { --r.format_shape.block_align; }},
       {"average_bytes", [](auto& r) { --r.format_shape.average_bytes_per_second; }},
-      {"extensible_valid_bits",
-       [](auto& r) {
+      {"extensible_valid_bits", [](auto& r) {
          r.format_shape.extensible = true;
          r.format_shape.valid_bits_per_sample = 16;
-       }},
-      {"extensible_mask", [](auto& r) {
-         r.format_shape.extensible = true;
-         r.format_shape.valid_bits_per_sample = 32;
-         r.format_shape.channel_mask = 1;
        }}};
   for (const auto& test : cases) {
     SCOPED_TRACE(test.name);
@@ -2010,7 +2000,10 @@ TEST(WASAPIDriverTest, RealRuntimeRenderThreadFlushesDenormalsAndRestoresTheThre
   EXPECT_EQ(during & kFlushBits, kFlushBits);
   // 1e-41 is below the smallest normal float: it is flushed to zero.
   EXPECT_EQ(denormal_product, 0.0f);
-  EXPECT_EQ(after, baseline);
+  // The six low bits are sticky exception flags, which the arithmetic above
+  // and the system calls around it may set; the control bits are restored.
+  constexpr unsigned int kStickyFlags = 0x3fu;
+  EXPECT_EQ(after & ~kStickyFlags, baseline & ~kStickyFlags);
 #else
   GTEST_SKIP() << "no MXCSR on this architecture";
 #endif

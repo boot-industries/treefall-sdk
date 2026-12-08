@@ -116,9 +116,23 @@ void WasapiEndpointMonitor::stop() noexcept {
   // The local reference keeps the lifecycle mutex alive after the join even if
   // the joined callback destroyed this monitor.
   const std::shared_ptr<State> state = state_;
+  // A worker this monitor already let go (its callback cleared or replaced the
+  // callback, so it was detached) may still be inside that callback. Every
+  // return below except the one on a worker's own thread waits for it, so no
+  // callback runs once stop() has returned. Called without the lifecycle mutex:
+  // the callback in flight may need it.
+  const auto await_callbacks = [&state] {
+    if (tls_worker_state == state.get()) {
+      return;
+    }
+    std::unique_lock<std::mutex> callback_lock(state->callback_mutex);
+    state->callback_idle.wait(callback_lock, [&state] { return state->callbacks_running == 0; });
+  };
   std::unique_lock<std::mutex> lifecycle_lock(state->lifecycle_mutex);
   awaitRetiredWorkers(lifecycle_lock);
   if (!state->active.exchange(false, std::memory_order_acq_rel) && !worker_.joinable()) {
+    lifecycle_lock.unlock();
+    await_callbacks();
     return;
   }
 
@@ -134,6 +148,8 @@ void WasapiEndpointMonitor::stop() noexcept {
 
   std::thread worker = std::move(worker_);
   if (!worker.joinable()) {
+    lifecycle_lock.unlock();
+    await_callbacks();
     return;
   }
   if (worker.get_id() == std::this_thread::get_id()) {
@@ -150,6 +166,7 @@ void WasapiEndpointMonitor::stop() noexcept {
   --state->retiring;
   lifecycle_lock.unlock();
   state->retired.notify_all();
+  await_callbacks();
 }
 
 void WasapiEndpointMonitor::awaitRetiredWorkers(std::unique_lock<std::mutex>& lifecycle_lock) {

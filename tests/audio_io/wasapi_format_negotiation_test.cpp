@@ -95,6 +95,16 @@ TEST(WASAPIFormatNegotiationTest, ClockHostTimeUsesThePositionStampOnlyWhenItIsP
   EXPECT_EQ(detail::wasapiClockHostTime(~uint64_t{0} / 100u + 1u, kNow), kNow);
 }
 
+TEST(WASAPIFormatNegotiationTest, ALowLatencyBufferMustHoldTwoPeriods) {
+  EXPECT_TRUE(detail::wasapiLowLatencyBufferHoldsMargin(256, 128));
+  EXPECT_TRUE(detail::wasapiLowLatencyBufferHoldsMargin(1056, 128));
+  // One period queued leaves nothing for a late wake.
+  EXPECT_FALSE(detail::wasapiLowLatencyBufferHoldsMargin(128, 128));
+  EXPECT_FALSE(detail::wasapiLowLatencyBufferHoldsMargin(255, 128));
+  EXPECT_FALSE(detail::wasapiLowLatencyBufferHoldsMargin(0, 128));
+  EXPECT_FALSE(detail::wasapiLowLatencyBufferHoldsMargin(512, 0));
+}
+
 TEST(WASAPIFormatNegotiationTest, MatchingRateInitializesWithoutConversion) {
   const auto choice =
       detail::chooseWASAPIFormat(offer(detail::WASAPIFormatSupport::Exact, 48000, 48000));

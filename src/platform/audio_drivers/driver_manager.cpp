@@ -102,12 +102,6 @@ struct CoTaskMemRelease {
 };
 template <typename T> using CoTaskMemPtr = std::unique_ptr<T, CoTaskMemRelease>;
 
-void appendUnique(std::vector<uint32_t>& values, uint32_t value) {
-  if (value > 0 && std::find(values.begin(), values.end(), value) == values.end()) {
-    values.push_back(value);
-  }
-}
-
 detail::WasapiFormatReading readFormat(const WAVEFORMATEX& format) {
   return {static_cast<uint32_t>(format.nChannels), static_cast<uint32_t>(format.nSamplesPerSec)};
 }
@@ -130,26 +124,9 @@ detail::WasapiFormatReading readDeviceFormatProperty(IPropertyStore& properties)
   return reading;
 }
 
-// Rates the engine confirms for the endpoint's mix format, one query each.
-std::vector<uint32_t> probeSharedSampleRates(IAudioClient& client, const WAVEFORMATEX& mix_format) {
-  constexpr std::array<uint32_t, 6> sample_rates = {44100, 48000, 88200, 96000, 176400, 192000};
-  std::vector<uint32_t> verified;
-  const size_t format_bytes = sizeof(WAVEFORMATEX) + mix_format.cbSize;
-  std::vector<unsigned char> candidate_bytes(format_bytes);
-  std::memcpy(candidate_bytes.data(), &mix_format, format_bytes);
-  auto* candidate_format = reinterpret_cast<WAVEFORMATEX*>(candidate_bytes.data());
-  for (const uint32_t sample_rate : sample_rates) {
-    candidate_format->nSamplesPerSec = sample_rate;
-    candidate_format->nAvgBytesPerSec = sample_rate * candidate_format->nBlockAlign;
-    WAVEFORMATEX* closest = nullptr;
-    if (client.IsFormatSupported(AUDCLNT_SHAREMODE_SHARED, candidate_format, &closest) == S_OK) {
-      appendUnique(verified, sample_rate);
-    }
-    CoTaskMemFree(closest);
-  }
-  return verified;
-}
-
+// The engine's shared-mode periods for the endpoint's mix format. IAudioClient3
+// reports the default and the shortest period it can run at; an endpoint
+// without it has the one default period.
 void readEnginePeriods(IAudioClient& client, const WAVEFORMATEX& mix_format,
                        detail::WasapiEndpointReadings& readings) {
   IAudioClient3* raw_client3 = nullptr;
@@ -163,24 +140,16 @@ void readEnginePeriods(IAudioClient& client, const WAVEFORMATEX& mix_format,
     UINT32 maximum_frames = 0;
     if (SUCCEEDED(client3->GetSharedModeEnginePeriod(
             &mix_format, &default_frames, &fundamental_frames, &minimum_frames, &maximum_frames))) {
-      appendUnique(readings.buffer_sizes, minimum_frames);
-      appendUnique(readings.buffer_sizes, default_frames);
-      appendUnique(readings.buffer_sizes, maximum_frames);
       readings.default_period_frames = default_frames;
       readings.minimum_period_frames = minimum_frames;
     }
   }
-  if (readings.buffer_sizes.empty()) {
+  if (readings.default_period_frames == 0) {
     REFERENCE_TIME default_period = 0;
     REFERENCE_TIME minimum_period = 0;
-    if (SUCCEEDED(client.GetDevicePeriod(&default_period, &minimum_period))) {
-      appendUnique(
-          readings.buffer_sizes,
-          static_cast<uint32_t>(
-              (static_cast<uint64_t>(minimum_period) * mix_format.nSamplesPerSec) / 10'000'000ULL));
+    if (SUCCEEDED(client.GetDevicePeriod(&default_period, &minimum_period)) && default_period > 0) {
       readings.default_period_frames = static_cast<uint32_t>(
           (static_cast<uint64_t>(default_period) * mix_format.nSamplesPerSec) / 10'000'000ULL);
-      appendUnique(readings.buffer_sizes, readings.default_period_frames);
     }
   }
 }
@@ -188,8 +157,8 @@ void readEnginePeriods(IAudioClient& client, const WAVEFORMATEX& mix_format,
 // Reads what is readable about one render endpoint. Only an endpoint with no
 // readable id is dropped: a refused activation or mix format leaves the
 // endpoint listed with whatever the property store could still supply.
-std::optional<detail::WasapiEndpointFacts>
-readEndpointFacts(IMMDevice& device, const wchar_t* default_id, bool probe_sample_rates) {
+std::optional<detail::WasapiEndpointFacts> readEndpointFacts(IMMDevice& device,
+                                                             const wchar_t* default_id) {
   wchar_t* raw_id = nullptr;
   if (FAILED(device.GetId(&raw_id))) {
     return std::nullopt;
@@ -225,9 +194,6 @@ readEndpointFacts(IMMDevice& device, const wchar_t* default_id, bool probe_sampl
       const CoTaskMemPtr<WAVEFORMATEX> mix_format(raw_mix_format);
       readings.mix_format = readFormat(*mix_format);
       if (readings.mix_format.usable()) {
-        if (probe_sample_rates) {
-          readings.verified_sample_rates = probeSharedSampleRates(*client, *mix_format);
-        }
         readEnginePeriods(*client, *mix_format, readings);
       }
     }
@@ -299,9 +265,9 @@ public:
 private:
   std::vector<AudioDeviceInfo> enumerateCoreAudioDevices();
   std::vector<AudioDeviceInfo> enumerateWindowsDevices();
-  std::vector<detail::WasapiEndpointFacts> enumerateWindowsEndpointFacts(bool probe_sample_rates);
+  std::vector<detail::WasapiEndpointFacts> enumerateWindowsEndpointFacts();
   std::optional<detail::WasapiEndpointFacts>
-  lookupWindowsEndpointFacts(const std::string& device_id, bool probe_sample_rates);
+  lookupWindowsEndpointFacts(const std::string& device_id);
   std::vector<AudioDeviceInfo> enumerateLinuxDevices();
   std::vector<AudioEndpointCapabilities> enumerateCoreAudioEndpointCapabilities();
   AudioDeviceInfo getDummyDeviceInfo();
@@ -406,7 +372,7 @@ std::optional<AudioDeviceInfo> AudioDriverManager::getDeviceInfo(const std::stri
   }
 #elif defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
   if (device_id.rfind("wasapi:", 0) == 0) {
-    if (auto facts = lookupWindowsEndpointFacts(device_id, true)) {
+    if (auto facts = lookupWindowsEndpointFacts(device_id)) {
       return std::move(facts->info);
     }
   }
@@ -553,7 +519,7 @@ std::vector<AudioEndpointCapabilities> AudioDriverManager::enumerateEndpointCapa
   endpoints.insert(endpoints.end(), core_audio_endpoints.begin(), core_audio_endpoints.end());
 #endif
 #if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
-  for (const auto& facts : enumerateWindowsEndpointFacts(false)) {
+  for (const auto& facts : enumerateWindowsEndpointFacts()) {
     endpoints.push_back(detail::makeWasapiEndpointCapabilities(facts));
   }
 #endif
@@ -569,7 +535,7 @@ std::optional<AudioEndpointCapabilities>
 AudioDriverManager::getEndpointCapabilities(const std::string& deviceId) {
 #if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
   if (deviceId.rfind("wasapi:", 0) == 0) {
-    if (const auto facts = lookupWindowsEndpointFacts(deviceId, false)) {
+    if (const auto facts = lookupWindowsEndpointFacts(deviceId)) {
       return detail::makeWasapiEndpointCapabilities(*facts);
     }
     return std::nullopt;
@@ -913,8 +879,7 @@ AudioDriverManager::enumerateCoreAudioEndpointCapabilities() {
 #endif
 
 #if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
-std::vector<detail::WasapiEndpointFacts>
-AudioDriverManager::enumerateWindowsEndpointFacts(bool probe_sample_rates) {
+std::vector<detail::WasapiEndpointFacts> AudioDriverManager::enumerateWindowsEndpointFacts() {
   std::vector<detail::WasapiEndpointFacts> devices;
   const ScopedMtaUsage mta_usage;
   if (!mta_usage.held()) {
@@ -940,7 +905,7 @@ AudioDriverManager::enumerateWindowsEndpointFacts(bool probe_sample_rates) {
       continue;
     }
     const ComPtr<IMMDevice> device(raw_device);
-    if (auto facts = readEndpointFacts(*device, default_id.get(), probe_sample_rates)) {
+    if (auto facts = readEndpointFacts(*device, default_id.get())) {
       devices.push_back(std::move(*facts));
     }
   }
@@ -948,8 +913,7 @@ AudioDriverManager::enumerateWindowsEndpointFacts(bool probe_sample_rates) {
 }
 
 std::optional<detail::WasapiEndpointFacts>
-AudioDriverManager::lookupWindowsEndpointFacts(const std::string& device_id,
-                                               bool probe_sample_rates) {
+AudioDriverManager::lookupWindowsEndpointFacts(const std::string& device_id) {
   constexpr size_t kPrefixLength = sizeof("wasapi:") - 1;
   if (device_id.rfind("wasapi:", 0) != 0) {
     return std::nullopt;
@@ -989,12 +953,12 @@ AudioDriverManager::lookupWindowsEndpointFacts(const std::string& device_id,
   }
 
   const CoTaskMemPtr<wchar_t> default_id = readDefaultRenderId(*enumerator);
-  return readEndpointFacts(*device, default_id.get(), probe_sample_rates);
+  return readEndpointFacts(*device, default_id.get());
 }
 
 std::vector<AudioDeviceInfo> AudioDriverManager::enumerateWindowsDevices() {
   std::vector<AudioDeviceInfo> devices;
-  for (auto& facts : enumerateWindowsEndpointFacts(true)) {
+  for (auto& facts : enumerateWindowsEndpointFacts()) {
     devices.push_back(std::move(facts.info));
   }
   return devices;

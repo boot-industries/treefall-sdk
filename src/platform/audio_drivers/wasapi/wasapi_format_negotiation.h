@@ -68,6 +68,16 @@ constexpr uint32_t wasapiLowLatencyEnginePeriod(uint32_t requested_frames, uint3
   return static_cast<uint32_t>(period);
 }
 
+/// Whether the buffer an engine granted a low-latency stream leaves room for a
+/// late wake: at least kWASAPIMinimumBufferPeriods engine periods. A shorter
+/// buffer would run dry on every wake, so the stream opens the classic way.
+constexpr bool wasapiLowLatencyBufferHoldsMargin(uint32_t buffer_frames,
+                                                 uint32_t period_frames) noexcept {
+  return period_frames != 0 && static_cast<uint64_t>(buffer_frames) >=
+                                   static_cast<uint64_t>(period_frames) *
+                                       static_cast<uint64_t>(kWASAPIMinimumBufferPeriods);
+}
+
 /// Host time, in nanoseconds, to pair with a device-clock position reading.
 ///
 /// IAudioClock::GetPosition stamps its reading with the performance counter in

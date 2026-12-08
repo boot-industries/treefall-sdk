@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <future>
 #include <memory>
 #include <thread>
@@ -252,6 +253,47 @@ TEST(WasapiEndpointMonitorTest, DestroyingJoinsTheWorkerBeforeReturning) {
   EXPECT_TRUE(outcome.callback_finished_when_returned);
   EXPECT_FALSE(hub.registered());
   EXPECT_EQ(hub.destroyed(), 1u);
+}
+
+// A callback that clears the callback from inside itself leaves its worker
+// detached and still running. A later clear or destruction from another thread
+// has no worker to join, and must still wait for that callback.
+TEST(WasapiEndpointMonitorTest, AClearWaitsForACallbackThatAlreadyClearedItself) {
+  Rig rig;
+  InFlightCallback in_flight;
+  const std::function<void()> blocked = in_flight.callback();
+  rig.monitor.setCallback([&rig, blocked] {
+    rig.monitor.setCallback({});
+    blocked();
+  });
+  rig.emitAndAwaitArm();
+  rig.clock->advance(100ms);
+  ASSERT_TRUE(in_flight.awaitEntered());
+
+  const auto outcome = in_flight.runWhileBlocked([&] { rig.monitor.setCallback({}); });
+  EXPECT_FALSE(outcome.returned_while_blocked);
+  EXPECT_TRUE(outcome.callback_finished_when_returned);
+}
+
+TEST(WasapiEndpointMonitorTest, DestroyingWaitsForACallbackThatAlreadyClearedItself) {
+  FakeNotifierHub hub;
+  auto clock = std::make_shared<ManualMonitorClock>();
+  auto monitor = std::make_unique<WasapiEndpointMonitor>(hub.factory(), kTiming, clock);
+  InFlightCallback in_flight;
+  const std::function<void()> blocked = in_flight.callback();
+  WasapiEndpointMonitor* const raw_monitor = monitor.get();
+  monitor->setCallback([raw_monitor, blocked] {
+    raw_monitor->setCallback({});
+    blocked();
+  });
+  hub.emit();
+  ASSERT_TRUE(clock->awaitWaits(1));
+  clock->advance(100ms);
+  ASSERT_TRUE(in_flight.awaitEntered());
+
+  const auto outcome = in_flight.runWhileBlocked([&] { monitor.reset(); });
+  EXPECT_FALSE(outcome.returned_while_blocked);
+  EXPECT_TRUE(outcome.callback_finished_when_returned);
 }
 
 TEST(WasapiEndpointMonitorTest, AMonitorWithoutACallbackNeverRegisters) {

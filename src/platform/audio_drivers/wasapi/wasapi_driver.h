@@ -173,7 +173,10 @@ private:
   void renderChunk(BYTE* device_frames, uint32_t frames, uint64_t stream_position,
                    uint64_t host_time_ns, bool discontinuity) noexcept;
   detail::WASAPIRenderStatus rollbackStart() noexcept;
-  void markTerminalFailure(detail::WASAPIRenderStatus status) noexcept;
+  /// `backend_reported` is false when no backend call failed (a silent event,
+  /// an impossible padding or buffer): the published backend code is then 0.
+  void markTerminalFailure(detail::WASAPIRenderStatus status,
+                           bool backend_reported = true) noexcept;
   void recordOutputDiscontinuity() noexcept;
   void clearCallback() noexcept;
   void cleanup() noexcept;
