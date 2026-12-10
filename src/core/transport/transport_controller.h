@@ -481,7 +481,7 @@ private:
   void processCommands();
 
   /// Count active voices for a given clip handle
-  /// @return Number of instances currently playing (0-MAX_VOICES_PER_CLIP)
+  /// @return Number of instances currently playing (0 up to the per-clip voice cap)
   size_t countActiveVoices(ClipHandle handle) const;
 
   /// ORP127 G1: Count active voices for a handle from the published snapshot.

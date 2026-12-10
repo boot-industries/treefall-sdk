@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// ORP134 G6: unified offline analysis facade.
+// Unified offline analysis facade.
 //
 // One entry point for the analysis primitives downstream apps kept
-// re-implementing (FreqFinder is the primary consumer; Clip Composer and
-// FourTrack reuse the metering/waveform pieces):
+// re-implementing (an analyzer is the primary consumer; a soundboard and a
+// recording host reuse the metering/waveform pieces):
 //
 //  * FFT / STFT           — new in the SDK (iterative radix-2, power-of-two)
 //  * RMS / peak           — buffer statistics
@@ -23,8 +23,8 @@
 // are NOT realtime-safe. Determinism: within one platform+toolchain results
 // are bit-stable (fixed iteration order, no wall clock, no RNG); the window/
 // twiddle tables use libm (std::sin/std::cos), so cross-platform bit
-// identity follows the same policy as the transport fade math (ORP136 §2.3 —
-// pinning libm is future work; drift is a bug to file, not mask).
+// identity follows the same policy as the transport fade math (pinning
+// libm is future work; drift is a bug to file, not mask).
 
 #include <complex>
 #include <cstddef>

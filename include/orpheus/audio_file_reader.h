@@ -81,7 +81,7 @@ public:
   virtual Result<size_t> readSamples(float* buffer, size_t num_samples) = 0;
 
   /// Read a window of frames ending at (and including) `end_sample`, for
-  /// reverse / backward playback (ORP128, FTR018).
+  /// reverse / backward playback.
   ///
   /// Fills `buffer` with up to `num_frames` interleaved frames whose absolute
   /// frame indices are `[end_sample - num_frames + 1, end_sample]`, written in

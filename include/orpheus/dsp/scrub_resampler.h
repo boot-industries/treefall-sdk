@@ -10,8 +10,8 @@ namespace orpheus {
 // -----------------------------------------------------------------------------
 // ScrubResampler — a real-time-safe, per-track variable-rate + reverse reader.
 //
-// ORP128 / FTR018. This is the SDK home for the audible jog-wheel scrub engine
-// FourTrack built locally (fourtrack::dsp::ScrubResampler) and handed upstream.
+// This is the SDK home for the audible jog-wheel scrub engine that a
+// recording host built locally and handed upstream.
 // PolyphaseResampler cannot serve it: its ratio is fixed at construction and its
 // process() allocates per call. ScrubResampler drives an arbitrary, time-varying
 // rate (which may be negative) with no allocation, lock, or I/O after prepare().
@@ -27,13 +27,13 @@ namespace orpheus {
 //       ring the forward-decoded samples the engine already reads at 1.0x, then
 //       render() at a persistent fractional cursor. rate < 0 walks the cursor
 //       DOWN through buffered history: reverse *replays* samples decoded forward,
-//       because a plain file reader cannot stream backward. This is what the
-//       FourTrack jog seam uses today. Its reverse depth is bounded by the ring;
+//       because a plain file reader cannot stream backward. This is what a
+//       recording host's jog seam uses today. Its reverse depth is bounded by the ring;
 //       lift that bound by pairing it with the backward-capable reader
-//       (IAudioFileReader::readSamplesEndingAt, ORP128 §1).
+//       (IAudioFileReader::readSamplesEndingAt).
 //
-//   (b) Per-call model (processVariable) — the convenience shape named by the
-//       FTR018 handoff §2: hand a block of input and get out_n output frames at
+//   (b) Per-call model (processVariable) — the convenience shape: hand a
+//       block of input and get out_n output frames at
 //       `rate`, with the fractional phase carried across calls so rate changes
 //       stay click-free. Implemented on top of the same ring, so both paths share
 //       one code path and one continuity guarantee.
@@ -80,7 +80,7 @@ public:
   /// the buffer, padding with silence past the buffered edges). No allocation.
   size_t render(float* out, size_t out_n, double rate);
 
-  /// Per-call variable-rate resample (FTR018 §2). Pushes `in_frames` of `input`
+  /// Per-call variable-rate resample. Pushes `in_frames` of `input`
   /// as fresh forward mono history starting at the current newest index + 1, then
   /// renders `out_n` output frames at `rate` from the persistent cursor. `rate`
   /// may change every call and may be negative (reverse, replaying buffered
@@ -130,8 +130,8 @@ private:
   double cursor_ = 0.0;        ///< Absolute fractional read position.
 };
 
-/// Factory: an owned, prepared ScrubResampler (FTR018 §2 createScrubResampler
-/// shape). `ring_capacity_frames` bounds the ring-model reverse depth.
+/// Factory: an owned, prepared ScrubResampler. `ring_capacity_frames` bounds the
+/// ring-model reverse depth.
 inline ScrubResampler createScrubResampler(size_t ring_capacity_frames) {
   ScrubResampler r;
   r.prepare(ring_capacity_frames);

@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// ORP134 G7: host-neutral recorder plumbing.
+// Host-neutral recorder plumbing.
 //
-// FourTrack (and future recording hosts) currently hook the raw driver input
+// Recording hosts currently hook the raw driver input
 // callback and hand-roll a ring buffer + async disk writer. The SDK now
 // provides the reusable, non-opinionated pieces:
 //
 //  * AudioInputRing — a lock-free SPSC ring of interleaved float frames.
 //    The AUDIO thread produces (write: memcpy + atomic index, never blocks,
 //    drops whole buffers on overflow and counts them); ONE background thread
-//    consumes (read) and feeds e.g. IAudioFileWriter (ORP134 G5) — making
+//    consumes (read) and feeds e.g. IAudioFileWriter — making
 //    "capture → disk" an SDK-supported path.
 //  * IAudioInputStream — the capture contract hosts consume instead of the
 //    raw driver callback: the driver-facing side pushes captured frames on
@@ -18,7 +18,7 @@
 //    thread. createAudioInputStream() returns the SDK's ring-backed
 //    implementation.
 //
-// Deliberately NOT here (host policy, per ORP134 G7): take management,
+// Deliberately NOT here (host policy): take management,
 // punch in/out, latency compensation, arming semantics, file naming.
 
 #include <orpheus/errors.h>
@@ -102,7 +102,7 @@ struct AudioInputStreamConfig {
 };
 
 /// The capture contract between a driver input callback and a host's
-/// background consumer (ORP134 G7).
+/// background consumer.
 ///
 /// Threading:
 /// - capture(): AUDIO THREAD only (single producer). Realtime-safe;

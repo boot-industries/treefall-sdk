@@ -7,7 +7,7 @@
 
 namespace orpheus {
 
-/// Deterministic rational polyphase sample-rate converter (ORP127 G6).
+/// Deterministic rational polyphase sample-rate converter.
 ///
 /// Converts interleaved multi-channel audio from an input rate to an output
 /// rate using a windowed-sinc (Blackman-windowed) FIR low-pass, evaluated per

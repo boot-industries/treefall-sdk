@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// ORP121 A-04: Multi-channel format abstraction
+// Multi-channel format abstraction
 #pragma once
 
 #include <array>
