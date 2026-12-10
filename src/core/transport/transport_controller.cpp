@@ -146,6 +146,18 @@ VoiceProgram voiceProgram(const ActiveClip& clip) noexcept {
   return {playbackWindowEnd(clip), jumpTarget};
 }
 
+/// Consumes the leading play-delay frames of a block, returning how many output frames the delay
+/// covered.
+size_t consumePlayDelay(ActiveClip& clip, size_t numFrames) noexcept {
+  if (clip.playDelayFramesRemaining <= 0) {
+    return 0;
+  }
+  const size_t delayedFrames = static_cast<size_t>(
+      std::min<int64_t>(clip.playDelayFramesRemaining, static_cast<int64_t>(numFrames)));
+  clip.playDelayFramesRemaining -= static_cast<int64_t>(delayedFrames);
+  return delayedFrames;
+}
+
 } // namespace
 
 TransportPosition TransportController::positionAtSamples(int64_t samples) const {
@@ -260,7 +272,6 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
     const int64_t fadeOutSampleCount = clip.fadeOutSamples;
     const FadeCurve fadeInCurveType = clip.fadeInCurve;
     const FadeCurve fadeOutCurveType = clip.fadeOutCurve;
-    const int64_t operatorStopFadeSamples = clip.stopFadeOutSamples;
     const FadeCurve operatorStopFadeCurve = clip.stopFadeOutCurve;
     const bool loopEnabled = clip.loopEnabled;
     const double playbackRate = clip.playbackRate;
@@ -291,13 +302,7 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
     float* const clipReadBuffer = m_clipReadBuffers[voiceIndex].data();
     const size_t clipReadBufferSize = m_clipReadBuffers[voiceIndex].size();
 
-    size_t outputFrame = 0;
-    if (clip.playDelayFramesRemaining > 0) {
-      const size_t delayedFrames = static_cast<size_t>(
-          std::min<int64_t>(clip.playDelayFramesRemaining, static_cast<int64_t>(numFrames)));
-      clip.playDelayFramesRemaining -= static_cast<int64_t>(delayedFrames);
-      outputFrame += delayedFrames;
-    }
+    size_t outputFrame = consumePlayDelay(clip, numFrames);
 
     while (outputFrame < numFrames) {
       int64_t activeWindowStart = playbackWindowStart(clip);
@@ -326,14 +331,9 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
       int64_t activeStopFadeSamples = 0;
       FadeCurve activeStopFadeCurve = operatorStopFadeCurve;
       if (clip.isStopping) {
+        activeStopFadeSamples = stopFadeSamples(clip);
         if (clip.isNaturalEnding) {
-          activeStopFadeSamples = fadeOutSampleCount;
-          if (activeStopFadeSamples == 0) {
-            activeStopFadeSamples = static_cast<int64_t>(m_fadeOutSamples);
-          }
           activeStopFadeCurve = fadeOutCurveType;
-        } else {
-          activeStopFadeSamples = operatorStopFadeSamples;
         }
 
         if (activeStopFadeSamples <= 0 || clip.stopFadeFramesElapsed >= activeStopFadeSamples) {
@@ -590,13 +590,7 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
     if (clip.source || voiceHeldSilent(clip)) {
       continue;
     }
-    size_t activeFrames = numFrames;
-    if (clip.playDelayFramesRemaining > 0) {
-      const size_t delayedFrames = static_cast<size_t>(
-          std::min<int64_t>(clip.playDelayFramesRemaining, static_cast<int64_t>(numFrames)));
-      clip.playDelayFramesRemaining -= static_cast<int64_t>(delayedFrames);
-      activeFrames -= delayedFrames;
-    }
+    size_t activeFrames = numFrames - consumePlayDelay(clip, numFrames);
     if (clip.pauseHold) {
       activeFrames = std::min(activeFrames, static_cast<size_t>(clip.pauseRampIndex));
     }
@@ -625,24 +619,9 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
     ActiveClip& clip = m_activeClips[i];
 
     if (clip.isStopping) {
-      int64_t stopFadeSamples =
-          clip.isNaturalEnding ? clip.fadeOutSamples : clip.stopFadeOutSamples;
-      if (clip.isNaturalEnding && stopFadeSamples == 0) {
-        stopFadeSamples = static_cast<int64_t>(m_fadeOutSamples);
-      }
-
       // A held voice is already silent: a stop retires it in the block that consumes it.
-      if (voiceHeldSilent(clip) || clip.stopFadeFramesElapsed >= stopFadeSamples) {
-        const ClipHandle stoppedHandle = clip.handle;
-        const StartRequestTag stoppedRequestTag = clip.startRequestTag;
-        const uint32_t stoppedVoiceId = clip.voiceId;
-        removeActiveVoice(stoppedVoiceId);
-
-        // Publish every retired voice. Hosts that present handle-level state
-        // can reconcile against getClipState(); durable consumers need the
-        // voice identity even when a freshly fired sibling remains live.
-        postVoiceEvent(TransportEventType::ClipStopped, stoppedHandle, stoppedRequestTag,
-                       stoppedVoiceId, getCurrentPosition());
+      if (voiceHeldSilent(clip) || clip.stopFadeFramesElapsed >= stopFadeSamples(clip)) {
+        retireVoice(clip);
         continue;
       }
 
@@ -711,6 +690,26 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
       m_realtimeTelemetrySnapshot.clock.discontinuity_in_window = false;
     }
   }
+}
+
+void TransportController::retireVoice(const ActiveClip& voice) {
+  const ClipHandle handle = voice.handle;
+  const StartRequestTag requestTag = voice.startRequestTag;
+  const uint32_t voiceId = voice.voiceId;
+  removeActiveVoice(voiceId);
+
+  // Publish every retired voice. Hosts that present handle-level state can
+  // reconcile against getClipState(); durable consumers need the voice identity
+  // even when a freshly fired sibling remains live.
+  postVoiceEvent(TransportEventType::ClipStopped, handle, requestTag, voiceId,
+                 getCurrentPosition());
+}
+
+int64_t TransportController::stopFadeSamples(const ActiveClip& clip) const noexcept {
+  if (!clip.isNaturalEnding) {
+    return clip.stopFadeOutSamples;
+  }
+  return clip.fadeOutSamples != 0 ? clip.fadeOutSamples : static_cast<int64_t>(m_fadeOutSamples);
 }
 
 PlaybackBoundaryAction TransportController::handlePlaybackBoundary(ActiveClip& clip,
@@ -1148,6 +1147,14 @@ void TransportController::processCommands() {
     }
   };
 
+  const auto forEachVoiceOf = [this](ClipHandle handle, auto&& visit) {
+    for (size_t i = 0; i < m_activeClipCount; ++i) {
+      if (m_activeClips[i].handle == handle) {
+        visit(m_activeClips[i]);
+      }
+    }
+  };
+
   while (commandPosition != 0) {
     const uint32_t nodeIndex = m_commandScratch[--commandPosition];
     CommandNode& node = m_commandNodes[nodeIndex];
@@ -1198,13 +1205,7 @@ void TransportController::processCommands() {
       // Panic evicts each voice through the same compaction/lifetime path used
       // by natural completion, operator stops, and same-handle replacement.
       while (m_activeClipCount != 0) {
-        const ActiveClip& voice = m_activeClips[0];
-        const ClipHandle stoppedHandle = voice.handle;
-        const StartRequestTag stoppedRequestTag = voice.startRequestTag;
-        const uint32_t stoppedVoiceId = voice.voiceId;
-        removeActiveVoice(stoppedVoiceId);
-        postVoiceEvent(TransportEventType::ClipStopped, stoppedHandle, stoppedRequestTag,
-                       stoppedVoiceId, getCurrentPosition());
+        retireVoice(m_activeClips[0]);
       }
       break;
 
@@ -1215,68 +1216,56 @@ void TransportController::processCommands() {
       break;
 
     case TransportCommand::Type::UpdateTrim:
-      for (size_t i = 0; i < m_activeClipCount; ++i) {
-        if (m_activeClips[i].handle == cmd.handle) {
-          // Update trim points
-          int64_t trimIn = cmd.data.trim.in;
-          int64_t trimOut = cmd.data.trim.out;
+      forEachVoiceOf(cmd.handle, [&](ActiveClip& voice) {
+        // Update trim points
+        int64_t trimIn = cmd.data.trim.in;
+        int64_t trimOut = cmd.data.trim.out;
 
-          m_activeClips[i].trimInSamples = trimIn;
-          m_activeClips[i].trimOutSamples = trimOut;
+        voice.trimInSamples = trimIn;
+        voice.trimOutSamples = trimOut;
 
-          // ORP114 Fix: Clamp position to new trim range immediately
-          // This prevents fade calculation overflow in processAudio()
-          if (m_activeClips[i].currentSample < trimIn) {
-            m_activeClips[i].currentSample = trimIn;
-            m_activeClips[i].sourcePosition = static_cast<double>(trimIn);
-            if (m_activeClips[i].source) {
-              m_activeClips[i].source->setDemand(trimIn);
-            }
-          } else if (m_activeClips[i].currentSample >= trimOut) {
-            m_activeClips[i].currentSample = trimOut;
-            m_activeClips[i].sourcePosition = static_cast<double>(trimOut);
-            // Position clamps to OUT; playback stops naturally in processAudio.
+        // ORP114 Fix: Clamp position to new trim range immediately
+        // This prevents fade calculation overflow in processAudio()
+        if (voice.currentSample < trimIn) {
+          voice.currentSample = trimIn;
+          voice.sourcePosition = static_cast<double>(trimIn);
+          if (voice.source) {
+            voice.source->setDemand(trimIn);
           }
+        } else if (voice.currentSample >= trimOut) {
+          voice.currentSample = trimOut;
+          voice.sourcePosition = static_cast<double>(trimOut);
+          // Position clamps to OUT; playback stops naturally in processAudio.
         }
-      }
+      });
       break;
 
     case TransportCommand::Type::UpdateFade:
-      for (size_t i = 0; i < m_activeClipCount; ++i) {
-        if (m_activeClips[i].handle == cmd.handle) {
-          m_activeClips[i].fadeInCurve = cmd.data.fade.inCurve;
-          m_activeClips[i].fadeOutCurve = cmd.data.fade.outCurve;
+      forEachVoiceOf(cmd.handle, [&](ActiveClip& voice) {
+        voice.fadeInCurve = cmd.data.fade.inCurve;
+        voice.fadeOutCurve = cmd.data.fade.outCurve;
 
-          // Recalculate sample counts (safe to do in audio thread)
-          int64_t inSamples =
-              static_cast<int64_t>(cmd.data.fade.inSeconds * static_cast<double>(m_sampleRate));
-          int64_t outSamples =
-              static_cast<int64_t>(cmd.data.fade.outSeconds * static_cast<double>(m_sampleRate));
+        // Recalculate sample counts (safe to do in audio thread)
+        int64_t inSamples = secondsToFrames(cmd.data.fade.inSeconds, m_sampleRate);
+        int64_t outSamples = secondsToFrames(cmd.data.fade.outSeconds, m_sampleRate);
 
-          m_activeClips[i].fadeInSamples = inSamples;
-          m_activeClips[i].fadeOutSamples = outSamples;
-          // Preserve updateClipFades()'s historical meaning for callers that
-          // predate the independently configurable operator-stop fields.
-          m_activeClips[i].stopFadeOutCurve = cmd.data.fade.outCurve;
-          m_activeClips[i].stopFadeOutSamples = outSamples;
-        }
-      }
+        voice.fadeInSamples = inSamples;
+        voice.fadeOutSamples = outSamples;
+        // Preserve updateClipFades()'s historical meaning for callers that
+        // predate the independently configurable operator-stop fields.
+        voice.stopFadeOutCurve = cmd.data.fade.outCurve;
+        voice.stopFadeOutSamples = outSamples;
+      });
       break;
 
     case TransportCommand::Type::UpdateGain:
-      for (size_t i = 0; i < m_activeClipCount; ++i) {
-        if (m_activeClips[i].handle == cmd.handle) {
-          m_activeClips[i].gainLinear = cmd.data.gain.linear;
-        }
-      }
+      forEachVoiceOf(cmd.handle,
+                     [&](ActiveClip& voice) { voice.gainLinear = cmd.data.gain.linear; });
       break;
 
     case TransportCommand::Type::UpdateLoop:
-      for (size_t i = 0; i < m_activeClipCount; ++i) {
-        if (m_activeClips[i].handle == cmd.handle) {
-          m_activeClips[i].loopEnabled = cmd.data.booleanValue;
-        }
-      }
+      forEachVoiceOf(cmd.handle,
+                     [&](ActiveClip& voice) { voice.loopEnabled = cmd.data.booleanValue; });
       break;
 
     case TransportCommand::Type::Restart: {
@@ -1285,14 +1274,12 @@ void TransportController::processCommands() {
       // for the handle back to trim IN, applying the broadcast-safe crossfade.
       int64_t startPosition = 0;
       bool foundAnyVoice = false;
-      for (size_t i = 0; i < m_activeClipCount; ++i) {
-        if (m_activeClips[i].handle == cmd.handle) {
-          foundAnyVoice = true;
-          // Manual restart re-applies the clip fade-in (user action), unlike
-          // auto-loop which suppresses it.
-          startPosition = restartVoiceInPlace(m_activeClips[i]);
-        }
-      }
+      forEachVoiceOf(cmd.handle, [&](ActiveClip& voice) {
+        foundAnyVoice = true;
+        // Manual restart re-applies the clip fade-in (user action), unlike
+        // auto-loop which suppresses it.
+        startPosition = restartVoiceInPlace(voice, true);
+      });
       settleStartPrime(cmd, foundAnyVoice, startPosition);
 
       if (foundAnyVoice) {
@@ -1306,17 +1293,14 @@ void TransportController::processCommands() {
       // on the control thread. Seek every live voice for this handle.
       const int64_t position = cmd.data.seekPosition;
       bool foundAnyVoice = false;
-      for (size_t i = 0; i < m_activeClipCount; ++i) {
-        if (m_activeClips[i].handle == cmd.handle) {
-          foundAnyVoice = true;
-          ActiveClip& clip = m_activeClips[i];
-          clip.currentSample = position;
-          clip.sourcePosition = static_cast<double>(position);
-          if (clip.source) {
-            clip.source->setDemand(position);
-          }
+      forEachVoiceOf(cmd.handle, [&](ActiveClip& voice) {
+        foundAnyVoice = true;
+        voice.currentSample = position;
+        voice.sourcePosition = static_cast<double>(position);
+        if (voice.source) {
+          voice.source->setDemand(position);
         }
-      }
+      });
 
       if (!foundAnyVoice) {
         if (cmd.seekSource && cmd.seekPrime.pageMask != 0) {
@@ -1355,63 +1339,60 @@ void TransportController::processCommands() {
     case TransportCommand::Type::UpdateMetadata:
       // ORP127 G1: Full metadata batch applied on the audio thread. Fade sample
       // counts and linear gain were precomputed on the UI thread.
-      for (size_t i = 0; i < m_activeClipCount; ++i) {
-        if (m_activeClips[i].handle == cmd.handle) {
-          ActiveClip& clip = m_activeClips[i];
-          const bool segmentProgramChanged =
-              clip.segmentCount != cmd.data.metadata.segmentCount ||
-              !std::equal(clip.segments.begin(),
-                          clip.segments.begin() +
-                              std::min(clip.segmentCount, cmd.data.metadata.segmentCount),
-                          cmd.data.metadata.segments.begin());
-          if (segmentProgramChanged) {
-            clip.segmentCount = cmd.data.metadata.segmentCount;
-            clip.segments = cmd.data.metadata.segments;
-            resetSegmentCursor(clip);
-            const int64_t startPosition =
-                clip.segmentCount == 0 ? cmd.data.metadata.trimIn : clip.segments[0].startSample;
-            clip.currentSample = startPosition;
-            clip.sourcePosition = static_cast<double>(startPosition);
-            clip.isStopping = false;
-            clip.isNaturalEnding = false;
-            clip.endedNaturally = false;
-            if (clip.source) {
-              clip.source->setDemand(startPosition);
-            }
+      forEachVoiceOf(cmd.handle, [&](ActiveClip& clip) {
+        const bool segmentProgramChanged =
+            clip.segmentCount != cmd.data.metadata.segmentCount ||
+            !std::equal(clip.segments.begin(),
+                        clip.segments.begin() +
+                            std::min(clip.segmentCount, cmd.data.metadata.segmentCount),
+                        cmd.data.metadata.segments.begin());
+        if (segmentProgramChanged) {
+          clip.segmentCount = cmd.data.metadata.segmentCount;
+          clip.segments = cmd.data.metadata.segments;
+          resetSegmentCursor(clip);
+          const int64_t startPosition =
+              clip.segmentCount == 0 ? cmd.data.metadata.trimIn : clip.segments[0].startSample;
+          clip.currentSample = startPosition;
+          clip.sourcePosition = static_cast<double>(startPosition);
+          clip.isStopping = false;
+          clip.isNaturalEnding = false;
+          clip.endedNaturally = false;
+          if (clip.source) {
+            clip.source->setDemand(startPosition);
           }
-          clip.trimInSamples = cmd.data.metadata.trimIn;
-          clip.trimOutSamples = cmd.data.metadata.trimOut;
-          clip.fadeInCurve = cmd.data.metadata.fadeInCurve;
-          clip.fadeOutCurve = cmd.data.metadata.fadeOutCurve;
-          clip.fadeInSamples = cmd.data.metadata.fadeInSamples;
-          clip.fadeOutSamples = cmd.data.metadata.fadeOutSamples;
-          clip.stopFadeOutSamples = cmd.data.metadata.stopFadeOutSamples;
-          clip.stopFadeOutCurve = cmd.data.metadata.stopFadeOutCurve;
-          clip.loopEnabled = cmd.data.metadata.loopEnabled;
-          clip.gainLinear = cmd.data.metadata.gainLinear;
-          clip.muted = cmd.data.metadata.muted;
-          clip.panLeftGain = cmd.data.metadata.panLeftGain;
-          clip.panRightGain = cmd.data.metadata.panRightGain;
-          clip.playbackRate = cmd.data.metadata.playbackRate;
-          clip.playDelayFrames = cmd.data.metadata.playDelayFrames;
-          if (clip.playDelayFramesRemaining > 0) {
-            clip.playDelayFramesRemaining = cmd.data.metadata.playDelayFrames;
-          }
-          clip.routingGroup = cmd.data.metadata.routingGroup;
-          // Keep the voice's filter and dynamics state: EQ and width glide to
-          // the new program instead of restarting from silence.
-          clip.dspProcessor.transitionTo(*cmd.dspProcessor);
-          configureVoiceRouting(i, clip.routingGroup, clip.numChannels,
-                                shouldPanMonoToStereo(clip.routingGroup, clip.numChannels));
         }
-      }
+        clip.trimInSamples = cmd.data.metadata.trimIn;
+        clip.trimOutSamples = cmd.data.metadata.trimOut;
+        clip.fadeInCurve = cmd.data.metadata.fadeInCurve;
+        clip.fadeOutCurve = cmd.data.metadata.fadeOutCurve;
+        clip.fadeInSamples = cmd.data.metadata.fadeInSamples;
+        clip.fadeOutSamples = cmd.data.metadata.fadeOutSamples;
+        clip.stopFadeOutSamples = cmd.data.metadata.stopFadeOutSamples;
+        clip.stopFadeOutCurve = cmd.data.metadata.stopFadeOutCurve;
+        clip.loopEnabled = cmd.data.metadata.loopEnabled;
+        clip.gainLinear = cmd.data.metadata.gainLinear;
+        clip.muted = cmd.data.metadata.muted;
+        clip.panLeftGain = cmd.data.metadata.panLeftGain;
+        clip.panRightGain = cmd.data.metadata.panRightGain;
+        clip.playbackRate = cmd.data.metadata.playbackRate;
+        clip.playDelayFrames = cmd.data.metadata.playDelayFrames;
+        if (clip.playDelayFramesRemaining > 0) {
+          clip.playDelayFramesRemaining = cmd.data.metadata.playDelayFrames;
+        }
+        clip.routingGroup = cmd.data.metadata.routingGroup;
+        // Keep the voice's filter and dynamics state: EQ and width glide to
+        // the new program instead of restarting from silence.
+        clip.dspProcessor.transitionTo(*cmd.dspProcessor);
+        configureVoiceRouting(static_cast<size_t>(&clip - m_activeClips.data()), clip.routingGroup,
+                              clip.numChannels,
+                              shouldPanMonoToStereo(clip.routingGroup, clip.numChannels));
+      });
       break;
 
     case TransportCommand::Type::Pause:
-      for (size_t i = 0; i < m_activeClipCount; ++i) {
-        ActiveClip& voice = m_activeClips[i];
-        if (voice.handle != cmd.handle || voice.isStopping || voice.pauseHold) {
-          continue;
+      forEachVoiceOf(cmd.handle, [&](ActiveClip& voice) {
+        if (voice.isStopping || voice.pauseHold) {
+          return;
         }
         voice.pauseHold = true;
         if (voice.playDelayFramesRemaining > 0) {
@@ -1421,16 +1402,15 @@ void TransportController::processCommands() {
         if (voice.pauseRampIndex == 0) {
           postHoldEvent(TransportEventType::ClipPaused, voice);
         }
-      }
+      });
       break;
 
     case TransportCommand::Type::Resume:
-      for (size_t i = 0; i < m_activeClipCount; ++i) {
-        ActiveClip& voice = m_activeClips[i];
-        if (voice.handle == cmd.handle && voice.pauseHold && !voice.isStopping) {
+      forEachVoiceOf(cmd.handle, [&](ActiveClip& voice) {
+        if (voice.pauseHold && !voice.isStopping) {
           resumeVoice(voice);
         }
-      }
+      });
       break;
 
     default:
@@ -1580,7 +1560,8 @@ uint64_t TransportController::allocateVoiceStartOrdinal() noexcept {
   ++m_nextVoiceStartOrdinal;
   return ordinal;
 }
-int64_t TransportController::restartVoiceInPlace(ActiveClip& clip) {
+
+int64_t TransportController::restartVoiceInPlace(ActiveClip& clip, bool crossfade) {
   // ORP127 G5: reset a live voice to its first programmed source window and
   // cancel any fade-out in progress.
   resetSegmentCursor(clip);
@@ -1598,11 +1579,21 @@ int64_t TransportController::restartVoiceInPlace(ActiveClip& clip) {
   clip.concealing = false;
   clip.concealFadeInRemaining = 0;
   // Broadcast-safe restart crossfade to avoid a click at the reset point.
-  clip.isRestarting = true;
-  clip.restartFadeFramesRemaining = static_cast<int64_t>(m_restartCrossfadeSamples);
+  clip.isRestarting = crossfade;
+  clip.restartFadeFramesRemaining = crossfade ? static_cast<int64_t>(m_restartCrossfadeSamples) : 0;
   clip.pauseHold = false;
   clip.pauseRampIndex = m_pauseRampFrames;
   return startPosition;
+}
+
+uint32_t TransportController::retriggerVoice(ActiveClip& voice, VoiceMode mode, StartRequestTag tag,
+                                             bool crossfade) {
+  restartVoiceInPlace(voice, crossfade);
+  voice.startRequestTag = tag;
+  voice.startOrdinal = allocateVoiceStartOrdinal();
+  voice.startSample = m_currentSample.load(std::memory_order_relaxed);
+  voice.voiceMode = mode;
+  return voice.voiceId;
 }
 
 uint32_t
@@ -1627,51 +1618,22 @@ TransportController::startVoiceWithMode(const std::shared_ptr<ClipPlaybackContex
   case VoiceMode::MonoStrict: {
     ActiveClip* primary = nullptr;
     for (size_t i = 0; i < m_activeClipCount; ++i) {
-      if (m_activeClips[i].handle == handle && !primary)
+      if (m_activeClips[i].handle == handle) {
         primary = &m_activeClips[i];
-    }
-    if (!primary)
-      return addVoice();
-
-    for (size_t i = m_activeClipCount; i-- > 0;) {
-      if (m_activeClips[i].handle == handle && &m_activeClips[i] != primary) {
-        removeActiveVoice(m_activeClips[i].voiceId);
-        primary = nullptr;
-        for (size_t j = 0; j < m_activeClipCount; ++j) {
-          if (m_activeClips[j].handle == handle) {
-            primary = &m_activeClips[j];
-            break;
-          }
-        }
-        if (!primary)
-          break;
+        break;
       }
     }
     if (!primary)
       return addVoice();
-    primary->startRequestTag = requestTag;
-    primary->startOrdinal = allocateVoiceStartOrdinal();
-    primary->startSample = m_currentSample.load(std::memory_order_relaxed);
 
-    resetSegmentCursor(*primary);
-    const int64_t startPosition = playbackWindowStart(*primary);
-    primary->currentSample = startPosition;
-    primary->sourcePosition = static_cast<double>(startPosition);
-    primary->playDelayFramesRemaining = primary->playDelayFrames;
-    primary->isNaturalEnding = false;
-    primary->endedNaturally = false;
-    if (primary->source)
-      primary->source->setDemand(startPosition);
-    primary->isStopping = false;
-    primary->hasLoopedOnce = false;
-    primary->concealing = false;
-    primary->concealFadeInRemaining = 0;
-    primary->isRestarting = false;
-    primary->restartFadeFramesRemaining = 0;
-    primary->voiceMode = mode;
-    primary->pauseHold = false;
-    primary->pauseRampIndex = m_pauseRampFrames;
-    return primary->voiceId;
+    // removeActiveVoice() moves only higher slots into the freed one, so the first voice of the
+    // handle never moves while every later one is removed.
+    for (size_t i = m_activeClipCount; i-- > 0;) {
+      if (m_activeClips[i].handle == handle && &m_activeClips[i] != primary) {
+        removeActiveVoice(m_activeClips[i].voiceId);
+      }
+    }
+    return retriggerVoice(*primary, mode, requestTag, false);
   }
 
   case VoiceMode::MonoWithFadeOverlap: {
@@ -1685,12 +1647,7 @@ TransportController::startVoiceWithMode(const std::shared_ptr<ClipPlaybackContex
     if (!live)
       return addVoice();
 
-    restartVoiceInPlace(*live);
-    live->startRequestTag = requestTag;
-    live->startOrdinal = allocateVoiceStartOrdinal();
-    live->startSample = m_currentSample.load(std::memory_order_relaxed);
-    live->voiceMode = mode;
-    return live->voiceId;
+    return retriggerVoice(*live, mode, requestTag, true);
   }
   }
 
@@ -1807,12 +1764,9 @@ bool TransportController::addActiveClip(const std::shared_ptr<ClipPlaybackContex
   clip.fadeOutCurve = context->fadeOutCurve;
 
   // Calculate and store fade sample counts.
-  const int64_t fadeInSampleCount =
-      static_cast<int64_t>(context->fadeInSeconds * static_cast<double>(m_sampleRate));
-  const int64_t fadeOutSampleCount =
-      static_cast<int64_t>(context->fadeOutSeconds * static_cast<double>(m_sampleRate));
-  const int64_t stopFadeOutSampleCount =
-      static_cast<int64_t>(context->stopFadeOutSeconds * static_cast<double>(m_sampleRate));
+  const int64_t fadeInSampleCount = secondsToFrames(context->fadeInSeconds, m_sampleRate);
+  const int64_t fadeOutSampleCount = secondsToFrames(context->fadeOutSeconds, m_sampleRate);
+  const int64_t stopFadeOutSampleCount = secondsToFrames(context->stopFadeOutSeconds, m_sampleRate);
   clip.fadeInSamples = fadeInSampleCount;
   clip.fadeOutSamples = fadeOutSampleCount;
   clip.stopFadeOutCurve = context->stopFadeOutCurve;
@@ -1922,11 +1876,6 @@ void TransportController::detachPendingCommands() noexcept {
        index = m_commandNodes[index].next)
     m_commandScratch[count++] = index;
   m_detachedCommandCount = count;
-}
-
-void TransportController::releaseCommandNode(uint32_t index) noexcept {
-  m_commandNodes[index].next = UINT32_MAX;
-  m_commandNodes[index].ownership.store(0, std::memory_order_release);
 }
 
 void TransportController::publishVoiceSnapshot() noexcept {

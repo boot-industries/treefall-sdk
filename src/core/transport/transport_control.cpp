@@ -226,8 +226,7 @@ SessionGraphError TransportController::makeStartContextLocked(
       context->panLeftGain = leftGain;
       context->panRightGain = rightGain;
       context->playbackRate = entry.playbackRate;
-      context->playDelayFrames =
-          static_cast<int64_t>(entry.playDelaySeconds * static_cast<double>(m_sampleRate));
+      context->playDelayFrames = secondsToFrames(entry.playDelaySeconds, m_sampleRate);
       context->fadeInSeconds = entry.fadeInSeconds;
       context->fadeOutSeconds = entry.fadeOutSeconds;
       context->fadeInCurve = entry.fadeInCurve;
@@ -919,14 +918,10 @@ SessionGraphError TransportController::updateClipMetadata(ClipHandle handle,
     return SessionGraphError::InternalError;
   }
 
-  const int64_t fadeInSampleCount =
-      static_cast<int64_t>(metadata.fadeInSeconds * static_cast<double>(m_sampleRate));
-  const int64_t fadeOutSampleCount =
-      static_cast<int64_t>(metadata.fadeOutSeconds * static_cast<double>(m_sampleRate));
-  const int64_t stopFadeOutSampleCount =
-      static_cast<int64_t>(metadata.stopFadeOutSeconds * static_cast<double>(m_sampleRate));
-  const int64_t playDelayFrames =
-      static_cast<int64_t>(metadata.playDelaySeconds * static_cast<double>(m_sampleRate));
+  const int64_t fadeInSampleCount = secondsToFrames(metadata.fadeInSeconds, m_sampleRate);
+  const int64_t fadeOutSampleCount = secondsToFrames(metadata.fadeOutSeconds, m_sampleRate);
+  const int64_t stopFadeOutSampleCount = secondsToFrames(metadata.stopFadeOutSeconds, m_sampleRate);
+  const int64_t playDelayFrames = secondsToFrames(metadata.playDelaySeconds, m_sampleRate);
   const auto [panLeftGain, panRightGain] = panGains(metadata.pan, fileChannels);
 
   TransportCommand cmd{};
