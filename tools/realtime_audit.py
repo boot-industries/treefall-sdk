@@ -581,7 +581,14 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
                 "groupOutputAvailability",
                 "groupOutputCoherent",
                 "linearToDb",
+                "makeMeter",
             ),
+        ),
+        TargetRow(
+            "Routing free helper {name}",
+            _ROUTING,
+            None,
+            ("measureBuffer", "loadGroupControlFields"),
         ),
         TargetRow("Gain smoother {name}", "src/core/routing/gain_smoother.cpp", "GainSmoother", ("setTarget",)),
         TargetRow(

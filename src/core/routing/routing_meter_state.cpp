@@ -29,18 +29,9 @@ void RoutingMeterState::incrementMasterClip() noexcept {
 }
 
 AudioMeter RoutingMeterState::masterMeter() const noexcept {
-  AudioMeter meter;
-
-  const float peak = m_master_peak.load(std::memory_order_acquire);
-  const float rms = m_master_rms.load(std::memory_order_acquire);
-  const uint32_t clip_count = m_master_clip_count.load(std::memory_order_acquire);
-
-  meter.peak_db = linearToDb(peak);
-  meter.rms_db = linearToDb(rms);
-  meter.clipping = (clip_count > 0);
-  meter.clip_count = clip_count;
-
-  return meter;
+  return makeMeter(m_master_peak.load(std::memory_order_acquire),
+                   m_master_rms.load(std::memory_order_acquire),
+                   m_master_clip_count.load(std::memory_order_acquire));
 }
 
 void RoutingMeterState::resetOutputs() noexcept {
@@ -65,18 +56,9 @@ void RoutingMeterState::incrementOutputClip(RoutingOutputIndex index) noexcept {
 }
 
 AudioMeter RoutingMeterState::outputMeter(RoutingOutputIndex index) const noexcept {
-  AudioMeter meter;
-
-  const float peak = m_output_peak[index].load(std::memory_order_acquire);
-  const float rms = m_output_rms[index].load(std::memory_order_acquire);
-  const uint32_t clip_count = m_output_clip_count[index].load(std::memory_order_acquire);
-
-  meter.peak_db = linearToDb(peak);
-  meter.rms_db = linearToDb(rms);
-  meter.clipping = clip_count > 0;
-  meter.clip_count = clip_count;
-
-  return meter;
+  return makeMeter(m_output_peak[index].load(std::memory_order_acquire),
+                   m_output_rms[index].load(std::memory_order_acquire),
+                   m_output_clip_count[index].load(std::memory_order_acquire));
 }
 
 void RoutingMeterState::beginGroupOutputPublication() noexcept {
@@ -157,6 +139,16 @@ float RoutingMeterState::linearToDb(float linear) noexcept {
   }
   const float db = 20.0f * std::log10(linear);
   return std::isfinite(db) ? db : kAudioMeterSilenceDb;
+}
+
+AudioMeter RoutingMeterState::makeMeter(float peak_linear, float rms_linear,
+                                        uint32_t clip_count) noexcept {
+  AudioMeter meter;
+  meter.peak_db = linearToDb(peak_linear);
+  meter.rms_db = linearToDb(rms_linear);
+  meter.clipping = clip_count > 0;
+  meter.clip_count = clip_count;
+  return meter;
 }
 
 } // namespace orpheus
