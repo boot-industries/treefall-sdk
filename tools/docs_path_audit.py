@@ -12,10 +12,8 @@ Keeps the ORP133 documentation truth pass from rotting. Fails on:
 3. References to CMake options that do not exist in the root CMakeLists.txt
    (e.g. the removed ``ORPHEUS_ENABLE_APP_CLIP_COMPOSER``).
 
-Scope: live top-level docs + docs/*.md. Frozen historical records (the ORP074
-sprint records, the TypeScript-era upgrade/migration guides, docs/orp/,
-docs/archive/) are exempt — they describe the repo as it was, and docs/INDEX.md
-labels them as historical.
+Scope: live top-level docs + docs/*.md. The private ORP record tree (docs/ORP) is
+exempt.
 """
 
 from __future__ import annotations
@@ -40,22 +38,11 @@ LINK_CHECKED_GLOBS = ["docs/**/*.md"]
 # Documents scanned for forbidden patterns (superset of the above).
 PATTERN_CHECKED_EXTRA = ["CHANGELOG.md"]
 
-# Frozen historical records: they intentionally describe a repo state that no
-# longer exists (pre-extraction paths, TypeScript-era options). docs/INDEX.md
-# labels them as historical. New live docs must NOT be added here casually.
-HISTORICAL_DOCS = {
-    "docs/SDK_SPRINT_SUMMARY.md",
-    "docs/SDK_TEAM_HANDOFF.md",
-    "docs/UPGRADING_TO_1.0.md",
-    "docs/MIGRATION_v0_to_v1.md",
-}
-
 AUTHORITY_DOCS = {
     "docs/REALTIME_AUDIT.md",
     "docs/SUPPORT_MATRIX.md",
 }
 EXCLUDED_CMAKE_COMPONENTS = {".git", "_deps", "CMakeFiles"}
-HISTORICAL_DOC_PREFIXES = ("docs/orp/", "docs/archive/", "docs/api/archive/")
 # Handles both [t](path) and the angle-bracket form [t](<path with (parens)>).
 MD_LINK_RE = re.compile(r"\[[^\]]*\]\((<[^>]*>|[^)\s]+)\)")
 EXTRACTED_APP_RE = re.compile(r"apps/clip-composer")
@@ -64,13 +51,6 @@ HISTORICAL_LABEL_RE = re.compile(r"former|archiv|extracted|ORP131", re.IGNORECAS
 # ORPHEUS_* identifiers can legitimately be env vars or code symbols.
 CMAKE_OPTION_RE = re.compile(r"-D(ORPHEUS_[A-Z0-9_]+|ORP_[A-Z0-9_]+|TREEFALL_[A-Z0-9_]+)")
 CMAKE_DEFINED_RE = re.compile(r"\b(ORPHEUS_[A-Z0-9_]+|ORP_[A-Z0-9_]+|TREEFALL_[A-Z0-9_]+)\b")
-
-# Non-option CMake/doc tokens that legitimately match the option regex.
-CMAKE_TOKEN_ALLOWLIST = {
-    "ORP_BUILD_REAPER",   # documented as deprecated in CMakeLists.txt itself
-    "ORP_BUILD_MINHOST",  # documented as deprecated in CMakeLists.txt itself
-    "ORPHEUS_BUILD_SHARED",  # compatibility shim handled in CMakeLists.txt
-}
 
 
 @dataclass
@@ -106,7 +86,7 @@ def repo_cmake_files(root: Path) -> list[Path]:
 
 def repo_cmake_tokens(root: Path) -> set[str]:
     """All ORPHEUS_*/ORP_* identifiers defined or handled by the build."""
-    tokens: set[str] = set(CMAKE_TOKEN_ALLOWLIST)
+    tokens: set[str] = set()
     for cmake in repo_cmake_files(root):
         tokens.update(CMAKE_DEFINED_RE.findall(cmake.read_text(encoding="utf-8")))
     return tokens
@@ -123,9 +103,7 @@ def iter_docs(root: Path) -> list[Path]:
     return [
         doc
         for doc in docs
-        if doc.relative_to(root).as_posix() not in HISTORICAL_DOCS
-        and not doc.relative_to(root).as_posix().startswith(HISTORICAL_DOC_PREFIXES)
-        and not PRIVATE_TRACKED_RE.match(doc.relative_to(root).as_posix())
+        if not PRIVATE_TRACKED_RE.match(doc.relative_to(root).as_posix())
     ]
 
 

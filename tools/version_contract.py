@@ -22,6 +22,11 @@ VERSION_TARGETS: tuple[tuple[pathlib.Path, re.Pattern[str], str], ...] = (
         r"\g<1>{version}",
     ),
     (
+        ROOT / "AGENTS.md",
+        re.compile(r"(?m)^(- Current source version: SDK )\d+\.\d+\.\d+"),
+        r"\g<1>{version}",
+    ),
+    (
         ROOT / "examples/README.md",
         re.compile(r"(?m)^(\*\*SDK Version:\*\* ).+$"),
         r"\g<1>{version}",
