@@ -6,17 +6,7 @@ if(NOT DEFINED sdk_source_dir OR NOT DEFINED binary_dir)
   message(FATAL_ERROR "Missing Treefall option spelling paths")
 endif()
 
-function(run_checked)
-  execute_process(
-    COMMAND ${ARGV}
-    RESULT_VARIABLE _result
-    OUTPUT_VARIABLE _stdout
-    ERROR_VARIABLE _stderr)
-  if(NOT _result EQUAL 0)
-    message(FATAL_ERROR
-      "Command failed (${_result}): ${ARGV}\nstdout:\n${_stdout}\nstderr:\n${_stderr}")
-  endif()
-endfunction()
+include("${CMAKE_CURRENT_LIST_DIR}/run_checked.cmake")
 
 function(expect_cache_entries build_dir)
   file(STRINGS "${build_dir}/CMakeCache.txt" _cache)
