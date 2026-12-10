@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Build option spelling.** `TREEFALL_ENABLE_LTO` now enables link-time
+  optimisation like the other `TREEFALL_` spellings; before, only `ENABLE_LTO`
+  did.
+
 ## [0.9.6] - 2026-12-07
 
 Treefall SDK release for the Windows audio backends; stable C ABI 1.0 is

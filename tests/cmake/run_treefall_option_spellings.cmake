@@ -42,11 +42,13 @@ set(_treefall_only "${binary_dir}/treefall_only")
 run_checked("${CMAKE_COMMAND}" -S "${sdk_source_dir}" -B "${_treefall_only}" -G Ninja
   ${_common_args}
   -DTREEFALL_WITH_TESTS=OFF
-  -DTREEFALL_ENABLE_AUDIO_CALLBACK_TIMING=ON)
+  -DTREEFALL_ENABLE_AUDIO_CALLBACK_TIMING=ON
+  -DTREEFALL_ENABLE_LTO=ON)
 expect_cache_entries("${_treefall_only}"
   "ORP_WITH_TESTS:BOOL=OFF"
   "ORPHEUS_ENABLE_ADAPTERS:BOOL=OFF"
   "ORPHEUS_ENABLE_AUDIO_CALLBACK_TIMING:BOOL=ON"
+  "ENABLE_LTO:BOOL=ON"
   "ORPHEUS_SNDFILE_PROVIDER:STRING=None"
   "ORP_ENABLE_ASAN:BOOL=OFF")
 

@@ -62,10 +62,6 @@ if(TARGET reaper_orpheus)
   target_link_libraries(orpheus_tests PRIVATE reaper_orpheus)
 endif()
 
-if(ORP_EXTRA_UBSAN_LIB)
-  target_link_libraries(orpheus_tests PRIVATE ${ORP_EXTRA_UBSAN_LIB})
-endif()
-
 target_include_directories(orpheus_tests
   PRIVATE
     ${CMAKE_SOURCE_DIR}/include
@@ -115,33 +111,31 @@ endif()
 # The realtime, docs and version gates below run through Python; configuring
 # without an interpreter must fail rather than silently drop them.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-if(Python3_Interpreter_FOUND)
-  # ORP134 G1: the streaming-reader migration landed, so the audit runs as the
-  # STRICT gate (ORP136 §2.1 / §4 "fail closed on realtime"): a reintroduced
-  # audio-thread read is a hard failure, not a tracked-debt report.
-  add_test(NAME realtime_static_audit
-    COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_SOURCE_DIR}/tools/realtime_audit.py
-      --root ${CMAKE_SOURCE_DIR}
-      --fail-known-debt)
+# ORP134 G1: the streaming-reader migration landed, so the audit runs as the
+# STRICT gate (ORP136 §2.1 / §4 "fail closed on realtime"): a reintroduced
+# audio-thread read is a hard failure, not a tracked-debt report.
+add_test(NAME realtime_static_audit
+  COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_SOURCE_DIR}/tools/realtime_audit.py
+    --root ${CMAKE_SOURCE_DIR}
+    --fail-known-debt)
 
 
-  add_test(NAME realtime_static_audit_unit
-    COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_SOURCE_DIR}/tests/realtime_audit_test.py)
-  set_tests_properties(realtime_static_audit_unit PROPERTIES LABELS "fast;unit")
-  # ORP133 G6: docs-path validation (broken internal links, references to the
-  # extracted apps/clip-composer subdir, removed CMake options).
-  add_test(NAME docs_path_audit
-    COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_SOURCE_DIR}/tools/docs_path_audit.py
-      --root ${CMAKE_SOURCE_DIR})
+add_test(NAME realtime_static_audit_unit
+  COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_SOURCE_DIR}/tests/realtime_audit_test.py)
+set_tests_properties(realtime_static_audit_unit PROPERTIES LABELS "fast;unit")
+# ORP133 G6: docs-path validation (broken internal links, references to the
+# extracted apps/clip-composer subdir, removed CMake options).
+add_test(NAME docs_path_audit
+  COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_SOURCE_DIR}/tools/docs_path_audit.py
+    --root ${CMAKE_SOURCE_DIR})
 
-  add_test(NAME version_contract
-    COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_SOURCE_DIR}/tools/version_contract.py
-      --check)
-endif()
+add_test(NAME version_contract
+  COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_SOURCE_DIR}/tools/version_contract.py
+    --check)
 
 # Session tests (including Scene Manager)
 add_subdirectory(session)
@@ -343,7 +337,7 @@ target_compile_definitions(orpheus_abi_link
     ORPHEUS_SESSION_LIB="$<TARGET_FILE_NAME:orpheus_session>"
     ORPHEUS_CLIPGRID_LIB="$<TARGET_FILE_NAME:orpheus_clipgrid>"
     ORPHEUS_RENDER_LIB="$<TARGET_FILE_NAME:orpheus_render>"
-    ORP_BUILD_SHARED_CORE=$<IF:$<BOOL:ORP_BUILD_SHARED_CORE>,1,0>
+    ORP_BUILD_SHARED_CORE=$<BOOL:${ORP_BUILD_SHARED_CORE}>
   )
 
 add_dependencies(orpheus_abi_link orpheus_session orpheus_clipgrid orpheus_render)
