@@ -8,6 +8,7 @@
 #include "../support/recording_transport_callback.hpp"
 #include "../support/rt_guard.hpp"
 #include "../support/sanitizer_guard.hpp"
+#include "../support/transport_controller_test_access.hpp"
 #include "../support/unique_temp_dir.hpp"
 #include <orpheus/audio_file_writer.h>
 
@@ -23,24 +24,6 @@
 #include <vector>
 
 using namespace orpheus;
-
-namespace orpheus {
-class TransportControllerTestAccess {
-public:
-  static std::shared_ptr<IClipSource> source(TransportController& transport, ClipHandle handle) {
-    std::lock_guard lock(transport.m_sourceRegistry.mutex());
-    return transport.m_sourceRegistry.entries().at(handle).source;
-  }
-
-  // Called before Start captures the registered source into its command context
-  // and before either test thread runs. No public source-injection API.
-  static void replaceSource(TransportController& transport, ClipHandle handle,
-                            std::shared_ptr<IClipSource> source) {
-    std::lock_guard lock(transport.m_sourceRegistry.mutex());
-    transport.m_sourceRegistry.entries().at(handle).source = std::move(source);
-  }
-};
-} // namespace orpheus
 
 using CountingCallback = orpheus::tests::support::AtomicCountingTransportCallback;
 
@@ -580,7 +563,7 @@ TEST_F(CallbackQueueStressTest, CacheMissCallbacksRequireControlPump) {
   ASSERT_EQ(m_transport->registerClipAudio(kHandle, path.string()), SessionGraphError::OK);
   ASSERT_EQ(m_transport->prepareClipAudio(kHandle), SessionGraphError::OK);
 
-  auto resident = TransportControllerTestAccess::source(*m_transport, kHandle);
+  auto resident = TransportControllerTestAccess::playbackSource(*m_transport, kHandle);
   ASSERT_NE(resident, nullptr);
   auto miss = std::make_shared<OneCacheMissSource>(resident);
   TransportControllerTestAccess::replaceSource(*m_transport, kHandle, miss);

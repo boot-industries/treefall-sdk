@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/transport_controller_test_access.hpp"
 #include "../support/unique_temp_dir.hpp"
 #include "../support/wav_write.hpp"
 #include <algorithm>
@@ -20,23 +21,6 @@
 #include <vector>
 
 using namespace orpheus;
-namespace orpheus {
-class TransportControllerTestAccess {
-public:
-  static void replaceRoutingMatrix(TransportController& controller,
-                                   std::unique_ptr<RoutingMatrix> replacement) {
-    replacement->claimChannelRoutesForTransport();
-    controller.m_routingMatrix = std::move(replacement);
-  }
-
-  // Publishes a route through the transport's internal writer. Tests call it
-  // between blocks on the thread that drives processAudio().
-  static SessionGraphError routeLane(TransportController& controller, RoutingChannelIndex lane,
-                                     RoutingGroupIndex group, RoutingOutputIndex output) {
-    return controller.m_routingMatrix->setTransportChannelRoute(lane, group, output);
-  }
-};
-} // namespace orpheus
 
 namespace {
 

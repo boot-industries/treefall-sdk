@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "../../src/core/transport/transport_controller.h"
+#include "../support/transport_controller_test_access.hpp"
 #include "../support/unique_temp_dir.hpp"
 #include <gtest/gtest.h>
 #include <orpheus/audio_file_capabilities.h>
@@ -14,56 +15,6 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
-
-namespace orpheus {
-class TransportControllerTestAccess {
-public:
-  using Hook = void (*)(void*, uint32_t, uint32_t, bool) noexcept;
-  static void hook(TransportController& t, Hook callback, void* state) {
-    t.m_commandPublicationTestHook = callback;
-    t.m_commandPublicationTestState = state;
-  }
-  static std::shared_ptr<StreamingClipSource> source(TransportController& t, ClipHandle handle) {
-    std::lock_guard lock(t.m_sourceRegistry.mutex());
-    return std::dynamic_pointer_cast<StreamingClipSource>(
-        t.m_sourceRegistry.entries().at(handle).source);
-  }
-  static void seed(TransportController& t, uint64_t count) {
-    t.m_ingressAttempted.store(count);
-  }
-  static uint64_t raw(TransportController& t) {
-    return t.m_ingressAttempted.load();
-  }
-  static void increment(TransportController& t) {
-    t.incrementIngressCounter(t.m_ingressAttempted);
-  }
-  static void excess(TransportController& t) {
-    t.m_ingressAttempted.fetch_add(1);
-  }
-  static void compensate(TransportController& t) {
-    t.m_ingressAttempted.fetch_sub(1);
-  }
-  static void preparationException(TransportController& t) {
-    const auto index = t.acquireCommandNode();
-    if (index == UINT32_MAX)
-      throw std::logic_error("test needs a free node");
-    TransportController::CommandReservation reservation(t, index);
-    throw std::runtime_error("interrupted preparation");
-  }
-  static void retainPayload(TransportController& t, std::shared_ptr<ClipPlaybackContext> context) {
-    const auto index = t.acquireCommandNode();
-    if (index == UINT32_MAX)
-      throw std::logic_error("test needs a free node");
-    TransportController::CommandReservation reservation(t, index);
-    auto& command = t.m_commandNodes[index].command;
-    command.type = TransportCommand::Type::Stop;
-    command.handle = 999;
-    command.startContext = std::move(context);
-    if (reservation.publish() != SessionGraphError::OK)
-      throw std::logic_error("test publication failed");
-  }
-};
-} // namespace orpheus
 
 namespace {
 using namespace orpheus;
