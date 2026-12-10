@@ -8,6 +8,7 @@
 #include "../../src/core/transport/transport_controller.h"
 
 #include "../support/sanitizer_guard.hpp"
+#include "../support/transport_audio_adapter.hpp"
 #include "../support/unique_temp_dir.hpp"
 #include "../support/wav_write.hpp"
 
@@ -110,32 +111,7 @@ protected:
     std::atomic<int> m_clipsStopped{0};
   };
 
-  // Transport audio adapter (connects transport to driver)
-  class TransportAudioAdapter : public IAudioCallback {
-  public:
-    explicit TransportAudioAdapter(TransportController* transport) : m_transport(transport) {}
-
-    void processAudio(const AudioProcessBlock& block) noexcept override {
-      if (m_transport) {
-        TransportTimeReference reference;
-        reference.device_sample_position = block.device_sample_position;
-        reference.host_time_nanoseconds = block.host_time_nanoseconds;
-        reference.discontinuity = block.discontinuity;
-        m_transport->processAudioWithTimeReference(block.output_buffers, block.num_output_channels,
-                                                   block.num_frames, reference);
-      }
-
-      m_callbackCount.fetch_add(1, std::memory_order_relaxed);
-    }
-
-    int getCallbackCount() const {
-      return m_callbackCount.load(std::memory_order_relaxed);
-    }
-
-  private:
-    TransportController* m_transport;
-    std::atomic<int> m_callbackCount{0};
-  };
+  using TransportAudioAdapter = orpheus::tests::support::TransportAudioAdapter;
 
   // Generate a simple test audio file (sine wave)
   std::string createTestAudioFile(const std::string& filename, float frequency,

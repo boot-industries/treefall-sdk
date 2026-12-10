@@ -3,9 +3,11 @@
 #include <orpheus/audio_driver.h>
 #include <orpheus/transport_controller.h>
 
-// Access implementation for processAudio
+#include "../support/transport_audio_adapter.hpp"
 #include "../support/unique_temp_dir.hpp"
 #include "../support/wav_write.hpp"
+
+// Access implementation for processAudio
 #include "transport/transport_controller.h"
 
 #include <atomic>
@@ -16,33 +18,7 @@
 #include <thread>
 
 using namespace orpheus;
-
-// Adapter to connect TransportController to IAudioCallback
-class TransportAudioAdapter : public IAudioCallback {
-public:
-  explicit TransportAudioAdapter(TransportController* transport) : m_transport(transport) {}
-
-  void processAudio(const AudioProcessBlock& block) noexcept override {
-    if (m_transport) {
-      TransportTimeReference reference;
-      reference.device_sample_position = block.device_sample_position;
-      reference.host_time_nanoseconds = block.host_time_nanoseconds;
-      reference.discontinuity = block.discontinuity;
-      m_transport->processAudioWithTimeReference(block.output_buffers, block.num_output_channels,
-                                                 block.num_frames, reference);
-    }
-
-    m_callback_count.fetch_add(1, std::memory_order_relaxed);
-  }
-
-  int getCallbackCount() const {
-    return m_callback_count.load(std::memory_order_relaxed);
-  }
-
-private:
-  TransportController* m_transport;
-  std::atomic<int> m_callback_count{0};
-};
+using orpheus::tests::support::TransportAudioAdapter;
 
 // Test callback to track transport events
 class TestTransportCallback : public ITransportCallback {
