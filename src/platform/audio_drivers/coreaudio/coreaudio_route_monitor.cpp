@@ -6,6 +6,17 @@
 #include <utility>
 
 namespace orpheus {
+namespace {
+
+template <typename T>
+bool readValue(ICoreAudioPropertyApi& property_api, AudioObjectID object_id,
+               const AudioObjectPropertyAddress& address, T& value) noexcept {
+  UInt32 size = sizeof(value);
+  return property_api.getPropertyData(object_id, &address, &size, &value) == noErr &&
+         size == sizeof(value);
+}
+
+} // namespace
 
 CoreAudioRouteMonitor::CoreAudioRouteMonitor(ICoreAudioPropertyApi& property_api,
                                              uint32_t expected_sample_rate,
@@ -58,21 +69,22 @@ CoreAudioRouteMonitor::CoreAudioRouteMonitor(ICoreAudioPropertyApi& property_api
   registrations_.reserve(devices_.size() * 4 + streams_.size() * 2);
   for (const CoreAudioRouteDevice& device : devices_) {
     registrations_.push_back(
-        {device.device_id, deviceAddress(kAudioDevicePropertyDeviceIsAlive), &propertyChanged});
+        {device.device_id, propertyAddress(kAudioDevicePropertyDeviceIsAlive), &propertyChanged});
+    registrations_.push_back({device.device_id,
+                              propertyAddress(kAudioDevicePropertyNominalSampleRate),
+                              &propertyChanged});
     registrations_.push_back(
-        {device.device_id, deviceAddress(kAudioDevicePropertyNominalSampleRate), &propertyChanged});
-    registrations_.push_back(
-        {device.device_id, deviceAddress(kAudioDevicePropertyBufferFrameSize), &propertyChanged});
+        {device.device_id, propertyAddress(kAudioDevicePropertyBufferFrameSize), &propertyChanged});
     if (overload_counter_ != nullptr && device.counts_overloads) {
       registrations_.push_back(
-          {device.device_id, deviceAddress(kAudioDeviceProcessorOverload), &processorOverloaded});
+          {device.device_id, propertyAddress(kAudioDeviceProcessorOverload), &processorOverloaded});
     }
   }
   for (const CoreAudioRouteStream& stream : streams_) {
     registrations_.push_back(
-        {stream.stream_id, streamAddress(kAudioStreamPropertyVirtualFormat), &propertyChanged});
+        {stream.stream_id, propertyAddress(kAudioStreamPropertyVirtualFormat), &propertyChanged});
     registrations_.push_back(
-        {stream.stream_id, streamAddress(kAudioStreamPropertyPhysicalFormat), &propertyChanged});
+        {stream.stream_id, propertyAddress(kAudioStreamPropertyPhysicalFormat), &propertyChanged});
   }
 }
 
@@ -147,14 +159,14 @@ CoreAudioRoutePollResult CoreAudioRouteMonitor::poll() noexcept {
     return CoreAudioRoutePollResult::NoChange;
   }
 
-  const auto alive_address = deviceAddress(kAudioDevicePropertyDeviceIsAlive);
-  const auto rate_address = deviceAddress(kAudioDevicePropertyNominalSampleRate);
-  const auto buffer_address = deviceAddress(kAudioDevicePropertyBufferFrameSize);
+  const auto alive_address = propertyAddress(kAudioDevicePropertyDeviceIsAlive);
+  const auto rate_address = propertyAddress(kAudioDevicePropertyNominalSampleRate);
+  const auto buffer_address = propertyAddress(kAudioDevicePropertyBufferFrameSize);
 
   const auto check_device =
       [&](const CoreAudioRouteDevice& device) noexcept -> CoreAudioRoutePollResult {
     UInt32 alive = 0;
-    if (!readUInt32(property_api_, device.device_id, alive_address, alive)) {
+    if (!readValue(property_api_, device.device_id, alive_address, alive)) {
       return CoreAudioRoutePollResult::BackendFailure;
     }
     if (alive == 0) {
@@ -171,7 +183,7 @@ CoreAudioRoutePollResult CoreAudioRouteMonitor::poll() noexcept {
                                       ? static_cast<Float64>(device.expected_sample_rate)
                                       : expected_sample_rate_;
     Float64 observed_rate = 0.0;
-    if (!readFloat64(property_api_, device.device_id, rate_address, observed_rate)) {
+    if (!readValue(property_api_, device.device_id, rate_address, observed_rate)) {
       return CoreAudioRoutePollResult::BackendFailure;
     }
     if (observed_rate != expected_rate) {
@@ -179,7 +191,7 @@ CoreAudioRoutePollResult CoreAudioRouteMonitor::poll() noexcept {
     }
 
     UInt32 observed_buffer_frames = 0;
-    if (!readUInt32(property_api_, device.device_id, buffer_address, observed_buffer_frames)) {
+    if (!readValue(property_api_, device.device_id, buffer_address, observed_buffer_frames)) {
       return CoreAudioRoutePollResult::BackendFailure;
     }
     if (observed_buffer_frames != expected_buffer_frames_) {
@@ -211,13 +223,13 @@ CoreAudioRoutePollResult CoreAudioRouteMonitor::poll() noexcept {
     }
   }
 
-  const auto virtual_address = streamAddress(kAudioStreamPropertyVirtualFormat);
-  const auto physical_address = streamAddress(kAudioStreamPropertyPhysicalFormat);
+  const auto virtual_address = propertyAddress(kAudioStreamPropertyVirtualFormat);
+  const auto physical_address = propertyAddress(kAudioStreamPropertyPhysicalFormat);
   for (const CoreAudioRouteStream& stream : streams_) {
     AudioStreamBasicDescription observed_virtual_format{};
     AudioStreamBasicDescription observed_physical_format{};
-    if (!readFormat(property_api_, stream.stream_id, virtual_address, observed_virtual_format) ||
-        !readFormat(property_api_, stream.stream_id, physical_address, observed_physical_format)) {
+    if (!readValue(property_api_, stream.stream_id, virtual_address, observed_virtual_format) ||
+        !readValue(property_api_, stream.stream_id, physical_address, observed_physical_format)) {
       closeAdmission();
       return CoreAudioRoutePollResult::BackendFailure;
     }
@@ -256,16 +268,6 @@ OSStatus CoreAudioRouteMonitor::processorOverloaded(AudioObjectID, UInt32,
   return noErr;
 }
 
-AudioObjectPropertyAddress
-CoreAudioRouteMonitor::deviceAddress(AudioObjectPropertySelector selector) noexcept {
-  return {selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-}
-
-AudioObjectPropertyAddress
-CoreAudioRouteMonitor::streamAddress(AudioObjectPropertySelector selector) noexcept {
-  return {selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-}
-
 // poll() validates each device's nominal rate before checking streams, so only
 // that verified device-rate check is authoritative for rate changes. A stream
 // channel or other layout mutation remains terminal FormatChanged.
@@ -276,31 +278,6 @@ bool CoreAudioRouteMonitor::streamLayoutsEqual(const AudioStreamBasicDescription
          lhs.mFramesPerPacket == rhs.mFramesPerPacket && lhs.mBytesPerFrame == rhs.mBytesPerFrame &&
          lhs.mChannelsPerFrame == rhs.mChannelsPerFrame &&
          lhs.mBitsPerChannel == rhs.mBitsPerChannel && lhs.mReserved == rhs.mReserved;
-}
-
-bool CoreAudioRouteMonitor::readUInt32(ICoreAudioPropertyApi& property_api, AudioObjectID object_id,
-                                       const AudioObjectPropertyAddress& address,
-                                       UInt32& value) noexcept {
-  UInt32 size = sizeof(value);
-  return property_api.getPropertyData(object_id, &address, &size, &value) == noErr &&
-         size == sizeof(value);
-}
-
-bool CoreAudioRouteMonitor::readFloat64(ICoreAudioPropertyApi& property_api,
-                                        AudioObjectID object_id,
-                                        const AudioObjectPropertyAddress& address,
-                                        Float64& value) noexcept {
-  UInt32 size = sizeof(value);
-  return property_api.getPropertyData(object_id, &address, &size, &value) == noErr &&
-         size == sizeof(value);
-}
-
-bool CoreAudioRouteMonitor::readFormat(ICoreAudioPropertyApi& property_api, AudioObjectID object_id,
-                                       const AudioObjectPropertyAddress& address,
-                                       AudioStreamBasicDescription& value) noexcept {
-  UInt32 size = sizeof(value);
-  return property_api.getPropertyData(object_id, &address, &size, &value) == noErr &&
-         size == sizeof(value);
 }
 
 void CoreAudioRouteMonitor::signalStateChange() noexcept {

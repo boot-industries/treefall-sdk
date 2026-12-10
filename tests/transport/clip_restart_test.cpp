@@ -3,7 +3,9 @@
 #include <orpheus/session_graph.h>
 
 #include "../../src/core/transport/transport_controller.h"
+#include "../support/recording_transport_callback.hpp"
 #include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
 #include <filesystem>
 #include <fstream>
 #include <orpheus/audio_file_reader.h>
@@ -29,41 +31,8 @@ protected:
   }
 
   void createTestAudioFile() {
-    // Create a minimal WAV file (1 second of silence, 48kHz, stereo, 16-bit PCM)
-    std::ofstream file(m_testFilePath, std::ios::binary);
-
-    // WAV header (RIFF)
-    file << "RIFF";
-    uint32_t fileSize = 36 + (48000 * 2 * 2);
-    file.write(reinterpret_cast<const char*>(&fileSize), 4);
-    file << "WAVE";
-
-    // fmt chunk
-    file << "fmt ";
-    uint32_t fmtSize = 16;
-    file.write(reinterpret_cast<const char*>(&fmtSize), 4);
-    uint16_t audioFormat = 1; // PCM
-    file.write(reinterpret_cast<const char*>(&audioFormat), 2);
-    uint16_t numChannels = 2;
-    file.write(reinterpret_cast<const char*>(&numChannels), 2);
-    uint32_t sampleRate = 48000;
-    file.write(reinterpret_cast<const char*>(&sampleRate), 4);
-    uint32_t byteRate = 48000 * 2 * 2;
-    file.write(reinterpret_cast<const char*>(&byteRate), 4);
-    uint16_t blockAlign = 4;
-    file.write(reinterpret_cast<const char*>(&blockAlign), 2);
-    uint16_t bitsPerSample = 16;
-    file.write(reinterpret_cast<const char*>(&bitsPerSample), 2);
-
-    // data chunk
-    file << "data";
-    uint32_t dataSize = 48000 * 2 * 2;
-    file.write(reinterpret_cast<const char*>(&dataSize), 4);
-
-    // Write silence
-    std::vector<uint8_t> silence(dataSize, 0);
-    file.write(reinterpret_cast<const char*>(silence.data()), dataSize);
-    file.close();
+    // 1 second of silence, 48 kHz, stereo, 16-bit PCM
+    orpheus::tests::support::WriteSilentPcm16Wav(m_testFilePath, 48000, 2, 48000);
   }
 
   std::unique_ptr<TransportController> m_transport;
@@ -140,46 +109,7 @@ TEST_F(ClipRestartTest, RestartIsIdempotent) {
 // Callback test fixture
 class ClipRestartCallbackTest : public ::testing::Test {
 protected:
-  class TestCallback : public ITransportCallback {
-  public:
-    void onClipStarted(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                       TransportPosition position) override {
-      startedHandle = handle;
-      startedPosition = position;
-    }
-
-    void onClipStopped(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                       TransportPosition position) override {
-      stoppedHandle = handle;
-      stoppedPosition = position;
-    }
-
-    void onClipLooped(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                      TransportPosition position) override {
-      loopedHandle = handle;
-      loopedPosition = position;
-    }
-
-    void onClipRestarted(ClipHandle handle, TransportPosition position) override {
-      restartedHandle = handle;
-      restartedPosition = position;
-      restartCount++;
-    }
-
-    void onBufferUnderrun(TransportPosition position) override {
-      // Not tested here
-    }
-
-    ClipHandle startedHandle = 0;
-    TransportPosition startedPosition = {0, 0.0, 0.0};
-    ClipHandle stoppedHandle = 0;
-    TransportPosition stoppedPosition = {0, 0.0, 0.0};
-    ClipHandle loopedHandle = 0;
-    TransportPosition loopedPosition = {0, 0.0, 0.0};
-    ClipHandle restartedHandle = 0;
-    TransportPosition restartedPosition = {0, 0.0, 0.0};
-    int restartCount = 0;
-  };
+  using TestCallback = orpheus::tests::support::LastEventTransportCallback;
 
   void SetUp() override {
     m_session = std::make_unique<core::SessionGraph>();
@@ -206,41 +136,8 @@ protected:
   }
 
   void createTestAudioFile() {
-    // Create a minimal WAV file (1 second of silence, 48kHz, stereo, 16-bit PCM)
-    std::ofstream file(m_testFilePath, std::ios::binary);
-
-    // WAV header (RIFF)
-    file << "RIFF";
-    uint32_t fileSize = 36 + (48000 * 2 * 2);
-    file.write(reinterpret_cast<const char*>(&fileSize), 4);
-    file << "WAVE";
-
-    // fmt chunk
-    file << "fmt ";
-    uint32_t fmtSize = 16;
-    file.write(reinterpret_cast<const char*>(&fmtSize), 4);
-    uint16_t audioFormat = 1; // PCM
-    file.write(reinterpret_cast<const char*>(&audioFormat), 2);
-    uint16_t numChannels = 2;
-    file.write(reinterpret_cast<const char*>(&numChannels), 2);
-    uint32_t sampleRate = 48000;
-    file.write(reinterpret_cast<const char*>(&sampleRate), 4);
-    uint32_t byteRate = 48000 * 2 * 2;
-    file.write(reinterpret_cast<const char*>(&byteRate), 4);
-    uint16_t blockAlign = 4;
-    file.write(reinterpret_cast<const char*>(&blockAlign), 2);
-    uint16_t bitsPerSample = 16;
-    file.write(reinterpret_cast<const char*>(&bitsPerSample), 2);
-
-    // data chunk
-    file << "data";
-    uint32_t dataSize = 48000 * 2 * 2;
-    file.write(reinterpret_cast<const char*>(&dataSize), 4);
-
-    // Write silence
-    std::vector<uint8_t> silence(dataSize, 0);
-    file.write(reinterpret_cast<const char*>(silence.data()), dataSize);
-    file.close();
+    // 1 second of silence, 48 kHz, stereo, 16-bit PCM
+    orpheus::tests::support::WriteSilentPcm16Wav(m_testFilePath, 48000, 2, 48000);
   }
 
   std::unique_ptr<TransportController> m_transport;
@@ -279,7 +176,7 @@ TEST_F(ClipRestartCallbackTest, RestartCallbackFired) {
   m_transport->processCallbacks(); // Process restart callback
 
   EXPECT_EQ(m_callback->restartedHandle, handle);
-  EXPECT_EQ(m_callback->restartCount, 1);
+  EXPECT_EQ(m_callback->restartedCount, 1);
   EXPECT_EQ(m_callback->restartedPosition.samples, 24000);
   EXPECT_DOUBLE_EQ(m_callback->restartedPosition.seconds, 0.5);
   EXPECT_DOUBLE_EQ(m_callback->restartedPosition.beats, 0.75);
@@ -308,7 +205,7 @@ TEST_F(ClipRestartCallbackTest, RestartedEventCarriesRestartPosition) {
   m_transport->processAudio(buffers, 2, 512);
   m_transport->processCallbacks();
 
-  EXPECT_EQ(m_callback->restartCount, 1);
+  EXPECT_EQ(m_callback->restartedCount, 1);
   EXPECT_EQ(m_callback->restartedHandle, handle);
   EXPECT_EQ(m_callback->restartedPosition.samples, 24000);
   EXPECT_DOUBLE_EQ(m_callback->restartedPosition.seconds, 0.5);
@@ -338,5 +235,5 @@ TEST_F(ClipRestartCallbackTest, RestartCallbackNotFiredForStart) {
   // Should fire start callback, not restart callback
   EXPECT_EQ(m_callback->startedHandle, handle);
   EXPECT_EQ(m_callback->restartedHandle, 0); // No restart callback
-  EXPECT_EQ(m_callback->restartCount, 0);
+  EXPECT_EQ(m_callback->restartedCount, 0);
 }

@@ -9,6 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Build option spelling.** `TREEFALL_ENABLE_LTO` now enables link-time
+  optimisation like the other `TREEFALL_` spellings; before, only `ENABLE_LTO`
+  did.
+- **CoreAudio buffer sizes.** `enumerateDevices()` and `getDeviceInfo()` list
+  the buffer sizes a CoreAudio device really supports, from 32 up to 4096
+  frames within its reported range, where they listed a fixed 128 to 2048. A
+  device without a readable name is now listed under its UID.
+- **CoreAudio endpoint-change callback.** `setEndpointChangeCallback()` now
+  waits for a callback that is still running before it returns, as it already
+  did on Windows: after you replace or clear the callback, or destroy the
+  manager, the previous callback is no longer running and is not started again.
+- **WASAPI route failure.** When an output route fails more than once before it
+  is initialized again, `getAudioIoRouteState()` and the telemetry keep the
+  first failure instead of the last, so the reported cause is the one that
+  ended playback.
+- **Routing gain and pan are identical on every platform.** Channel pan and
+  dB-to-linear gain in the routing matrix no longer depend on the host's math
+  library, so the same session renders the same samples on macOS, Linux and
+  Windows.
+
+### Removed
+
+- **`inspect_session`.** The installed `bin/inspect_session` tool is gone. It
+  read an older session layout and printed empty fields for, and rejected,
+  every session the SDK now writes.
+
 ## [0.9.6] - 2026-12-07
 
 Treefall SDK release for the Windows audio backends; stable C ABI 1.0 is
@@ -1107,6 +1135,8 @@ Patch release exposing durable per-voice callback identity.
 
 ## [0.6.0] - 2026-07-16
 
+Source version only: 0.6.0 was never tagged; v0.6.1 is the first tag of the 0.6 series.
+
 Minor pre-1.0 release adding a coherent public routing-control contract.
 Custom `IRoutingMatrix` implementations must implement the two new snapshot
 methods.
@@ -1363,6 +1393,14 @@ performance-monitor attachment, and the merged realtime reliability fixes.
   performance monitor.
 - Realtime command/callback, transport snapshot, and routing reliability
   contracts now fail explicitly instead of publishing partial state.
+
+## [0.3.2] - 2026-07-10
+
+### Fixed
+
+- **ShmUI `AudioAnalyzer`.** Fixed an audio-thread heap overflow in the
+  `AudioAnalyzer` of the then-bundled ShmUI JUCE package, and corrected the 0.3.1
+  packaging (tag `v0.3.2`). That package has since left the SDK.
 
 ## [0.3.1] - 2026-07-10
 
@@ -1702,9 +1740,15 @@ API OCC requested below.
 - **Implementation Report:** Complete documentation in `docs/ORP/ORP110 ORP109 Implementation Report.md`
 - **Roadmap:** Original specification in `docs/ORP/ORP109 SDK Feature Roadmap for Clip Composer Integration.md`
 
+## [0.3.0] - 2026-07-07
+
+Tag only: v0.3.0 marks the build whose CMake version first read 0.3.0. No separate notes were written; 0.3.1 lists the changes made after it.
+
 ---
 
 ## [1.0.0-rc.1] - 2025-10-31
+
+Historical release name from before the 0.x renumbering; it was never tagged.
 
 First release candidate for Orpheus SDK v1.0. This release introduces comprehensive clip playback control, metadata persistence, and transport features for professional broadcast and live performance applications.
 
@@ -1836,6 +1880,8 @@ None. v1.0 is fully backward compatible with v0.x.
 
 ## [0.2.0-alpha] - 2025-10-28
 
+Historical release name from before the 0.x renumbering; it was never tagged.
+
 ### Added
 
 - Clip Composer v0.2.0 (OCC application)
@@ -1867,47 +1913,6 @@ None. v1.0 is fully backward compatible with v0.x.
 - Fade-in/out with curve types (Linear, EqualPower, Exponential)
 - Trim points (IN/OUT samples)
 - Stop Others mode
-
----
-
-## Release Notes
-
-### v1.0.0-rc.1 Highlights
-
-**For SDK Users:**
-
-- **Gain Control:** Normalize clips, create dynamic mixes, automate levels
-- **Loop Mode:** Seamless music beds, ambience, sound effects
-- **Persistent Metadata:** Clip settings survive stop/start cycles
-- **Seamless Restart:** Gap-free preview in clip editors
-- **Clip Seek:** Sample-accurate timeline scrubbing
-
-**Migration:**
-
-- **Backward compatible:** v0.x code works unchanged
-- **New APIs:** Optional enhancements (not required)
-- **See:** `docs/MIGRATION_v0_to_v1.md` for complete guide
-
-**Testing:**
-
-- **Unit tests:** 32/32 passing (11 gain, 11 loop, 10 metadata)
-- **Integration test:** 16 clips, 60s runtime, 100% success
-- **Memory:** ASan clean (no leaks)
-- **Performance:** <1% CPU overhead
-
-**Known Issues:**
-
-- Doxygen documentation not yet generated (Task 3.1 pending)
-- Performance profiling with Instruments/perf pending (Tasks 2.1-2.2)
-- Latency validation pending (Task 2.2)
-
-**Next Steps:**
-
-1. Review this changelog
-2. Read migration guide (`docs/MIGRATION_v0_to_v1.md`)
-3. Update your code (optional, backward compatible)
-4. Test with your workload
-5. Report issues via GitHub
 
 ---
 

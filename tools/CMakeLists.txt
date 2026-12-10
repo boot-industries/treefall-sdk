@@ -4,7 +4,6 @@ if(ORP_WITH_TESTS)
 endif()
 
 add_subdirectory(perf)
-add_subdirectory(cli)
 
 if(WIN32 AND ORPHEUS_ENABLE_WASAPI)
   add_executable(orpheus_wasapi_hardware_acceptance

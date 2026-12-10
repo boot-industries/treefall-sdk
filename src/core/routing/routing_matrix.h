@@ -9,7 +9,7 @@
 
 #include <array>
 #include <atomic>
-#include <mutex>
+#include <memory>
 #include <vector>
 
 namespace orpheus {
@@ -137,12 +137,6 @@ struct MultichannelGroupBuffer {
   void resize(size_t channel_count, size_t frames) {
     channels.assign(channel_count, std::vector<float>(frames, 0.0f));
   }
-
-  void clear() {
-    for (auto& channel : channels) {
-      std::fill(channel.begin(), channel.end(), 0.0f);
-    }
-  }
 };
 
 /// Routing matrix implementation
@@ -261,8 +255,6 @@ private:
   // Internal helpers
   void initializeChannels();
   void initializeGroups();
-  void cleanupChannels();
-  void cleanupGroups();
 
   void updateSoloState(bool notifyCallback = true);
   void updatePanLaw(RoutingChannelIndex channel_index, float pan);
@@ -282,7 +274,6 @@ private:
   void resetLogicalGroupTruePeakHistories() noexcept;
 
   float dbToLinear(float db) const;
-  float linearToDb(float linear) const;
 
   // ORP121 Q-05: Headroom compensation
   float getHeadroomCompensation(RoutingGroupIndex group_index) const;

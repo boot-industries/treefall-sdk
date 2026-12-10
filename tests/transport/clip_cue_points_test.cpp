@@ -3,6 +3,7 @@
 
 #include "../../src/core/transport/transport_controller.h"
 #include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
 #include <filesystem>
 #include <fstream>
 #include <orpheus/transport_controller.h>
@@ -14,7 +15,8 @@ class ClipCuePointsTest : public ::testing::Test {
 protected:
   void SetUp() override {
     // Create transport controller (nullptr for SessionGraph - not needed for cue point tests)
-    m_transport = std::make_unique<TransportController>(nullptr, TransportConfig{.sampleRate = static_cast<uint32_t>(48000)});
+    m_transport = std::make_unique<TransportController>(
+        nullptr, TransportConfig{.sampleRate = static_cast<uint32_t>(48000)});
 
     // Register a test clip handle
     m_clipHandle = 12345;
@@ -37,42 +39,9 @@ protected:
   }
 
   void createTestAudioFile() {
-    // Create a minimal WAV file (10 seconds of silence, 48kHz, stereo, 16-bit PCM)
-    std::ofstream file(m_testFilePath, std::ios::binary);
-
-    uint32_t durationSamples = static_cast<uint32_t>(m_fileDuration);
-    uint16_t numChannels = 2;
-
-    // WAV header (RIFF)
-    file << "RIFF";
-    uint32_t fileSize = 36 + (durationSamples * numChannels * 2);
-    file.write(reinterpret_cast<const char*>(&fileSize), 4);
-    file << "WAVE";
-
-    // fmt chunk
-    file << "fmt ";
-    uint32_t fmtSize = 16;
-    file.write(reinterpret_cast<const char*>(&fmtSize), 4);
-    uint16_t audioFormat = 1; // PCM
-    file.write(reinterpret_cast<const char*>(&audioFormat), 2);
-    file.write(reinterpret_cast<const char*>(&numChannels), 2);
-    file.write(reinterpret_cast<const char*>(&m_sampleRate), 4);
-    uint32_t byteRate = m_sampleRate * numChannels * 2;
-    file.write(reinterpret_cast<const char*>(&byteRate), 4);
-    uint16_t blockAlign = numChannels * 2;
-    file.write(reinterpret_cast<const char*>(&blockAlign), 2);
-    uint16_t bitsPerSample = 16;
-    file.write(reinterpret_cast<const char*>(&bitsPerSample), 2);
-
-    // data chunk
-    file << "data";
-    uint32_t dataSize = durationSamples * numChannels * 2;
-    file.write(reinterpret_cast<const char*>(&dataSize), 4);
-
-    // Write silence (10 seconds is 1.92 MB, acceptable for test file)
-    std::vector<char> silence(dataSize, 0);
-    file.write(silence.data(), dataSize);
-    file.close();
+    // 10 seconds of silence, stereo, 16-bit PCM
+    orpheus::tests::support::WriteSilentPcm16Wav(m_testFilePath, m_sampleRate, 2,
+                                                 static_cast<uint64_t>(m_fileDuration));
   }
 
   std::unique_ptr<TransportController> m_transport;

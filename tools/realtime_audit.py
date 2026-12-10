@@ -384,7 +384,6 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
         # Transport render path and command consumer.
         TargetRow("Transport command consumer", _TRANSPORT, "TransportController", ("processCommands",)),
         TargetRow("Transport command detach helper", _TRANSPORT, "TransportController", ("detachPendingCommands",)),
-        TargetRow("Transport command release helper", _TRANSPORT, "TransportController", ("releaseCommandNode",)),
         TargetRow("Transport render path", _TRANSPORT, "TransportController", ("processAudio",)),
         TargetRow(
             "Transport timed render path",
@@ -405,6 +404,7 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
                 "addActiveClip",
                 "removeActiveVoice",
                 "restartVoiceInPlace",
+                "retriggerVoice",
                 "handlePlaybackBoundary",
                 "allocateVoiceId",
                 "allocateVoiceStartOrdinal",
@@ -425,6 +425,8 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
                 "positionAtSamples",
                 "resumeVoice",
                 "advancePauseRamp",
+                "stopFadeSamples",
+                "retireVoice",
             ),
         ),
         TargetRow(
@@ -445,6 +447,7 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
                 "programEndsAtWindowEnd",
                 "voiceWrapsAtWindowEnd",
                 "voiceReadsToWindowEnd",
+                "consumePlayDelay",
             ),
         ),
         TargetRow(
@@ -581,7 +584,14 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
                 "groupOutputAvailability",
                 "groupOutputCoherent",
                 "linearToDb",
+                "makeMeter",
             ),
+        ),
+        TargetRow(
+            "Routing free helper {name}",
+            _ROUTING,
+            None,
+            ("measureBuffer", "loadGroupControlFields"),
         ),
         TargetRow("Gain smoother {name}", "src/core/routing/gain_smoother.cpp", "GainSmoother", ("setTarget",)),
         TargetRow(

@@ -30,8 +30,6 @@ public:
   AudioIoRouteState getAudioIoRouteState() const override;
   AudioRouteCompatibility probeRoute(const AudioDriverConfig& config) const override;
 
-  AudioIoTelemetry getTelemetry() const noexcept override;
-
 private:
   void audioThreadMain();
 

@@ -1,689 +1,173 @@
 # SPDX-License-Identifier: MIT
 
+set(_transport_libs orpheus_transport orpheus_audio_io orpheus_session)
+set(_transport_includes ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core)
+
 # Unit tests
-add_executable(transport_controller_test
-    transport_controller_test.cpp
-)
+orpheus_add_gtest(transport_controller_test
+    LIBS ${_transport_libs}
+    INCLUDES ${_transport_includes})
 
-target_link_libraries(transport_controller_test
-    PRIVATE
-        orpheus_transport
-        orpheus_audio_io
-        orpheus_session
-        GTest::gtest
-        GTest::gtest_main
-)
+orpheus_add_gtest(clip_dsp_test
+    LIBS orpheus_transport
+    RT_GUARD)
 
-target_include_directories(transport_controller_test
-    PRIVATE
-        ${CMAKE_SOURCE_DIR}/include
-        ${CMAKE_SOURCE_DIR}/src/core
-)
-
-add_test(
-    NAME transport_controller_test
-    COMMAND transport_controller_test
-)
-
-add_executable(clip_dsp_test
-    clip_dsp_test.cpp
-)
-target_link_libraries(clip_dsp_test
-    PRIVATE
-        orpheus_transport
-        GTest::gtest
-        GTest::gtest_main
-)
-target_link_libraries(clip_dsp_test PRIVATE orpheus_test_rt_guard)
-add_test(NAME clip_dsp_test COMMAND clip_dsp_test)
-
-add_executable(parametric_eq_test parametric_eq_test.cpp)
-target_link_libraries(parametric_eq_test
-    PRIVATE
-        orpheus_transport
-        GTest::gtest
-        GTest::gtest_main
-        orpheus_test_rt_guard
-)
-target_include_directories(parametric_eq_test PRIVATE ${CMAKE_SOURCE_DIR}/src/core)
-add_test(NAME parametric_eq_test COMMAND parametric_eq_test)
+orpheus_add_gtest(parametric_eq_test
+    LIBS orpheus_transport
+    INCLUDES ${CMAKE_SOURCE_DIR}/src/core
+    RT_GUARD)
 
 # Bounded multi-producer command-ingress regressions (D3).
-add_executable(command_ingress_test
-    command_ingress_test.cpp
-)
-
-target_link_libraries(command_ingress_test
-    PRIVATE
-        orpheus_transport
-        orpheus_audio_io
-        orpheus_session
-        GTest::gtest
-)
-
-target_include_directories(command_ingress_test
-    PRIVATE
-        ${CMAKE_SOURCE_DIR}/include
-        ${CMAKE_SOURCE_DIR}/src/core
-)
-
-add_test(
-    NAME command_ingress_test
-    COMMAND command_ingress_test
-)
-set_tests_properties(command_ingress_test PROPERTIES LABELS "fast;unit")
+orpheus_add_gtest(command_ingress_test
+    LIBS ${_transport_libs}
+    INCLUDES ${_transport_includes}
+    LABELS "fast;unit"
+    OWN_MAIN)
 
 # Fade processing tests
-add_executable(fade_processing_test
-    fade_processing_test.cpp
-)
-
-target_link_libraries(fade_processing_test
-    PRIVATE
-        orpheus_transport
-        orpheus_audio_io
-        orpheus_session
-        GTest::gtest
-        GTest::gtest_main
-)
-
-target_include_directories(fade_processing_test
-    PRIVATE
-        ${CMAKE_SOURCE_DIR}/include
-        ${CMAKE_SOURCE_DIR}/src/core
-)
-
-add_test(
-    NAME fade_processing_test
-    COMMAND fade_processing_test
-)
+orpheus_add_gtest(fade_processing_test
+    LIBS ${_transport_libs}
+    INCLUDES ${_transport_includes})
 
 # OUT point enforcement tests (ORP091, ORP093)
-add_executable(out_point_enforcement_test
-    out_point_enforcement_test.cpp
-)
-
-target_link_libraries(out_point_enforcement_test
-    PRIVATE
-        orpheus_transport
-        orpheus_audio_io
-        orpheus_session
-        GTest::gtest
-        GTest::gtest_main
-)
-
-target_include_directories(out_point_enforcement_test
-    PRIVATE
-        ${CMAKE_SOURCE_DIR}/include
-        ${CMAKE_SOURCE_DIR}/src/core
-)
-
-add_test(
-    NAME out_point_enforcement_test
-    COMMAND out_point_enforcement_test
-)
+orpheus_add_gtest(out_point_enforcement_test
+    LIBS ${_transport_libs}
+    INCLUDES ${_transport_includes})
 
 # Integration tests (requires orpheus_audio_io)
 if(TARGET orpheus_audio_io)
 
-    add_executable(transport_integration_test
-        integration_test.cpp
-    )
+    orpheus_add_gtest(transport_integration_test
+        SOURCES integration_test.cpp
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes})
 
-    target_link_libraries(transport_integration_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-
-
-    target_include_directories(transport_integration_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-    )
-
-    add_test(
-        NAME transport_integration_test
-        COMMAND transport_integration_test
-    )
-
-    add_executable(multichannel_transport_test
-        multichannel_transport_test.cpp
-    )
-
-    target_link_libraries(multichannel_transport_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-
-
-    target_include_directories(multichannel_transport_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-    )
-
-    add_test(
-        NAME multichannel_transport_test
-        COMMAND multichannel_transport_test
-    )
+    orpheus_add_gtest(multichannel_transport_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes})
 
     if(ORPHEUS_ENABLE_EXTENDED_TESTS)
     # Multi-clip stress test
-    add_executable(multi_clip_stress_test
-        multi_clip_stress_test.cpp
-    )
-
-    target_link_libraries(multi_clip_stress_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-
-
-    target_include_directories(multi_clip_stress_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-    )
-
-    add_test(
-        NAME multi_clip_stress_test
-        COMMAND multi_clip_stress_test
-    )
+    orpheus_add_gtest(multi_clip_stress_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes}
+        LABELS "extended;stress")
     endif()
 
     # Clip gain tests (ORP099 Task 1.1)
-    add_executable(clip_gain_test
-        clip_gain_test.cpp
-    )
-
-    target_link_libraries(clip_gain_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-
-    target_include_directories(clip_gain_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-    )
-
-    add_test(
-        NAME clip_gain_test
-        COMMAND clip_gain_test
-    )
+    orpheus_add_gtest(clip_gain_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes})
 
     # Per-clip audio-control contract tests (ORP152)
-    add_executable(clip_controls_test
-        clip_controls_test.cpp
-    )
-
-    target_link_libraries(clip_controls_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-    target_link_libraries(clip_controls_test PRIVATE orpheus_test_rt_guard)
-    target_include_directories(clip_controls_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-    )
-
-    add_test(
-        NAME clip_controls_test
-        COMMAND clip_controls_test
-    )
+    orpheus_add_gtest(clip_controls_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes}
+        RT_GUARD)
 
     # Clip loop tests (ORP099 Task 1.2)
-    add_executable(clip_loop_test
-        clip_loop_test.cpp
-    )
-
-    target_link_libraries(clip_loop_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-
-    target_include_directories(clip_loop_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-    )
-
-    add_test(
-        NAME clip_loop_test
-        COMMAND clip_loop_test
-    )
+    orpheus_add_gtest(clip_loop_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes})
 
     # Clip metadata tests (ORP099 Task 1.3)
-    add_executable(clip_metadata_test
-        clip_metadata_test.cpp
-    )
-
-    target_link_libraries(clip_metadata_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-
-    target_include_directories(clip_metadata_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-    )
-
-    add_test(
-        NAME clip_metadata_test
-        COMMAND clip_metadata_test
-    )
+    orpheus_add_gtest(clip_metadata_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes})
 
     # Clip restart tests
-    add_executable(clip_restart_test
-        clip_restart_test.cpp
-    )
-
-    target_link_libraries(clip_restart_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-
-    target_include_directories(clip_restart_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-    )
-
-    add_test(
-        NAME clip_restart_test
-        COMMAND clip_restart_test
-    )
+    orpheus_add_gtest(clip_restart_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes})
 
     # Clip seek tests
-    add_executable(clip_seek_test
-        clip_seek_test.cpp
-    )
-
-    target_link_libraries(clip_seek_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-
-    target_include_directories(clip_seek_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-    )
-
-    add_test(
-        NAME clip_seek_test
-        COMMAND clip_seek_test
-    )
+    orpheus_add_gtest(clip_seek_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes})
 
     # Clip cue points tests (ORP109 Feature 6)
-    add_executable(clip_cue_points_test
-        clip_cue_points_test.cpp
-    )
-
-    target_link_libraries(clip_cue_points_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-
-    target_include_directories(clip_cue_points_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-            ${CMAKE_SOURCE_DIR}/tests
-    )
-
-    add_test(
-        NAME clip_cue_points_test
-        COMMAND clip_cue_points_test
-    )
+    orpheus_add_gtest(clip_cue_points_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes} ${CMAKE_SOURCE_DIR}/tests)
 
     if(ORPHEUS_ENABLE_EXTENDED_TESTS)
     # ORP121 Q-07: Callback queue stress tests
-    add_executable(callback_queue_stress_test
-        callback_queue_stress_test.cpp
-    )
-
-    target_link_libraries(callback_queue_stress_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-    target_link_libraries(callback_queue_stress_test PRIVATE orpheus_test_rt_guard)
-
-    target_include_directories(callback_queue_stress_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-    )
-
-    add_test(
-        NAME callback_queue_stress_test
-        COMMAND callback_queue_stress_test
-    )
+    orpheus_add_gtest(callback_queue_stress_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes}
+        LABELS "extended;stress"
+        RT_GUARD)
     endif()
 
     # ORP151: public callback-loss telemetry and coherent reconciliation snapshot.
-    add_executable(callback_loss_telemetry_test
-        callback_loss_telemetry_test.cpp
-    )
-
-    target_link_libraries(callback_loss_telemetry_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-    target_include_directories(callback_loss_telemetry_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-    )
-
-    add_test(
-        NAME callback_loss_telemetry_test
-        COMMAND callback_loss_telemetry_test
-    )
+    orpheus_add_gtest(callback_loss_telemetry_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes})
 
     if(ORPHEUS_ENABLE_EXTENDED_TESTS)
     # ORP127 T2: ThreadSanitizer stress harness for per-voice state.
     # Builds/runs under normal Debug too (liveness check); TSan is the verdict.
-    add_executable(voice_state_tsan_test
-        voice_state_tsan_test.cpp
-    )
-
-    target_link_libraries(voice_state_tsan_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-    target_link_libraries(voice_state_tsan_test PRIVATE orpheus_test_rt_guard)
-
-    target_include_directories(voice_state_tsan_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-    )
-
-    add_test(
-        NAME voice_state_tsan_test
-        COMMAND voice_state_tsan_test
-    )
+    orpheus_add_gtest(voice_state_tsan_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes}
+        LABELS "extended;stress"
+        RT_GUARD)
     endif()
 
     # ORP127 T4: per-sample stop fade envelope measurement (G2)
-    add_executable(stop_fade_envelope_test
-        stop_fade_envelope_test.cpp
-    )
-
-    target_link_libraries(stop_fade_envelope_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-    target_include_directories(stop_fade_envelope_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-    )
-
-    add_test(
-        NAME stop_fade_envelope_test
-        COMMAND stop_fade_envelope_test
-    )
+    orpheus_add_gtest(stop_fade_envelope_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes})
 
     # ORP292: click-free voice pause and resume
-    add_executable(clip_pause_resume_test
-        clip_pause_resume_test.cpp
-    )
-
-    target_link_libraries(clip_pause_resume_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-    target_link_libraries(clip_pause_resume_test PRIVATE orpheus_test_rt_guard)
-    target_include_directories(clip_pause_resume_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-    )
-
-    add_test(
-        NAME clip_pause_resume_test
-        COMMAND clip_pause_resume_test
-    )
+    orpheus_add_gtest(clip_pause_resume_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes}
+        RT_GUARD)
 
     # ORP292: live output channel count change
-    add_executable(transport_output_width_test
-        transport_output_width_test.cpp
-    )
-
-    target_link_libraries(transport_output_width_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-    target_link_libraries(transport_output_width_test PRIVATE orpheus_test_rt_guard)
-    target_include_directories(transport_output_width_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-    )
-
-    add_test(
-        NAME transport_output_width_test
-        COMMAND transport_output_width_test
-    )
+    orpheus_add_gtest(transport_output_width_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes}
+        RT_GUARD)
 
     # ORP127 T6: clip gain smoothing (anti-zipper) measurement (G4)
-    add_executable(clip_gain_smoothing_test
-        clip_gain_smoothing_test.cpp
-    )
-
-    target_link_libraries(clip_gain_smoothing_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-    target_include_directories(clip_gain_smoothing_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-    )
-
-    add_test(
-        NAME clip_gain_smoothing_test
-        COMMAND clip_gain_smoothing_test
-    )
+    orpheus_add_gtest(clip_gain_smoothing_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes})
 
     # ORP127 T7: voice mode API (G5)
-    add_executable(voice_mode_test
-        voice_mode_test.cpp
-    )
-
-    target_link_libraries(voice_mode_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-    target_include_directories(voice_mode_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-    )
-
-    add_test(
-        NAME voice_mode_test
-        COMMAND voice_mode_test
-    )
+    orpheus_add_gtest(voice_mode_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes})
 
     # ORP127 T9: choke primitive + configurable voice caps (G7)
-    add_executable(choke_and_voice_cap_test
-        choke_and_voice_cap_test.cpp
-    )
-
-    target_link_libraries(choke_and_voice_cap_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-    target_include_directories(choke_and_voice_cap_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-    )
-
-    add_test(
-        NAME choke_and_voice_cap_test
-        COMMAND choke_and_voice_cap_test
-    )
+    orpheus_add_gtest(choke_and_voice_cap_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes})
 
     # ORP150: one-command atomic metadata-group start/choke admission.
-    add_executable(atomic_group_choke_test
-        atomic_group_choke_test.cpp
-    )
+    orpheus_add_gtest(atomic_group_choke_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes})
 
-    target_link_libraries(atomic_group_choke_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-    target_include_directories(atomic_group_choke_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-    )
-
-    add_test(
-        NAME atomic_group_choke_test
-        COMMAND atomic_group_choke_test
-    )
-
-    # OCC155: SDK API requests — getRoutingMatrix / panic / unregisterClipAudio,
+    # OCC155: SDK API requests - getRoutingMatrix / panic / unregisterClipAudio,
     # plus the fade-overlap re-fire independent-cursor regression (Ask #2).
-    add_executable(occ155_api_test
-        occ155_api_test.cpp
-    )
-
-    target_link_libraries(occ155_api_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-    target_link_libraries(occ155_api_test PRIVATE orpheus_test_rt_guard)
-    target_include_directories(occ155_api_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-    )
-
-    add_test(
-        NAME occ155_api_test
-        COMMAND occ155_api_test
-    )
+    orpheus_add_gtest(occ155_api_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes}
+        RT_GUARD)
 
     if(ORPHEUS_ENABLE_EXTENDED_TESTS)
     # ORP136 §2.2: runtime realtime-safety harness (alloc hooks + /proc/self/io).
     # Gates ORP134 G1: proves at runtime whether the audio thread allocates or
     # performs file I/O — not just that forbidden tokens are absent statically.
-    add_executable(realtime_harness_test
-        realtime_harness_test.cpp
-    )
-
-    target_link_libraries(realtime_harness_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-    )
-    target_link_libraries(realtime_harness_test PRIVATE orpheus_test_rt_guard)
-    target_include_directories(realtime_harness_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-            ${CMAKE_SOURCE_DIR}/tests
-    )
-
-    add_test(
-        NAME realtime_harness_test
-        COMMAND realtime_harness_test
-    )
+    orpheus_add_gtest(realtime_harness_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes} ${CMAKE_SOURCE_DIR}/tests
+        LABELS "extended;stress"
+        OWN_MAIN
+        RT_GUARD)
 
     # ORP273 F-18: the registered render-path deadline measurement. The
     # observation count is reduced so the gate fits CI's budget; the full
@@ -699,13 +183,15 @@ if(TARGET orpheus_audio_io)
     if(_orp_p99 GREATER 0.5)
         message(FATAL_ERROR "budgets.json p99FractionOfDeadline (${_orp_p99}) exceeds the harness ceiling 0.5")
     endif()
+    # The performance validator (tools/validate_performance.py) finds gates by
+    # scanning for a literal add_test(NAME ...), so this one is not wrapped.
     add_test(
         NAME realtime_render_deadline_distribution
         COMMAND realtime_harness_test --gtest_filter=RealtimeHarnessTest.WorstCaseTopologyDeadlineDistribution
     )
     # GTEST_SKIP exits 0, so a skipped measurement is detected structurally from
     # gtest's own "[  SKIPPED ]" line rather than from message text. CTest then
-    # reports it as Skipped, which scripts/validate-performance.js treats as a failure.
+    # reports it as Skipped, which tools/validate_performance.py treats as a failure.
     set_tests_properties(realtime_render_deadline_distribution PROPERTIES
         LABELS "extended;perf"
         ENVIRONMENT "ORPHEUS_RUN_WORST_CASE_BENCHMARK=1;ORPHEUS_DEADLINE_OBSERVATIONS=500;ORPHEUS_DEADLINE_WARMUPS=20;ORPHEUS_DEADLINE_RATES=48000;ORPHEUS_DEADLINE_P99_RATIO=${_orp_p99}"
@@ -713,90 +199,25 @@ if(TARGET orpheus_audio_io)
         TIMEOUT 900)
 
     # ORP168: rendered streaming seek priming and failure-atomic page leases.
-    add_executable(streaming_seek_test
-        streaming_seek_test.cpp
-    )
-
-    target_link_libraries(streaming_seek_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-    )
-    target_link_libraries(streaming_seek_test PRIVATE orpheus_test_rt_guard)
-    target_include_directories(streaming_seek_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-            ${CMAKE_SOURCE_DIR}/tests
-    )
-
-    add_test(
-        NAME streaming_seek_test
-        COMMAND streaming_seek_test
-    )
+    orpheus_add_gtest(streaming_seek_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes} ${CMAKE_SOURCE_DIR}/tests
+        LABELS "extended;stress"
+        OWN_MAIN
+        RT_GUARD)
     endif()
 
     # ORP136 §2.3: golden render-hash determinism gate (block-size invariance
     # + run-to-run reproducibility). Parity oracle for the ORP134 G1 migration.
-    add_executable(transport_render_hash_test
-        transport_render_hash_test.cpp
-    )
-
-    target_link_libraries(transport_render_hash_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-    )
-    target_include_directories(transport_render_hash_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-            ${CMAKE_SOURCE_DIR}/tests
-    )
-
-    add_test(
-        NAME transport_render_hash_test
-        COMMAND transport_render_hash_test
-    )
+    orpheus_add_gtest(transport_render_hash_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes} ${CMAKE_SOURCE_DIR}/tests
+        OWN_MAIN)
 
     # ORP127 T8: end-to-end sample-rate conversion in the transport (G6)
-    add_executable(sample_rate_conversion_test
-        sample_rate_conversion_test.cpp
-    )
-
-    target_link_libraries(sample_rate_conversion_test
-        PRIVATE
-            orpheus_transport
-            orpheus_audio_io
-            orpheus_session
-            GTest::gtest
-            GTest::gtest_main
-    )
-    target_include_directories(sample_rate_conversion_test
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/include
-            ${CMAKE_SOURCE_DIR}/src/core
-    )
-
-    add_test(
-        NAME sample_rate_conversion_test
-        COMMAND sample_rate_conversion_test
-    )
-
-if(ORPHEUS_ENABLE_EXTENDED_TESTS)
-set_tests_properties(
-    multi_clip_stress_test
-    callback_queue_stress_test
-    voice_state_tsan_test
-    realtime_harness_test
-    streaming_seek_test
-    PROPERTIES LABELS "extended;stress"
-)
-endif()
+    orpheus_add_gtest(sample_rate_conversion_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes})
 endif()
 
 orpheus_stage_runtime_dlls_in_directory()

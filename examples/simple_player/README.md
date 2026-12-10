@@ -68,8 +68,7 @@ The example follows a simple 7-step pattern:
 ## Platform Support
 
 - **macOS:** CoreAudio driver (real-time audio output)
-- **Windows:** Dummy driver (no audio output - WASAPI coming soon)
-- **Linux:** Dummy driver (no audio output - ALSA/JACK coming soon)
+- **Windows and Linux:** Dummy driver (no audio output); see `docs/SUPPORT_MATRIX.md` for backend status
 
 ## Key Concepts
 
@@ -179,5 +178,4 @@ For deterministic non-real-time composition, see `../offline_renderer/README.md`
 
 ---
 
-**Last Updated:** October 26, 2025
 **SDK Version:** 0.9.6

@@ -50,7 +50,7 @@ enum class PlaybackState : uint8_t {
 /// in both directions. The ramp is independent of the clip's fades and playback rate.
 inline constexpr double kClipPauseRampSeconds = 0.010;
 
-/// Voice allocation policy for a clip (ORP127 G5).
+/// Voice allocation policy for a clip.
 ///
 /// Governs what happens when a clip is fired while one or more of its voices
 /// are already active. Host-neutral: broadcast/soundboard hosts typically
@@ -64,9 +64,9 @@ enum class VoiceMode : uint8_t {
   /// broadcast/soundboard hosts.
   MonoWithFadeOverlap = 0,
 
-  /// Full polyphony: every fire allocates a new voice, up to
-  /// MAX_VOICES_PER_CLIP, with oldest-voice eviction on overflow. This is the
-  /// SDK's historical behavior and the default for backward compatibility.
+  /// Full polyphony: every fire allocates a new voice, up to the per-clip voice cap
+  /// (setMaxVoicesPerClip(); default 8), with oldest-voice eviction on overflow. This is
+  /// the SDK's historical behavior and the default for backward compatibility.
   Polyphonic = 1,
 
   /// Strict single voice. Firing while playing restarts from zero with no fade
@@ -299,7 +299,7 @@ struct ClipMetadata {
   float pan = 0.0f;              ///< Normalized mono pan / stereo balance [-1, +1]
   double playbackRate = 1.0;     ///< Forward varispeed multiplier [0.25, 4.0], pitch-coupled
   double playDelaySeconds = 0.0; ///< Trigger-to-audible delay [0, 99.9] seconds
-  VoiceMode voiceMode = VoiceMode::Polyphonic;             ///< Voice allocation policy (ORP127 G5)
+  VoiceMode voiceMode = VoiceMode::Polyphonic;             ///< Voice allocation policy
   RoutingGroupIndex routingGroup = 0;                      ///< Logical bus assignment
   ChannelLayout sourceLayout = ChannelLayout::Unspecified; ///< Explicit source channel meaning
   uint8_t speakerPatchSize = 0; ///< Number of valid entries in speakerPatch
@@ -519,7 +519,7 @@ static_assert(std::is_trivially_copyable_v<TransportTimeReference>);
 /// - No allocations in audio callback
 /// - Lock-free command processing
 /// - POD event queue for audio→UI notifications (no std::function on the
-///   audio thread — ORP133 G1)
+///   audio thread)
 /// - Sample-accurate timing (±1 sample tolerance)
 class ITransportController {
 public:
@@ -569,7 +569,7 @@ public:
   /// @return SessionGraphError::OK on success, or error code on failure
   virtual SessionGraphError stopAllClips() = 0;
 
-  /// Immediately silence all playback — hard cut, no fade (OCC155 Ask #5).
+  /// Immediately silence all playback — hard cut, no fade.
   ///
   /// Unlike stopAllClips(), which applies each voice's configured fade-out
   /// envelope, panic() drops every active voice at once and zeroes output on the
@@ -586,7 +586,7 @@ public:
 
   /// Stop all clips in a specific routing group
   ///
-  /// @deprecated ORP133 G2: NOT SUPPORTED — always returns
+  /// @deprecated NOT SUPPORTED — always returns
   /// SessionGraphError::NotSupported. This legacy method was a silent no-op in
   /// earlier releases and remains unavailable for arbitrary group-only stops.
   /// Registered ClipMetadata::routingGroup is now consumed only by the atomic
@@ -598,7 +598,7 @@ public:
   /// @return SessionGraphError::NotSupported, always
   virtual SessionGraphError stopAllInGroup(uint8_t groupIndex) = 0;
 
-  /// Stop every playing clip EXCEPT the given one (ORP127 G7 choke primitive)
+  /// Stop every playing clip EXCEPT the given one (choke primitive)
   ///
   /// Host-neutral choke: fades out all voices whose handle differs from
   /// exceptHandle, leaving the exempt clip untouched. Hosts implement scoped
@@ -612,22 +612,23 @@ public:
   /// Thread-safe: Can be called from the UI thread.
   virtual SessionGraphError stopOtherClips(ClipHandle exceptHandle) = 0;
 
-  /// Set the maximum simultaneous voices per clip (ORP127 G7 resource cap)
+  /// Set the maximum simultaneous voices per clip (resource cap)
   ///
   /// Bounds how many voices a single clip may layer in Polyphonic mode (and the
   /// fade-overlap headroom in the mono modes). A resource-protection guard so a
   /// runaway re-fire cannot exhaust the voice pool.
   ///
-  /// @param maxVoices Desired cap. Clamped to [1, 32]. Typical host values:
-  ///        2 / 4 / 8 / 16. A cap of 2 is effectively "stop-all-on-play" (one
-  ///        primary + at most one fade-overlap tail). SDK default is 8.
+  /// @param maxVoices Desired cap. Clamped to [1, min(config.maxActiveVoices, 32)].
+  ///        Typical host values: 2 / 4 / 8 / 16. A cap of 2 is effectively
+  ///        "stop-all-on-play" (one primary + at most one fade-overlap tail). SDK
+  ///        default is 8.
   /// @return SessionGraphError::OK (always succeeds after clamping)
   ///
   /// Thread-safe: Can be called from the UI thread. Takes effect on the next
   /// fire; voices already playing are unaffected.
   virtual SessionGraphError setMaxVoicesPerClip(uint32_t maxVoices) = 0;
 
-  /// Query the current maximum voices per clip (ORP127 G7)
+  /// Query the current maximum voices per clip
   /// @return The active per-clip voice cap.
   virtual uint32_t getMaxVoicesPerClip() const = 0;
 
@@ -656,7 +657,7 @@ public:
   /// Beats are derived from the session tempo (SessionGraph::tempo). The
   /// tempo is sampled at construction and republished on each
   /// processCallbacks() pump, so a set_tempo() change is reflected in beats
-  /// after the next pump (FTR027 §1).
+  /// after the next pump.
   ///
   /// @return Current transport position (samples, seconds, beats)
   virtual TransportPosition getCurrentPosition() const = 0;
@@ -730,7 +731,7 @@ public:
   ///         ClipNotRegistered and InvalidHandle as before
   virtual SessionGraphError prepareClipAudio(ClipHandle handle) = 0;
 
-  /// Release a clip previously registered via registerClipAudio() (OCC155 Ask #4).
+  /// Release a clip previously registered via registerClipAudio().
   ///
   /// The inverse of registerClipAudio(): drops the reader and prepared/streaming
   /// source held for the handle. Active voices, unread registered-source Start
@@ -755,7 +756,8 @@ public:
   /// @return SessionGraphError::OK on success, error code on failure
   ///
   /// Thread-safe: Can be called from UI thread
-  /// Takes effect: On next clip start (does not affect currently playing clips)
+  /// Takes effect: on command consumption for active clips (positions are clamped to the
+  /// new range), and at the next start for stopped clips.
   ///
   /// Validation:
   /// - trimInSamples must be >= 0 and < file duration
@@ -829,7 +831,8 @@ public:
   /// @return SessionGraphError::OK on success, error code on failure
   ///
   /// Thread-safe: Can be called from UI thread
-  /// Takes effect: On next clip start (does not affect currently playing clips)
+  /// Takes effect: on command consumption for active clips (the next audio block), and at
+  /// the next start for stopped clips.
   ///
   /// Loop behavior:
   /// - When clip reaches trim OUT point, it seeks back to trim IN point
@@ -976,7 +979,7 @@ public:
   /// Use case: UI can query this to show loop indicator icon on clip buttons
   virtual bool isClipLooping(ClipHandle handle) const = 0;
 
-  /// Set the voice allocation policy for a clip (ORP127 G5)
+  /// Set the voice allocation policy for a clip
   ///
   /// Governs what happens when the clip is fired while one or more of its
   /// voices are already active. See VoiceMode for the three policies.
@@ -994,7 +997,7 @@ public:
   /// The SDK default is Polyphonic for backward compatibility.
   virtual SessionGraphError setClipVoiceMode(ClipHandle handle, VoiceMode mode) = 0;
 
-  /// Query the voice allocation policy for a clip (ORP127 G5)
+  /// Query the voice allocation policy for a clip
   ///
   /// @param handle Clip handle
   /// @return The clip's VoiceMode, or VoiceMode::Polyphonic if not registered
@@ -1002,7 +1005,7 @@ public:
   /// Thread-safe: Can be called from any thread.
   virtual VoiceMode getClipVoiceMode(ClipHandle handle) const = 0;
 
-  /// Count the currently active voices for a clip (ORP127 G5)
+  /// Count the currently active voices for a clip
   ///
   /// Includes voices that are still fading out. Useful for UI voice-count
   /// indicators and for hosts implementing their own voice policies.

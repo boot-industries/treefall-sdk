@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// ORP134 G3: graph-neutral routing seam.
+// Graph-neutral routing seam.
 //
 // A descriptive vocabulary — sources, processors, buses, sinks, sends, taps,
 // channel layouts — layered BENEATH the existing routing matrix, which is
-// deliberately NOT replaced (ORP134 §7 "Do Not Touch Yet"; the full graph
-// engine is an ORP135 candidate). The deliverable is the SEAM:
+// deliberately NOT replaced (a full graph engine is out of scope here). The
+// deliverable is the SEAM:
 //
 //  * GraphDescription — a validated, serializable description of an audio
 //    topology, neutral to any app's mental model.
@@ -18,9 +18,10 @@
 //    facade's translation must equal the config the transport builds today
 //    (asserted by tests/routing/audio_graph_test.cpp).
 //
-// Downstream payoff: FourTrack expresses track/input/monitor/export buses,
-// FreqFinder attaches analysis TAPS, and Clip Composer keeps its cue/master/
-// group facade — all in one vocabulary, without touching the matrix engine.
+// Downstream payoff: a recording host expresses track/input/monitor/export
+// buses, an analyzer attaches analysis TAPS, and a soundboard keeps its
+// cue/master/group facade — all in one vocabulary, without touching the
+// matrix engine.
 //
 // Everything here is descriptive data (control-thread, allocating); nothing
 // executes on the audio thread.
@@ -39,7 +40,7 @@ using NodeId = uint32_t;
 /// What a node does.
 enum class NodeKind : uint8_t {
   Source = 0,    ///< Produces audio (clip voice, live input, generator)
-  Processor = 1, ///< Transforms audio in place (FX; ORP135 B4 territory)
+  Processor = 1, ///< Transforms audio in place (FX)
   Bus = 2,       ///< Sums inputs (group, master, cue, monitor)
   Sink = 3,      ///< Consumes audio (device output, file writer, analyzer)
 };
@@ -61,7 +62,7 @@ constexpr uint16_t channelCount(ChannelLayout layout) {
 enum class ConnectionKind : uint8_t {
   Direct = 0, ///< Primary signal path (source→bus, bus→bus, bus→sink)
   Send = 1,   ///< Post-node auxiliary feed at send gain (cue/FX sends)
-  Tap = 2,    ///< Unity-gain observation point (metering/analysis; FreqFinder)
+  Tap = 2,    ///< Unity-gain observation point (metering/analysis)
 };
 
 /// One node in the description.

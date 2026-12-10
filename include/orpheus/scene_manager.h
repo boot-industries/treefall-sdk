@@ -36,7 +36,7 @@ struct SceneSnapshot {
   uint64_t timestamp;  ///< Creation time (Unix epoch in seconds)
 
   // Clip assignments (which clips loaded on which buttons).
-  // ORP134 G8 design note: captureScene() does NOT populate this — button/
+  // Design note: captureScene() does NOT populate this — button/
   // grid layout is host presentation state the SDK cannot derive (the
   // transport's ClipHandles carry no grid geometry). Hosts persist their grid
   // with the document-model shapes in <orpheus/media_model.h> (ClipSlot /
@@ -97,7 +97,7 @@ public:
   // ========================================================================
 
   /// Attach the routing matrix whose state captureScene()/recallScene()
-  /// snapshot and restore (ORP134 G8).
+  /// snapshot and restore.
   ///
   /// Without this call scenes still capture/restore names and metadata, but
   /// clip-group assignments and group gains are skipped — the routing state
@@ -107,7 +107,7 @@ public:
   ///        Not owned; must outlive the scene manager or be detached first.
   ///
   /// @note Default implementation is a no-op so existing ISceneManager
-  ///       implementations keep compiling (additive, ORP134).
+  ///       implementations keep compiling (additive).
   virtual void setRoutingMatrix(IRoutingMatrix* routingMatrix) {
     (void)routingMatrix;
   }

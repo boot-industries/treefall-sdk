@@ -99,18 +99,8 @@ private:
                                   void* context) noexcept;
   static OSStatus processorOverloaded(AudioObjectID, UInt32, const AudioObjectPropertyAddress*,
                                       void* context) noexcept;
-  static AudioObjectPropertyAddress deviceAddress(AudioObjectPropertySelector selector) noexcept;
-  static AudioObjectPropertyAddress streamAddress(AudioObjectPropertySelector selector) noexcept;
   static bool streamLayoutsEqual(const AudioStreamBasicDescription& lhs,
                                  const AudioStreamBasicDescription& rhs) noexcept;
-  static bool readUInt32(ICoreAudioPropertyApi& property_api, AudioObjectID object_id,
-                         const AudioObjectPropertyAddress& address, UInt32& value) noexcept;
-  static bool readFloat64(ICoreAudioPropertyApi& property_api, AudioObjectID object_id,
-                          const AudioObjectPropertyAddress& address, Float64& value) noexcept;
-  static bool readFormat(ICoreAudioPropertyApi& property_api, AudioObjectID object_id,
-                         const AudioObjectPropertyAddress& address,
-                         AudioStreamBasicDescription& value) noexcept;
-
   enum class State : uint8_t { Stopped, Active, Terminal };
   void signalStateChange() noexcept;
 

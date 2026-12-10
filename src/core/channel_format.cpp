@@ -4,6 +4,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
+#include <string>
+#include <utility>
 
 namespace orpheus {
 
@@ -26,152 +29,79 @@ static constexpr float K_LFE = 0.0f;
 // ChannelFormat Factory Methods
 // ============================================================================
 
-ChannelFormat ChannelFormat::Mono() {
-  ChannelFormat fmt{};
-  fmt.layout = ChannelLayout::Mono;
-  fmt.num_channels = 1;
-  fmt.channel_map.fill(Speaker::None);
-  fmt.channel_map[0] = Speaker::C; // Mono is conceptually center
-  fmt.name = "Mono";
+namespace {
+
+ChannelFormat MakeFormat(ChannelLayout layout, uint8_t channels,
+                         std::initializer_list<Speaker> speakers, std::string name) {
+  ChannelFormat fmt;
+  fmt.layout = layout;
+  fmt.num_channels = channels;
+  std::copy(speakers.begin(), speakers.end(), fmt.channel_map.begin());
+  fmt.name = std::move(name);
   return fmt;
+}
+
+} // namespace
+
+ChannelFormat ChannelFormat::Mono() {
+  // Mono is conceptually center.
+  return MakeFormat(ChannelLayout::Mono, 1, {Speaker::C}, "Mono");
 }
 
 ChannelFormat ChannelFormat::Stereo() {
-  ChannelFormat fmt{};
-  fmt.layout = ChannelLayout::Stereo;
-  fmt.num_channels = 2;
-  fmt.channel_map.fill(Speaker::None);
-  fmt.channel_map[0] = Speaker::L;
-  fmt.channel_map[1] = Speaker::R;
-  fmt.name = "Stereo";
-  return fmt;
+  return MakeFormat(ChannelLayout::Stereo, 2, {Speaker::L, Speaker::R}, "Stereo");
 }
 
 ChannelFormat ChannelFormat::LCR() {
-  ChannelFormat fmt{};
-  fmt.layout = ChannelLayout::LCR;
-  fmt.num_channels = 3;
-  fmt.channel_map.fill(Speaker::None);
-  fmt.channel_map[0] = Speaker::L;
-  fmt.channel_map[1] = Speaker::C;
-  fmt.channel_map[2] = Speaker::R;
-  fmt.name = "LCR";
-  return fmt;
+  return MakeFormat(ChannelLayout::LCR, 3, {Speaker::L, Speaker::C, Speaker::R}, "LCR");
 }
 
 ChannelFormat ChannelFormat::Quad() {
-  ChannelFormat fmt{};
-  fmt.layout = ChannelLayout::Quad;
-  fmt.num_channels = 4;
-  fmt.channel_map[0] = Speaker::L;
-  fmt.channel_map[1] = Speaker::R;
-  fmt.channel_map[2] = Speaker::Ls;
-  fmt.channel_map[3] = Speaker::Rs;
-  fmt.name = "Quad";
-  return fmt;
+  return MakeFormat(ChannelLayout::Quad, 4, {Speaker::L, Speaker::R, Speaker::Ls, Speaker::Rs},
+                    "Quad");
 }
 
 ChannelFormat ChannelFormat::Surround50() {
-  ChannelFormat fmt{};
-  fmt.layout = ChannelLayout::Surround_5_0;
-  fmt.num_channels = 5;
-  fmt.channel_map[0] = Speaker::L;
-  fmt.channel_map[1] = Speaker::R;
-  fmt.channel_map[2] = Speaker::C;
-  fmt.channel_map[3] = Speaker::Ls;
-  fmt.channel_map[4] = Speaker::Rs;
-  fmt.name = "5.0 Surround";
-  return fmt;
+  return MakeFormat(ChannelLayout::Surround_5_0, 5,
+                    {Speaker::L, Speaker::R, Speaker::C, Speaker::Ls, Speaker::Rs}, "5.0 Surround");
 }
 
 ChannelFormat ChannelFormat::Surround51() {
-  ChannelFormat fmt{};
-  fmt.layout = ChannelLayout::Surround_5_1;
-  fmt.num_channels = 6;
-  fmt.channel_map.fill(Speaker::None);
   // ITU/SMPTE standard order: L, R, C, LFE, Ls, Rs
-  fmt.channel_map[0] = Speaker::L;
-  fmt.channel_map[1] = Speaker::R;
-  fmt.channel_map[2] = Speaker::C;
-  fmt.channel_map[3] = Speaker::LFE;
-  fmt.channel_map[4] = Speaker::Ls;
-  fmt.channel_map[5] = Speaker::Rs;
-  fmt.name = "5.1 Surround";
-  return fmt;
+  return MakeFormat(ChannelLayout::Surround_5_1, 6,
+                    {Speaker::L, Speaker::R, Speaker::C, Speaker::LFE, Speaker::Ls, Speaker::Rs},
+                    "5.1 Surround");
 }
 
 ChannelFormat ChannelFormat::Surround71() {
-  ChannelFormat fmt{};
-  fmt.layout = ChannelLayout::Surround_7_1;
-  fmt.num_channels = 8;
-  fmt.channel_map.fill(Speaker::None);
   // ITU/SMPTE standard order: L, R, C, LFE, Ls, Rs, Lb, Rb
-  fmt.channel_map[0] = Speaker::L;
-  fmt.channel_map[1] = Speaker::R;
-  fmt.channel_map[2] = Speaker::C;
-  fmt.channel_map[3] = Speaker::LFE;
-  fmt.channel_map[4] = Speaker::Ls;
-  fmt.channel_map[5] = Speaker::Rs;
-  fmt.channel_map[6] = Speaker::Lb;
-  fmt.channel_map[7] = Speaker::Rb;
-  fmt.name = "7.1 Surround";
-  return fmt;
+  return MakeFormat(ChannelLayout::Surround_7_1, 8,
+                    {Speaker::L, Speaker::R, Speaker::C, Speaker::LFE, Speaker::Ls, Speaker::Rs,
+                     Speaker::Lb, Speaker::Rb},
+                    "7.1 Surround");
 }
 
 ChannelFormat ChannelFormat::SMPTE51Stereo() {
-  ChannelFormat fmt{};
-  fmt.layout = ChannelLayout::SMPTE_51_ST;
-  fmt.num_channels = 8;
-  fmt.channel_map.fill(Speaker::None);
-  fmt.channel_map[0] = Speaker::L;
-  fmt.channel_map[1] = Speaker::R;
-  fmt.channel_map[2] = Speaker::C;
-  fmt.channel_map[3] = Speaker::LFE;
-  fmt.channel_map[4] = Speaker::Ls;
-  fmt.channel_map[5] = Speaker::Rs;
-  fmt.channel_map[6] = Speaker::Lo;
-  fmt.channel_map[7] = Speaker::Ro;
-  fmt.name = "SMPTE 5.1 + Lo/Ro";
-  return fmt;
+  return MakeFormat(ChannelLayout::SMPTE_51_ST, 8,
+                    {Speaker::L, Speaker::R, Speaker::C, Speaker::LFE, Speaker::Ls, Speaker::Rs,
+                     Speaker::Lo, Speaker::Ro},
+                    "SMPTE 5.1 + Lo/Ro");
 }
 
 ChannelFormat ChannelFormat::SMPTE51MatrixStereo() {
-  ChannelFormat fmt{};
-  fmt.layout = ChannelLayout::SMPTE_51_LTRT;
-  fmt.num_channels = 8;
-  fmt.channel_map.fill(Speaker::None);
-  fmt.channel_map[0] = Speaker::L;
-  fmt.channel_map[1] = Speaker::R;
-  fmt.channel_map[2] = Speaker::C;
-  fmt.channel_map[3] = Speaker::LFE;
-  fmt.channel_map[4] = Speaker::Ls;
-  fmt.channel_map[5] = Speaker::Rs;
-  fmt.channel_map[6] = Speaker::Lt;
-  fmt.channel_map[7] = Speaker::Rt;
-  fmt.name = "SMPTE 5.1 + Lt/Rt";
-  return fmt;
+  return MakeFormat(ChannelLayout::SMPTE_51_LTRT, 8,
+                    {Speaker::L, Speaker::R, Speaker::C, Speaker::LFE, Speaker::Ls, Speaker::Rs,
+                     Speaker::Lt, Speaker::Rt},
+                    "SMPTE 5.1 + Lt/Rt");
 }
 
 ChannelFormat ChannelFormat::Atmos714() {
-  ChannelFormat fmt{};
-  fmt.layout = ChannelLayout::Atmos_7_1_4;
-  fmt.num_channels = 12;
-  fmt.channel_map.fill(Speaker::None);
   // Dolby Atmos 7.1.4 channel order
-  fmt.channel_map[0] = Speaker::L;
-  fmt.channel_map[1] = Speaker::R;
-  fmt.channel_map[2] = Speaker::C;
-  fmt.channel_map[3] = Speaker::LFE;
-  fmt.channel_map[4] = Speaker::Ls;
-  fmt.channel_map[5] = Speaker::Rs;
-  fmt.channel_map[6] = Speaker::Lb;
-  fmt.channel_map[7] = Speaker::Rb;
-  fmt.channel_map[8] = Speaker::Ltf;
-  fmt.channel_map[9] = Speaker::Rtf;
-  fmt.channel_map[10] = Speaker::Ltb;
-  fmt.channel_map[11] = Speaker::Rtb;
-  fmt.name = "Dolby Atmos 7.1.4";
-  return fmt;
+  return MakeFormat(ChannelLayout::Atmos_7_1_4, 12,
+                    {Speaker::L, Speaker::R, Speaker::C, Speaker::LFE, Speaker::Ls, Speaker::Rs,
+                     Speaker::Lb, Speaker::Rb, Speaker::Ltf, Speaker::Rtf, Speaker::Ltb,
+                     Speaker::Rtb},
+                    "Dolby Atmos 7.1.4");
 }
 
 ChannelFormat ChannelFormat::Ambisonics(uint8_t order) {
@@ -189,7 +119,6 @@ ChannelFormat ChannelFormat::Ambisonics(uint8_t order) {
   }
 
   fmt.num_channels = num_ch;
-  fmt.channel_map.fill(Speaker::None);
   // ACN channel ordering (0, 1, 2, 3, ..., N-1)
   // Speaker enum values W, Y, Z, X map to ACN 0-3
   if (num_ch >= 4) {
@@ -206,7 +135,6 @@ ChannelFormat ChannelFormat::Custom(uint8_t numChannels) {
   ChannelFormat fmt{};
   fmt.layout = ChannelLayout::Custom;
   fmt.num_channels = numChannels;
-  fmt.channel_map.fill(Speaker::None);
   fmt.name = "Custom " + std::to_string(numChannels) + "ch";
   return fmt;
 }

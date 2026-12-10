@@ -3,7 +3,16 @@
 
 #include <CoreAudio/CoreAudio.h>
 
+#include <cstdint>
+
 namespace orpheus {
+
+/// An object-property address on the main element.
+inline constexpr AudioObjectPropertyAddress
+propertyAddress(AudioObjectPropertySelector selector,
+                AudioObjectPropertyScope scope = kAudioObjectPropertyScopeGlobal) noexcept {
+  return {selector, scope, kAudioObjectPropertyElementMain};
+}
 
 /// Injectable access to the CoreAudio object-property API.
 class ICoreAudioPropertyApi {
@@ -40,5 +49,11 @@ public:
   OSStatus isPropertySettable(AudioObjectID, const AudioObjectPropertyAddress*,
                               Boolean*) noexcept override;
 };
+
+/// Total channels in the object's stream configuration for `scope`.
+/// kAudioHardwareBadPropertySizeError reports a configuration too short to hold
+/// the buffer list or a count that does not fit 32 bits.
+OSStatus readStreamChannelCount(ICoreAudioPropertyApi& api, AudioObjectID object,
+                                AudioObjectPropertyScope scope, uint32_t& channels);
 
 } // namespace orpheus

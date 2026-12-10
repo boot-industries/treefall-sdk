@@ -193,4 +193,12 @@ private:
 bool isValidSpeakerPatch(ChannelLayout layout, uint8_t patchSize,
                          const std::array<Speaker, 8>& patch, uint16_t fileChannels);
 
+/// True when a registered clip can start: its source layout is set and its speaker patch is
+/// valid.
+inline bool hasStartableSourceLayout(const ClipSourceRegistry::Entry& e) {
+  return e.sourceLayout != ChannelLayout::Unspecified &&
+         isValidSpeakerPatch(e.sourceLayout, e.speakerPatchSize, e.speakerPatch,
+                             e.metadata.num_channels);
+}
+
 } // namespace orpheus

@@ -249,9 +249,6 @@ struct AudioIoRouteState {
   /// it; other backends leave it false.
   bool output_default_changed = false;
 };
-/// Outcome of a backend runtime condition that can invalidate active audio I/O.
-/// A terminal outcome means the driver has stopped rendering and requires an
-/// explicit initialize() call with a host-selected configuration.
 /// Factory-visible backend I/O diagnostics. Runtime outcomes are safe to poll
 /// from a control thread and never invoke the host's realtime callback.
 struct AudioIoTelemetry {

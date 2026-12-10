@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// ORP134 G2: media/region vocabulary and app-shaped aggregates.
+// Media/region vocabulary and app-shaped aggregates.
 //
 // Thin value structs over the identity (identity.h) and time (time_domain.h)
 // primitives. They give the downstream apps a shared, serializable shape for
 // "a piece of media placed in time" without prescribing an engine model:
 //
-//  * MediaRegion — a window into a media file (FreqFinder analysis regions,
-//    FourTrack punch ranges, Clip Composer trims).
-//  * Take — one recorded pass targeting a track (FourTrack; ORP135 B2
-//    take/comping builds on this).
-//  * ClipSlot / LauncherScene — launcher-grid vocabulary (Clip Composer's
+//  * MediaRegion — a window into a media file (analysis regions, punch
+//    ranges, trims).
+//  * Take — one recorded pass targeting a track (recording hosts; take/comping
+//    builds on this).
+//  * ClipSlot / LauncherScene — launcher-grid vocabulary (a soundboard's
 //    tabs/buttons; scene_manager.h remains the session-level snapshot API).
 //
-// Everything here is additive; the pointer-based SessionGraph is untouched
-// (ORP134 §7 "Do Not Touch Yet").
+// Everything here is additive; the pointer-based SessionGraph is untouched.
 
 #include <orpheus/identity.h>
 #include <orpheus/time_domain.h>

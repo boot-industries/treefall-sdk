@@ -3,9 +3,13 @@
 #include <orpheus/audio_driver.h>
 #include <orpheus/transport_controller.h>
 
+#include "../support/recording_transport_callback.hpp"
+#include "../support/transport_audio_adapter.hpp"
+#include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
+
 // Access implementation for processAudio
 #include "transport/transport_controller.h"
-#include "../support/unique_temp_dir.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -15,84 +19,9 @@
 #include <thread>
 
 using namespace orpheus;
+using orpheus::tests::support::TransportAudioAdapter;
 
-// Adapter to connect TransportController to IAudioCallback
-class TransportAudioAdapter : public IAudioCallback {
-public:
-  explicit TransportAudioAdapter(TransportController* transport) : m_transport(transport) {}
-
-  void processAudio(const AudioProcessBlock& block) noexcept override {
-    if (m_transport) {
-      TransportTimeReference reference;
-      reference.device_sample_position = block.device_sample_position;
-      reference.host_time_nanoseconds = block.host_time_nanoseconds;
-      reference.discontinuity = block.discontinuity;
-      m_transport->processAudioWithTimeReference(block.output_buffers, block.num_output_channels,
-                                                 block.num_frames, reference);
-    }
-
-    m_callback_count.fetch_add(1, std::memory_order_relaxed);
-  }
-
-  int getCallbackCount() const {
-    return m_callback_count.load(std::memory_order_relaxed);
-  }
-
-private:
-  TransportController* m_transport;
-  std::atomic<int> m_callback_count{0};
-};
-
-// Test callback to track transport events
-class TestTransportCallback : public ITransportCallback {
-public:
-  void onClipStarted(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                     TransportPosition position) override {
-    m_start_count.fetch_add(1, std::memory_order_relaxed);
-    m_last_started_handle = handle;
-    (void)position;
-  }
-
-  void onClipStopped(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                     TransportPosition position) override {
-    m_stop_count.fetch_add(1, std::memory_order_relaxed);
-    m_last_stopped_handle = handle;
-    (void)position;
-  }
-
-  void onClipLooped(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                    TransportPosition position) override {
-    // Not tested yet
-    (void)handle;
-    (void)position;
-  }
-
-  void onBufferUnderrun(TransportPosition position) override {
-    // Not tested yet
-    (void)position;
-  }
-
-  int getStartCount() const {
-    return m_start_count.load(std::memory_order_relaxed);
-  }
-
-  int getStopCount() const {
-    return m_stop_count.load(std::memory_order_relaxed);
-  }
-
-  ClipHandle getLastStartedHandle() const {
-    return m_last_started_handle;
-  }
-  ClipHandle getLastStoppedHandle() const {
-    return m_last_stopped_handle;
-  }
-
-private:
-  std::atomic<int> m_start_count{0};
-  std::atomic<int> m_stop_count{0};
-  ClipHandle m_last_started_handle{0};
-  ClipHandle m_last_stopped_handle{0};
-};
+using TestTransportCallback = orpheus::tests::support::AtomicCountingTransportCallback;
 
 // Test fixture
 class TransportIntegrationTest : public ::testing::Test {
@@ -170,38 +99,11 @@ TEST_F(TransportIntegrationTest, DummyRoutesStereoAudioToLastPairOfSixtyFourOutp
   constexpr uint32_t sampleRate = 48000;
   constexpr uint32_t frames = 512;
   constexpr uint16_t channels = 2;
-  constexpr uint16_t bitsPerSample = 16;
-  constexpr uint16_t blockAlign = channels * (bitsPerSample / 8);
-  constexpr uint32_t dataSize = frames * blockAlign;
-  constexpr uint32_t riffSize = 36 + dataSize;
-  constexpr uint32_t byteRate = sampleRate * blockAlign;
-  constexpr uint32_t fmtSize = 16;
-  constexpr uint16_t pcmFormat = 1;
   tests::support::UniqueTempDir scratch("orpheus_dummy_last_output_pair");
   const auto audioPath = scratch / "stereo.wav";
-  {
-    std::ofstream file(audioPath, std::ios::binary);
-    ASSERT_TRUE(file.is_open());
-    file.write("RIFF", 4);
-    file.write(reinterpret_cast<const char*>(&riffSize), sizeof(riffSize));
-    file.write("WAVEfmt ", 8);
-    file.write(reinterpret_cast<const char*>(&fmtSize), sizeof(fmtSize));
-    file.write(reinterpret_cast<const char*>(&pcmFormat), sizeof(pcmFormat));
-    file.write(reinterpret_cast<const char*>(&channels), sizeof(channels));
-    file.write(reinterpret_cast<const char*>(&sampleRate), sizeof(sampleRate));
-    file.write(reinterpret_cast<const char*>(&byteRate), sizeof(byteRate));
-    file.write(reinterpret_cast<const char*>(&blockAlign), sizeof(blockAlign));
-    file.write(reinterpret_cast<const char*>(&bitsPerSample), sizeof(bitsPerSample));
-    file.write("data", 4);
-    file.write(reinterpret_cast<const char*>(&dataSize), sizeof(dataSize));
-    for (uint32_t frame = 0; frame < frames; ++frame) {
-      for (uint16_t channel = 0; channel < channels; ++channel) {
-        const int16_t sample = static_cast<int16_t>((channel + 1) * 2048);
-        file.write(reinterpret_cast<const char*>(&sample), sizeof(sample));
-      }
-    }
-    ASSERT_TRUE(file.good());
-  }
+  tests::support::WritePcm16Wav(
+      audioPath, sampleRate, channels, frames,
+      [](uint64_t, uint16_t channel) { return static_cast<int16_t>((channel + 1) * 2048); });
 
   TransportConfig config;
   config.sampleRate = sampleRate;
@@ -227,8 +129,7 @@ TEST_F(TransportIntegrationTest, DummyRoutesStereoAudioToLastPairOfSixtyFourOutp
     request.output_channel_map.push_back(channel);
   }
   ASSERT_EQ(m_driver->initializeAudioOutput(request), SessionGraphError::OK);
-  EXPECT_EQ(m_driver->getAudioIoRouteState().active_output_channel_map,
-            request.output_channel_map);
+  EXPECT_EQ(m_driver->getAudioIoRouteState().active_output_channel_map, request.output_channel_map);
 
   class AudioCapture final : public IAudioCallback {
   public:
@@ -241,8 +142,8 @@ TEST_F(TransportIntegrationTest, DummyRoutesStereoAudioToLastPairOfSixtyFourOutp
       }
       bool matches = true;
       for (size_t channel = 0; channel < block.num_output_channels; ++channel) {
-        const float expected = channel < 62 ? 0.0f
-                                           : static_cast<float>(channel - 61) * 2048.0f / 32768.0f;
+        const float expected =
+            channel < 62 ? 0.0f : static_cast<float>(channel - 61) * 2048.0f / 32768.0f;
         for (size_t frame = 0; frame < block.num_frames; ++frame) {
           matches = matches && std::abs(block.output_buffers[channel][frame] - expected) < 1.0e-4f;
         }
@@ -276,8 +177,8 @@ TEST_F(TransportIntegrationTest, StartClipTriggersCallback) {
   ASSERT_EQ(m_transport->startClip(handle), SessionGraphError::OK);
 
   // Verify clip started callback was triggered
-  EXPECT_TRUE(waitForCallback([&] { return m_transport_callback->getStartCount() == 1; }));
-  EXPECT_EQ(m_transport_callback->getLastStartedHandle(), handle);
+  EXPECT_TRUE(waitForCallback([&] { return m_transport_callback->startCount.load() == 1; }));
+  EXPECT_EQ(m_transport_callback->lastStartedHandle.load(), handle);
 
   m_driver->stop();
 }
@@ -291,14 +192,14 @@ TEST_F(TransportIntegrationTest, StopClipTriggersCallback) {
   ASSERT_EQ(m_transport->startClip(handle), SessionGraphError::OK);
 
   // Wait for clip to start
-  ASSERT_TRUE(waitForCallback([&] { return m_transport_callback->getStartCount() == 1; }));
+  ASSERT_TRUE(waitForCallback([&] { return m_transport_callback->startCount.load() == 1; }));
 
   // Stop the clip
   ASSERT_EQ(m_transport->stopClip(handle), SessionGraphError::OK);
 
   // Verify clip stopped callback was triggered (after fade-out)
-  EXPECT_TRUE(waitForCallback([&] { return m_transport_callback->getStopCount() == 1; }));
-  EXPECT_EQ(m_transport_callback->getLastStoppedHandle(), handle);
+  EXPECT_TRUE(waitForCallback([&] { return m_transport_callback->stopCount.load() == 1; }));
+  EXPECT_EQ(m_transport_callback->lastStoppedHandle.load(), handle);
 
   m_driver->stop();
 }
@@ -350,7 +251,7 @@ TEST_F(TransportIntegrationTest, MultipleClipsCanStart) {
            m_transport->getClipState(h2) == PlaybackState::Playing &&
            m_transport->getClipState(h3) == PlaybackState::Playing;
   }));
-  EXPECT_EQ(m_transport_callback->getStartCount(), 3);
+  EXPECT_EQ(m_transport_callback->startCount.load(), 3);
 
   m_driver->stop();
 }
@@ -380,7 +281,7 @@ TEST_F(TransportIntegrationTest, StopAllClipsWorks) {
            m_transport->getClipState(2) == PlaybackState::Stopped &&
            m_transport->getClipState(3) == PlaybackState::Stopped;
   }));
-  EXPECT_EQ(m_transport_callback->getStopCount(), 3);
+  EXPECT_EQ(m_transport_callback->stopCount.load(), 3);
 
   m_driver->stop();
 }

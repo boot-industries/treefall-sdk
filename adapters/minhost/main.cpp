@@ -221,6 +221,18 @@ struct AbiContext {
   uint32_t clip_minor = 0;
   uint32_t render_major = 0;
   uint32_t render_minor = 0;
+
+  // The table pointers are only set through NegotiateAbi (adapters/shared/abi_negotiation.h),
+  // which returns null for a missing table and for any major/minor mismatch.
+  bool SessionOk() const {
+    return session_api != nullptr;
+  }
+  bool ClipgridOk() const {
+    return clipgrid_api != nullptr;
+  }
+  bool RenderOk() const {
+    return render_api != nullptr;
+  }
 };
 
 void PrintNegotiationSummary(const AbiContext& abi, bool verbose) {
@@ -232,15 +244,9 @@ void PrintNegotiationSummary(const AbiContext& abi, bool verbose) {
     std::cout << "  " << std::left << std::setw(10) << label << " v" << major << "." << minor
               << (ok ? " ✅" : " ❌") << std::endl;
   };
-  print_entry("session", abi.session_major, abi.session_minor,
-              abi.session_api != nullptr && abi.session_major == ORPHEUS_ABI_MAJOR &&
-                  abi.session_minor == ORPHEUS_ABI_MINOR);
-  print_entry("clipgrid", abi.clip_major, abi.clip_minor,
-              abi.clipgrid_api != nullptr && abi.clip_major == ORPHEUS_ABI_MAJOR &&
-                  abi.clip_minor == ORPHEUS_ABI_MINOR);
-  print_entry("render", abi.render_major, abi.render_minor,
-              abi.render_api != nullptr && abi.render_major == ORPHEUS_ABI_MAJOR &&
-                  abi.render_minor == ORPHEUS_ABI_MINOR);
+  print_entry("session", abi.session_major, abi.session_minor, abi.SessionOk());
+  print_entry("clipgrid", abi.clip_major, abi.clip_minor, abi.ClipgridOk());
+  print_entry("render", abi.render_major, abi.render_minor, abi.RenderOk());
 }
 
 bool NegotiateApis(AbiContext& abi, bool verbose, ErrorInfo& error) {
@@ -495,12 +501,6 @@ void PrintSessionSummary(const SessionContext& context) {
 void PrintAbiJson(const AbiContext& abi, std::size_t indent) {
   const std::string base(indent, ' ');
   const std::string inner(indent + std::size_t{2}, ' ');
-  const bool session_ok = abi.session_api != nullptr && abi.session_major == ORPHEUS_ABI_MAJOR &&
-                          abi.session_minor == ORPHEUS_ABI_MINOR;
-  const bool clip_ok = abi.clipgrid_api != nullptr && abi.clip_major == ORPHEUS_ABI_MAJOR &&
-                       abi.clip_minor == ORPHEUS_ABI_MINOR;
-  const bool render_ok = abi.render_api != nullptr && abi.render_major == ORPHEUS_ABI_MAJOR &&
-                         abi.render_minor == ORPHEUS_ABI_MINOR;
   auto print_entry = [&](const char* label, uint32_t major, uint32_t minor, bool ok, bool last) {
     std::cout << inner << "\"" << label << "\": {\"major\": " << major << ", \"minor\": " << minor
               << ", \"ok\": " << (ok ? "true" : "false") << "}";
@@ -510,9 +510,9 @@ void PrintAbiJson(const AbiContext& abi, std::size_t indent) {
     std::cout << "\n";
   };
   std::cout << base << "\"abi\": {\n";
-  print_entry("session", abi.session_major, abi.session_minor, session_ok, false);
-  print_entry("clipgrid", abi.clip_major, abi.clip_minor, clip_ok, false);
-  print_entry("render", abi.render_major, abi.render_minor, render_ok, true);
+  print_entry("session", abi.session_major, abi.session_minor, abi.SessionOk(), false);
+  print_entry("clipgrid", abi.clip_major, abi.clip_minor, abi.ClipgridOk(), false);
+  print_entry("render", abi.render_major, abi.render_minor, abi.RenderOk(), true);
   std::cout << base << "}";
 }
 
@@ -624,35 +624,65 @@ bool ParseUint16(const std::string& text, std::uint16_t& value) {
   return true;
 }
 
+bool RequireOptionValue(const std::vector<std::string>& args, std::size_t& index,
+                        const char* missing_message, ErrorInfo& error) {
+  if (index + 1 >= args.size()) {
+    error.code = "cli.args";
+    error.message = missing_message;
+    return false;
+  }
+  ++index;
+  return true;
+}
+
+bool ParseSampleRateValue(const std::string& text, std::optional<std::uint32_t>& out,
+                          ErrorInfo& error) {
+  std::uint32_t sample_rate = 0;
+  if (!ParseUint32(text, sample_rate) || sample_rate == 0u) {
+    error.code = "cli.args";
+    error.message = "--sr expects a positive integer";
+    return false;
+  }
+  out = sample_rate;
+  return true;
+}
+
+bool ParseBitDepthValue(const std::string& text, bool allow_32, std::optional<std::uint16_t>& out,
+                        ErrorInfo& error) {
+  std::uint16_t bit_depth = 0;
+  if (!ParseUint16(text, bit_depth) ||
+      (bit_depth != 16u && bit_depth != 24u && !(allow_32 && bit_depth == 32u))) {
+    error.code = "cli.args";
+    error.message = allow_32 ? "--bd must be 16, 24, or 32" : "--bd must be 16 or 24";
+    return false;
+  }
+  out = bit_depth;
+  return true;
+}
+
 bool ParseSessionCommonArg(const std::vector<std::string>& args, std::size_t& index,
                            SessionLoadOptions& options, bool& show_help, ErrorInfo& error) {
   const std::string& arg = args[index];
   if (arg == "--session") {
-    if (index + 1 >= args.size()) {
-      error.code = "cli.args";
-      error.message = "--session requires a path";
+    if (!RequireOptionValue(args, index, "--session requires a path", error)) {
       return false;
     }
-    options.session_path = args[++index];
+    options.session_path = args[index];
     return true;
   }
   if (arg == "--tracks") {
-    if (index + 1 >= args.size()) {
-      error.code = "cli.args";
-      error.message = "--tracks requires a comma separated list";
+    if (!RequireOptionValue(args, index, "--tracks requires a comma separated list", error)) {
       return false;
     }
-    options.track_filters = SplitCommaSeparated(args[++index]);
+    options.track_filters = SplitCommaSeparated(args[index]);
     return true;
   }
   if (arg == "--range") {
-    if (index + 1 >= args.size()) {
-      error.code = "cli.args";
-      error.message = "--range requires a value";
+    if (!RequireOptionValue(args, index, "--range requires a value", error)) {
       return false;
     }
     std::string parse_error;
-    if (!ParseRangeArgument(args[++index], options.range, parse_error)) {
+    if (!ParseRangeArgument(args[index], options.range, parse_error)) {
       error.code = "cli.range";
       error.message = parse_error;
       return false;
@@ -666,48 +696,25 @@ bool ParseSessionCommonArg(const std::vector<std::string>& args, std::size_t& in
   return false;
 }
 
-struct LoadCommandOptions {
-  SessionLoadOptions session;
-};
-
-bool ParseLoadCommand(const std::vector<std::string>& args, LoadCommandOptions& options,
+bool ParseLoadCommand(const std::vector<std::string>& args, SessionLoadOptions& options,
                       bool& show_help, ErrorInfo& error) {
   for (std::size_t i = 0; i < args.size(); ++i) {
     const std::string& arg = args[i];
-    if (ParseSessionCommonArg(args, i, options.session, show_help, error)) {
-      if (!error.message.empty()) {
-        return false;
-      }
+    if (ParseSessionCommonArg(args, i, options, show_help, error)) {
       continue;
     }
     if (arg == "--sr") {
-      if (i + 1 >= args.size()) {
-        error.code = "cli.args";
-        error.message = "--sr requires a value";
+      if (!RequireOptionValue(args, i, "--sr requires a value", error) ||
+          !ParseSampleRateValue(args[i], options.render_sample_rate_override, error)) {
         return false;
       }
-      std::uint32_t sr = 0;
-      if (!ParseUint32(args[++i], sr) || sr == 0u) {
-        error.code = "cli.args";
-        error.message = "--sr expects a positive integer";
-        return false;
-      }
-      options.session.render_sample_rate_override = sr;
       continue;
     }
     if (arg == "--bd") {
-      if (i + 1 >= args.size()) {
-        error.code = "cli.args";
-        error.message = "--bd requires a value";
+      if (!RequireOptionValue(args, i, "--bd requires a value", error) ||
+          !ParseBitDepthValue(args[i], true, options.render_bit_depth_override, error)) {
         return false;
       }
-      std::uint16_t bd = 0;
-      if (!ParseUint16(args[++i], bd) || (bd != 16u && bd != 24u && bd != 32u)) {
-        error.code = "cli.args";
-        error.message = "--bd must be 16, 24, or 32";
-        return false;
-      }
-      options.session.render_bit_depth_override = bd;
       continue;
     }
     error.code = "cli.args";
@@ -717,8 +724,8 @@ bool ParseLoadCommand(const std::vector<std::string>& args, LoadCommandOptions& 
   return true;
 }
 
-int RunLoadCommand(const CliGlobalOptions& global, const LoadCommandOptions& options) {
-  SessionLoadOptions session_options = MergeSessionOptions(global, options.session);
+int RunLoadCommand(const CliGlobalOptions& global, const SessionLoadOptions& options) {
+  SessionLoadOptions session_options = MergeSessionOptions(global, options);
   SessionContext context;
   ErrorInfo error;
   if (!PrepareSession(session_options, context, !global.json_output, error)) {
@@ -786,48 +793,27 @@ bool ParseRenderTracksCommand(const std::vector<std::string>& args,
   for (std::size_t i = 0; i < args.size(); ++i) {
     const std::string& arg = args[i];
     if (ParseSessionCommonArg(args, i, options.session, show_help, error)) {
-      if (!error.message.empty()) {
-        return false;
-      }
       continue;
     }
     if (arg == "--out") {
-      if (i + 1 >= args.size()) {
-        error.code = "cli.args";
-        error.message = "--out requires a directory";
+      if (!RequireOptionValue(args, i, "--out requires a directory", error)) {
         return false;
       }
-      options.output_directory = args[++i];
+      options.output_directory = args[i];
       continue;
     }
     if (arg == "--sr") {
-      if (i + 1 >= args.size()) {
-        error.code = "cli.args";
-        error.message = "--sr requires a value";
+      if (!RequireOptionValue(args, i, "--sr requires a value", error) ||
+          !ParseSampleRateValue(args[i], options.session.render_sample_rate_override, error)) {
         return false;
       }
-      std::uint32_t sr = 0;
-      if (!ParseUint32(args[++i], sr) || sr == 0u) {
-        error.code = "cli.args";
-        error.message = "--sr expects a positive integer";
-        return false;
-      }
-      options.session.render_sample_rate_override = sr;
       continue;
     }
     if (arg == "--bd") {
-      if (i + 1 >= args.size()) {
-        error.code = "cli.args";
-        error.message = "--bd requires a value";
+      if (!RequireOptionValue(args, i, "--bd requires a value", error) ||
+          !ParseBitDepthValue(args[i], true, options.session.render_bit_depth_override, error)) {
         return false;
       }
-      std::uint16_t bd = 0;
-      if (!ParseUint16(args[++i], bd) || (bd != 16u && bd != 24u && bd != 32u)) {
-        error.code = "cli.args";
-        error.message = "--bd must be 16, 24, or 32";
-        return false;
-      }
-      options.session.render_bit_depth_override = bd;
       continue;
     }
     if (arg == "--no-dither") {
@@ -936,6 +922,13 @@ struct ClickSpecOverrides {
   std::optional<std::string> output_path;
 };
 
+// The member of `object` named `key` when it has the expected JSON type, else null.
+const json::JsonValue* FindField(const json::JsonValue& object, const char* key,
+                                 json::JsonValue::Type type) {
+  const auto it = object.object.find(key);
+  return it != object.object.end() && it->second.type == type ? &it->second : nullptr;
+}
+
 bool ParseClickSpecOverrides(const fs::path& spec_path, ClickSpecOverrides& overrides,
                              ErrorInfo& error) {
   std::ifstream stream(spec_path);
@@ -952,48 +945,41 @@ bool ParseClickSpecOverrides(const fs::path& spec_path, ClickSpecOverrides& over
     json::JsonParser parser(text);
     const json::JsonValue root = parser.Parse();
     const json::JsonValue& object = json::ExpectObject(root, "click spec");
-    if (auto it = object.object.find("tempo_bpm");
-        it != object.object.end() && it->second.type == json::JsonValue::Type::kNumber) {
-      overrides.tempo_bpm = orpheus::core::detail::RequireFinite(it->second.number, "tempo_bpm");
+    if (const auto* value = FindField(object, "tempo_bpm", json::JsonValue::Type::kNumber)) {
+      overrides.tempo_bpm = orpheus::core::detail::RequireFinite(value->number, "tempo_bpm");
     }
-    if (auto it = object.object.find("bars");
-        it != object.object.end() && it->second.type == json::JsonValue::Type::kNumber) {
-      overrides.bars =
-          orpheus::core::detail::CheckedInteger<std::uint32_t>(it->second.number, "bars");
+    if (const auto* value = FindField(object, "bars", json::JsonValue::Type::kNumber)) {
+      overrides.bars = orpheus::core::detail::CheckedInteger<std::uint32_t>(value->number, "bars");
     }
-    if (auto it = object.object.find("sample_rate");
-        it != object.object.end() && it->second.type == json::JsonValue::Type::kNumber) {
+    if (const auto* value = FindField(object, "sample_rate", json::JsonValue::Type::kNumber)) {
       overrides.sample_rate =
-          orpheus::core::detail::CheckedInteger<std::uint32_t>(it->second.number, "sample_rate");
+          orpheus::core::detail::CheckedInteger<std::uint32_t>(value->number, "sample_rate");
       if (*overrides.sample_rate == 0) {
         throw std::invalid_argument("sample_rate out of range");
       }
     }
-    if (auto it = object.object.find("channels");
-        it != object.object.end() && it->second.type == json::JsonValue::Type::kNumber) {
+    if (const auto* value = FindField(object, "channels", json::JsonValue::Type::kNumber)) {
       overrides.channels =
-          orpheus::core::detail::CheckedInteger<std::uint32_t>(it->second.number, "channels");
+          orpheus::core::detail::CheckedInteger<std::uint32_t>(value->number, "channels");
       if (*overrides.channels == 0) {
         throw std::invalid_argument("channels out of range");
       }
     }
-    if (auto it = object.object.find("gain");
-        it != object.object.end() && it->second.type == json::JsonValue::Type::kNumber) {
-      overrides.gain = orpheus::core::detail::RequireFinite(it->second.number, "gain");
+    if (const auto* value = FindField(object, "gain", json::JsonValue::Type::kNumber)) {
+      overrides.gain = orpheus::core::detail::RequireFinite(value->number, "gain");
     }
-    if (auto it = object.object.find("click_frequency_hz");
-        it != object.object.end() && it->second.type == json::JsonValue::Type::kNumber) {
+    if (const auto* value =
+            FindField(object, "click_frequency_hz", json::JsonValue::Type::kNumber)) {
       overrides.click_frequency_hz =
-          orpheus::core::detail::RequireFinite(it->second.number, "click_frequency_hz");
+          orpheus::core::detail::RequireFinite(value->number, "click_frequency_hz");
     }
-    if (auto it = object.object.find("click_duration_seconds");
-        it != object.object.end() && it->second.type == json::JsonValue::Type::kNumber) {
+    if (const auto* value =
+            FindField(object, "click_duration_seconds", json::JsonValue::Type::kNumber)) {
       overrides.click_duration_seconds =
-          orpheus::core::detail::RequireFinite(it->second.number, "click_duration_seconds");
+          orpheus::core::detail::RequireFinite(value->number, "click_duration_seconds");
     }
-    if (auto it = object.object.find("output_path");
-        it != object.object.end() && it->second.type == json::JsonValue::Type::kString) {
-      overrides.output_path = it->second.string;
+    if (const auto* value = FindField(object, "output_path", json::JsonValue::Type::kString)) {
+      overrides.output_path = value->string;
     }
   } catch (const std::exception& ex) {
     error.code = "spec.parse";
@@ -1037,57 +1023,34 @@ bool ParseRenderClickCommand(const std::vector<std::string>& args,
   for (std::size_t i = 0; i < args.size(); ++i) {
     const std::string& arg = args[i];
     if (ParseSessionCommonArg(args, i, options.session, show_help, error)) {
-      if (!error.message.empty()) {
-        return false;
-      }
       continue;
     }
     if (arg == "--out") {
-      if (i + 1 >= args.size()) {
-        error.code = "cli.args";
-        error.message = "--out requires a path";
+      if (!RequireOptionValue(args, i, "--out requires a path", error)) {
         return false;
       }
-      options.output_path = fs::path(args[++i]);
+      options.output_path = fs::path(args[i]);
       continue;
     }
     if (arg == "--spec") {
-      if (i + 1 >= args.size()) {
-        error.code = "cli.args";
-        error.message = "--spec requires a path";
+      if (!RequireOptionValue(args, i, "--spec requires a path", error)) {
         return false;
       }
-      options.spec_path = fs::path(args[++i]);
+      options.spec_path = fs::path(args[i]);
       continue;
     }
     if (arg == "--sr") {
-      if (i + 1 >= args.size()) {
-        error.code = "cli.args";
-        error.message = "--sr requires a value";
+      if (!RequireOptionValue(args, i, "--sr requires a value", error) ||
+          !ParseSampleRateValue(args[i], options.sample_rate_override, error)) {
         return false;
       }
-      std::uint32_t sr = 0;
-      if (!ParseUint32(args[++i], sr) || sr == 0u) {
-        error.code = "cli.args";
-        error.message = "--sr expects a positive integer";
-        return false;
-      }
-      options.sample_rate_override = sr;
       continue;
     }
     if (arg == "--bd") {
-      if (i + 1 >= args.size()) {
-        error.code = "cli.args";
-        error.message = "--bd requires a value";
+      if (!RequireOptionValue(args, i, "--bd requires a value", error) ||
+          !ParseBitDepthValue(args[i], false, options.bit_depth_hint, error)) {
         return false;
       }
-      std::uint16_t bd = 0;
-      if (!ParseUint16(args[++i], bd) || (bd != 16u && bd != 24u)) {
-        error.code = "cli.args";
-        error.message = "--bd must be 16 or 24";
-        return false;
-      }
-      options.bit_depth_hint = bd;
       continue;
     }
     error.code = "cli.args";
@@ -1105,18 +1068,8 @@ double BeatsToBars(double beats) {
   return beats / 4.0;
 }
 
-std::uint32_t ComputeBarsFromRange(const SessionContext& context, const TimelineRange& range) {
-  double start = context.range_start_beats;
-  double end = context.range_end_beats;
-  if (range.specified) {
-    if (range.start_beats) {
-      start = *range.start_beats;
-    }
-    if (range.end_beats) {
-      end = *range.end_beats;
-    }
-  }
-  const double beats = std::max(0.0, end - start);
+std::uint32_t ComputeBarsFromRange(const SessionContext& context) {
+  const double beats = std::max(0.0, context.range_end_beats - context.range_start_beats);
   const double bars = BeatsToBars(beats);
   if (bars <= 0.0) {
     return 1u;
@@ -1137,7 +1090,7 @@ int RunRenderClickCommand(const CliGlobalOptions& global,
   orpheus_render_click_spec spec{};
   spec.tempo_bpm = context.tempo_bpm;
   try {
-    spec.bars = ComputeBarsFromRange(context, merged.session.range);
+    spec.bars = ComputeBarsFromRange(context);
   } catch (const std::invalid_argument& exception) {
     error = {"click.range", exception.what(), {}};
     PrintError(global, error);
@@ -1235,25 +1188,17 @@ int RunRenderClickCommand(const CliGlobalOptions& global,
   return 0;
 }
 
-struct SimulateTransportCommandOptions {
-  SessionLoadOptions session;
-};
-
 bool ParseSimulateTransportCommand(const std::vector<std::string>& args,
-                                   SimulateTransportCommandOptions& options, bool& show_help,
-                                   ErrorInfo& error) {
+                                   SessionLoadOptions& options, bool& show_help, ErrorInfo& error) {
   for (std::size_t i = 0; i < args.size(); ++i) {
-    if (ParseSessionCommonArg(args, i, options.session, show_help, error)) {
-      if (!error.message.empty()) {
-        return false;
-      }
+    if (ParseSessionCommonArg(args, i, options, show_help, error)) {
       continue;
     }
     error.code = "cli.args";
     error.message = "Unknown argument: " + args[i];
     return false;
   }
-  options.session.require_tracks = false;
+  options.require_tracks = false;
   return true;
 }
 
@@ -1291,9 +1236,8 @@ void RunTransportSimulation(double tempo_bpm, std::chrono::duration<double> dura
   std::cout << "[transport] simulation complete" << std::endl;
 }
 
-int RunSimulateTransportCommand(const CliGlobalOptions& global,
-                                const SimulateTransportCommandOptions& options) {
-  SessionLoadOptions session_options = MergeSessionOptions(global, options.session);
+int RunSimulateTransportCommand(const CliGlobalOptions& global, const SessionLoadOptions& options) {
+  SessionLoadOptions session_options = MergeSessionOptions(global, options);
   session_options.require_tracks = false;
   SessionContext context;
   ErrorInfo error;
@@ -1302,17 +1246,7 @@ int RunSimulateTransportCommand(const CliGlobalOptions& global,
     return 1;
   }
 
-  double start = context.range_start_beats;
-  double end = context.range_end_beats;
-  if (session_options.range.specified) {
-    if (session_options.range.start_beats) {
-      start = *session_options.range.start_beats;
-    }
-    if (session_options.range.end_beats) {
-      end = *session_options.range.end_beats;
-    }
-  }
-  double beats = end - start;
+  double beats = context.range_end_beats - context.range_start_beats;
   if (beats <= 0.0) {
     beats = 16.0; // default 4 bars
   }
@@ -1343,49 +1277,42 @@ struct ParsedCommand {
 
 bool ParseArguments(int argc, char** argv, CliGlobalOptions& global, ParsedCommand& command,
                     ErrorInfo& error) {
+  const std::vector<std::string> args(argv + 1, argv + argc);
   std::vector<std::string> positional;
-  for (int i = 1; i < argc; ++i) {
-    std::string arg = argv[i];
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    const std::string& arg = args[i];
     if (arg == "--json") {
       global.json_output = true;
       continue;
     }
     if (arg == "--session") {
-      if (i + 1 >= argc) {
-        error.code = "cli.args";
-        error.message = "--session requires a path";
+      if (!RequireOptionValue(args, i, "--session requires a path", error)) {
         return false;
       }
-      global.session_path = argv[++i];
+      global.session_path = args[i];
       continue;
     }
     if (arg == "--spec") {
-      if (i + 1 >= argc) {
-        error.code = "cli.args";
-        error.message = "--spec requires a path";
+      if (!RequireOptionValue(args, i, "--spec requires a path", error)) {
         return false;
       }
-      global.spec_path = fs::path(argv[++i]);
+      global.spec_path = fs::path(args[i]);
       continue;
     }
     if (arg == "--tracks") {
-      if (i + 1 >= argc) {
-        error.code = "cli.args";
-        error.message = "--tracks requires a comma separated list";
+      if (!RequireOptionValue(args, i, "--tracks requires a comma separated list", error)) {
         return false;
       }
-      global.track_filters = SplitCommaSeparated(argv[++i]);
+      global.track_filters = SplitCommaSeparated(args[i]);
       global.track_filters_specified = true;
       continue;
     }
     if (arg == "--range") {
-      if (i + 1 >= argc) {
-        error.code = "cli.args";
-        error.message = "--range requires a value";
+      if (!RequireOptionValue(args, i, "--range requires a value", error)) {
         return false;
       }
       std::string parse_error;
-      if (!ParseRangeArgument(argv[++i], global.range, parse_error)) {
+      if (!ParseRangeArgument(args[i], global.range, parse_error)) {
         error.code = "cli.range";
         error.message = parse_error;
         return false;
@@ -1393,33 +1320,17 @@ bool ParseArguments(int argc, char** argv, CliGlobalOptions& global, ParsedComma
       continue;
     }
     if (arg == "--sr") {
-      if (i + 1 >= argc) {
-        error.code = "cli.args";
-        error.message = "--sr requires a value";
+      if (!RequireOptionValue(args, i, "--sr requires a value", error) ||
+          !ParseSampleRateValue(args[i], global.sample_rate_override, error)) {
         return false;
       }
-      std::uint32_t sr = 0;
-      if (!ParseUint32(argv[++i], sr) || sr == 0u) {
-        error.code = "cli.args";
-        error.message = "--sr expects a positive integer";
-        return false;
-      }
-      global.sample_rate_override = sr;
       continue;
     }
     if (arg == "--bd") {
-      if (i + 1 >= argc) {
-        error.code = "cli.args";
-        error.message = "--bd requires a value";
+      if (!RequireOptionValue(args, i, "--bd requires a value", error) ||
+          !ParseBitDepthValue(args[i], true, global.bit_depth_override, error)) {
         return false;
       }
-      std::uint16_t bd = 0;
-      if (!ParseUint16(argv[++i], bd) || (bd != 16u && bd != 24u && bd != 32u)) {
-        error.code = "cli.args";
-        error.message = "--bd must be 16, 24, or 32";
-        return false;
-      }
-      global.bit_depth_override = bd;
       continue;
     }
     if (arg == "--help") {
@@ -1431,12 +1342,11 @@ bool ParseArguments(int argc, char** argv, CliGlobalOptions& global, ParsedComma
       continue;
     }
     if (arg == "--") {
-      for (int j = i + 1; j < argc; ++j) {
-        positional.emplace_back(argv[j]);
-      }
+      positional.insert(positional.end(), args.begin() + static_cast<std::ptrdiff_t>(i) + 1,
+                        args.end());
       break;
     }
-    positional.push_back(std::move(arg));
+    positional.push_back(arg);
   }
 
   if (positional.empty()) {
@@ -1447,6 +1357,25 @@ bool ParseArguments(int argc, char** argv, CliGlobalOptions& global, ParsedComma
   command.name = positional.front();
   command.args.assign(positional.begin() + 1, positional.end());
   return true;
+}
+
+// Parses a command's arguments with `parse`, then prints `help` (exit 0), reports a parse error
+// (exit 1) or runs the command. A requested help wins over a parse error.
+template <typename Options, typename ParseFn, typename HelpFn, typename RunFn>
+int RunCommand(const CliGlobalOptions& global, ParsedCommand& command, ParseFn parse, HelpFn help,
+               RunFn run) {
+  Options options;
+  ErrorInfo error;
+  const bool parsed = parse(command.args, options, command.show_help, error);
+  if (command.show_help) {
+    help();
+    return 0;
+  }
+  if (!parsed) {
+    PrintError(global, error);
+    return 1;
+  }
+  return run(global, options);
 }
 
 int Run(int argc, char** argv) {
@@ -1468,70 +1397,21 @@ int Run(int argc, char** argv) {
     return 0;
   }
 
-  ErrorInfo error;
   if (command.name == "load") {
-    LoadCommandOptions options;
-    if (!ParseLoadCommand(command.args, options, command.show_help, error)) {
-      if (command.show_help) {
-        PrintLoadHelp();
-        return 0;
-      }
-      PrintError(global, error);
-      return 1;
-    }
-    if (command.show_help) {
-      PrintLoadHelp();
-      return 0;
-    }
-    return RunLoadCommand(global, options);
+    return RunCommand<SessionLoadOptions>(global, command, ParseLoadCommand, PrintLoadHelp,
+                                          RunLoadCommand);
   }
   if (command.name == "render-tracks") {
-    RenderTracksCommandOptions options;
-    if (!ParseRenderTracksCommand(command.args, options, command.show_help, error)) {
-      if (command.show_help) {
-        PrintRenderTracksHelp();
-        return 0;
-      }
-      PrintError(global, error);
-      return 1;
-    }
-    if (command.show_help) {
-      PrintRenderTracksHelp();
-      return 0;
-    }
-    return RunRenderTracksCommand(global, options);
+    return RunCommand<RenderTracksCommandOptions>(global, command, ParseRenderTracksCommand,
+                                                  PrintRenderTracksHelp, RunRenderTracksCommand);
   }
   if (command.name == "render-click") {
-    RenderClickCommandOptions options;
-    if (!ParseRenderClickCommand(command.args, options, command.show_help, error)) {
-      if (command.show_help) {
-        PrintRenderClickHelp();
-        return 0;
-      }
-      PrintError(global, error);
-      return 1;
-    }
-    if (command.show_help) {
-      PrintRenderClickHelp();
-      return 0;
-    }
-    return RunRenderClickCommand(global, options);
+    return RunCommand<RenderClickCommandOptions>(global, command, ParseRenderClickCommand,
+                                                 PrintRenderClickHelp, RunRenderClickCommand);
   }
   if (command.name == "simulate-transport") {
-    SimulateTransportCommandOptions options;
-    if (!ParseSimulateTransportCommand(command.args, options, command.show_help, error)) {
-      if (command.show_help) {
-        PrintSimulateTransportHelp();
-        return 0;
-      }
-      PrintError(global, error);
-      return 1;
-    }
-    if (command.show_help) {
-      PrintSimulateTransportHelp();
-      return 0;
-    }
-    return RunSimulateTransportCommand(global, options);
+    return RunCommand<SessionLoadOptions>(global, command, ParseSimulateTransportCommand,
+                                          PrintSimulateTransportHelp, RunSimulateTransportCommand);
   }
 
   ErrorInfo unknown{"cli.command", "Unknown command: " + command.name, {}};

@@ -32,7 +32,7 @@ using RoutingOutputIndex = uint16_t;
 /// Special value indicating channel is not assigned to any group.
 constexpr RoutingGroupIndex UNASSIGNED_GROUP = UINT16_MAX;
 
-/// FTR028: Internal processing-slice size (frames) used by processRouting().
+/// Internal processing-slice size (frames) used by processRouting().
 ///
 /// The routing matrix pre-allocates its scratch buffers to this size and
 /// processes audio in slices no larger than this on the real-time path (no
@@ -69,7 +69,7 @@ enum class MeteringMode : uint8_t {
   LUFS = 3
 };
 
-/// ORP121 Q-05: Headroom management mode for automatic gain compensation
+/// Headroom management mode for automatic gain compensation
 /// Prevents summing overflow when multiple channels are mixed to a group
 enum class HeadroomMode : uint8_t {
   None = 0,       ///< No compensation (sum can exceed 0 dBFS)
@@ -172,13 +172,16 @@ struct RoutingConfig {
 
   float gain_smoothing_ms; ///< Gain change smoothing time (1-100 ms, default 10ms)
 
-  bool enable_metering;            ///< Enable real-time metering (small CPU cost)
-  bool enable_clipping_protection; ///< Soft-clip at 0 dBFS to prevent hard clipping
+  bool enable_metering; ///< Enable real-time metering (small CPU cost)
 
-  /// ORP121 Q-03: Audio sample rate for smoother calculations
+  /// Master soft limiter: samples above 0.794 (-2 dBFS) are compressed by a tanh knee toward a
+  /// 0.9999 ceiling.
+  bool enable_clipping_protection;
+
+  /// Audio sample rate for smoother calculations
   uint32_t sample_rate; ///< Audio sample rate in Hz (default 48000)
 
-  /// ORP121 Q-05: Automatic headroom management
+  /// Automatic headroom management
   HeadroomMode headroom_mode; ///< Gain compensation mode (default: None)
 
   /// Multichannel source/channel contract.
@@ -313,11 +316,12 @@ struct RoutingSnapshot {
 /// - Per-channel and per-group gain with smoothing (click-free)
 /// - Real-time metering (sample peak/RMS/SDK true-peak plus legacy LUFS proxy)
 /// - Lock-free audio thread (UI updates never block audio)
-/// - Clipping protection (soft-clip before 0 dBFS)
+/// - Clipping protection (master soft limiter above 0.794, -2 dBFS)
 /// - Broadcast-safe (zero allocations in audio thread)
 ///
 /// Thread Safety:
-/// - initialize(), configure*(), load*(): UI thread only (mutex protected)
+/// - initialize(), configure*(), set*(), load*(): control thread only; concurrent control
+///   writers are serialized by atomic flags, never by a mutex
 /// - process*(): Audio thread only (lock-free)
 /// - get*(), isSolo*(), isMute*(): Any thread (atomic reads)
 ///
@@ -596,7 +600,7 @@ public:
   /// @note Input buffers can be nullptr for channels with no audio
   /// @note A malformed output shape is a no-touch return: routing control
   ///       state, group-output meter publication, and telemetry are unchanged.
-  /// @note FTR028: num_frames may be arbitrarily large. Internally the matrix
+  /// @note num_frames may be arbitrarily large. Internally the matrix
   ///       processes the buffer in slices of at most kRoutingSliceFrames
   ///       (== maxBlockFrames()); this chunking is allocation-free and
   ///       lock-free, so large offline blocks (bounce/export) "just work"
@@ -605,7 +609,7 @@ public:
   virtual SessionGraphError processRouting(const float* const* channel_inputs,
                                            float* const* master_output, uint32_t num_frames) = 0;
 
-  /// FTR028: Largest number of frames processed in a single internal slice.
+  /// Largest number of frames processed in a single internal slice.
   ///
   /// processRouting() accepts any num_frames and chunks internally, so hosts
   /// are NOT required to respect this limit. It is exposed so real-time hosts

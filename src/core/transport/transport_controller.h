@@ -14,7 +14,6 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
-#include <thread>
 #include <type_traits>
 #include <unordered_map>
 
@@ -315,6 +314,11 @@ static_assert(std::atomic<uint32_t>::is_always_lock_free);
 static_assert(std::atomic<uint64_t>::is_always_lock_free);
 static_assert(std::atomic<int64_t>::is_always_lock_free);
 
+/// Whole frames in `seconds` at `sampleRate`, truncated toward zero.
+inline int64_t secondsToFrames(double seconds, uint32_t sampleRate) noexcept {
+  return static_cast<int64_t>(seconds * static_cast<double>(sampleRate));
+}
+
 /// Transport controller implementation
 class TransportController : public ITransportController {
 public:
@@ -463,11 +467,21 @@ private:
                                            StreamingClipSource::PrimeReservation& startPrime,
                                            bool& stopOthersOnPlay);
 
+  /// Post a Start (or, with `groupChoke`, StartWithGroupChoke) command: validate the registered
+  /// source layout, prepare the start context and publish. Control thread only.
+  SessionGraphError postStartCommand(ClipHandle handle, StartRequestTag requestTag,
+                                     bool groupChoke);
+
+  /// Prepare the loop-anchor transition a streaming source needs for a trim or loop change and
+  /// attach it to `cmd`. Non-streaming sources need none. Control thread only.
+  SessionGraphError attachLoopAnchor(ClipSourceRegistry::Entry& entry, TransportCommand& cmd,
+                                     int64_t programStart, bool loopEnabled);
+
   /// Process one detached FIFO batch from concurrent control producers.
   void processCommands();
 
   /// Count active voices for a given clip handle
-  /// @return Number of instances currently playing (0-MAX_VOICES_PER_CLIP)
+  /// @return Number of instances currently playing (0 up to the per-clip voice cap)
   size_t countActiveVoices(ClipHandle handle) const;
 
   /// ORP127 G1: Count active voices for a handle from the published snapshot.
@@ -508,9 +522,20 @@ private:
 
   /// ORP127 G5: Reset an existing voice back to its first programmed source
   /// window for an in-place restart (Restart commands and the mono voice
-  /// modes). Applies the broadcast-safe restart crossfade so the reset does not
-  /// click. Returns the restart position. Audio thread only.
-  int64_t restartVoiceInPlace(ActiveClip& clip);
+  /// modes). With `crossfade` it applies the broadcast-safe restart crossfade so
+  /// the reset does not click. Returns the restart position. Audio thread only.
+  int64_t restartVoiceInPlace(ActiveClip& clip, bool crossfade);
+
+  /// Restart `voice` in place as the newest start of its handle (mono voice
+  /// modes): restart, new request tag, ordinal and start sample, and `mode`.
+  /// Returns the voice identity. Audio thread only.
+  uint32_t retriggerVoice(ActiveClip& voice, VoiceMode mode, StartRequestTag tag, bool crossfade);
+
+  /// Length in frames of the stop fade a stopping voice follows. Audio thread only.
+  int64_t stopFadeSamples(const ActiveClip& clip) const noexcept;
+
+  /// Retire a voice: remove it and post its ClipStopped event. Audio thread only.
+  void retireVoice(const ActiveClip& voice);
 
   /// Remove a specific voice instance from active list (audio thread only)
   /// @param voiceId Specific voice instance to remove
@@ -583,7 +608,6 @@ private:
   SessionGraphError publishCommandNode(uint32_t index) noexcept;
   void cancelCommandNode(uint32_t index) noexcept;
   void detachPendingCommands() noexcept;
-  void releaseCommandNode(uint32_t index) noexcept;
   SessionGraphError postCommand(const TransportCommand& command);
   static void incrementIngressCounter(std::atomic<uint64_t>& counter) noexcept;
   class CommandReservation {
@@ -599,9 +623,6 @@ private:
     }
     CommandReservation(const CommandReservation&) = delete;
     CommandReservation& operator=(const CommandReservation&) = delete;
-    void disarm() noexcept {
-      m_armed = false;
-    }
     SessionGraphError publish() noexcept {
       const auto result = m_owner.publishCommandNode(m_index);
       // Publication may already have been consumed and recycled. Only local
@@ -848,9 +869,6 @@ private:
 
   // Control-side clip-source registry and its streaming-worker lifetime.
   ClipSourceRegistry m_sourceRegistry;
-
-  // Compile-time ceilings; each instance allocates only its configured shape.
-  static constexpr size_t MAX_BUFFER_FRAMES = 2048;
 
   // Per-voice interleaved decode buffers.
   std::vector<std::vector<float>> m_clipReadBuffers;

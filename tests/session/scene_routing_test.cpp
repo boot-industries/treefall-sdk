@@ -13,6 +13,7 @@
 #include <orpheus/session_graph.h>
 
 #include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -187,28 +188,7 @@ TEST_F(SceneRoutingTest, DanglingHistoricalSceneRejectsBeforePlaybackRoutingOrGr
 
   m_audioPath = orpheus::tests::support::UniqueTempPath("orpheus-scene-prevalidation", ".wav");
   const auto& path = m_audioPath;
-  {
-    std::ofstream file(path, std::ios::binary);
-    const uint32_t riff = 36 + 96000, fmt = 16, rate = 48000, bytes = 96000, data = 96000;
-    const uint16_t format = 1, channels = 1, align = 2, bits = 16;
-    auto write = [&file](const auto& value) {
-      file.write(reinterpret_cast<const char*>(&value), sizeof(value));
-    };
-    file.write("RIFF", 4);
-    write(riff);
-    file.write("WAVEfmt ", 8);
-    write(fmt);
-    write(format);
-    write(channels);
-    write(rate);
-    write(bytes);
-    write(align);
-    write(bits);
-    file.write("data", 4);
-    write(data);
-    const std::vector<int16_t> samples(48000, 8192);
-    file.write(reinterpret_cast<const char*>(samples.data()), 96000);
-  }
+  orpheus::tests::support::WriteConstantPcm16Wav(path, 48000, 1, 48000, 8192);
   ASSERT_EQ(m_transport->registerClipAudio(live, path.string()), SessionGraphError::OK);
   ASSERT_EQ(m_transport->startClip(live), SessionGraphError::OK);
   std::array<float, 64> left{}, right{};

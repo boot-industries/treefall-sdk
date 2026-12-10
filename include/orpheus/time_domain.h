@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// ORP134 G2: time-domain primitives.
+// Time-domain primitives.
 //
 // The sample count is CANONICAL (the SDK rule: "64-bit sample counts, never
 // float seconds"). Seconds, beats, and timecode are derived views computed on

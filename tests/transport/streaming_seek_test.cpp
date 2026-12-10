@@ -2,7 +2,9 @@
 // ORP168: rendered first-block streaming seek and command-prime transactions.
 
 #include "../support/rt_guard.hpp"
+#include "../support/transport_controller_test_access.hpp"
 #include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
 
 #include "audio_io/resampling_audio_file_reader.h"
 #include "transport/transport_controller.h"
@@ -226,125 +228,38 @@ public:
   }
 };
 
-class TransportControllerTestAccess {
-public:
-  static std::shared_ptr<StreamingClipSource> source(TransportController& transport,
-                                                     ClipHandle handle) {
-    std::lock_guard lock(transport.m_sourceRegistry.mutex());
-    return std::dynamic_pointer_cast<StreamingClipSource>(
-        transport.m_sourceRegistry.entries().at(handle).source);
-  }
-  static bool readSourceDemands(TransportController& transport, ClipHandle handle,
-                                StreamingClipSourceTestAccess::PublishedDemandSnapshot& snapshot) {
-    auto streaming = source(transport, handle);
-    if (streaming == nullptr) {
-      return false;
-    }
-    for (size_t attempt = 0; attempt < 32; ++attempt) {
-      if (StreamingClipSourceTestAccess::readPublishedDemands(*streaming, snapshot)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  static std::shared_ptr<IClipSource> playbackSource(TransportController& transport,
-                                                     ClipHandle handle) {
-    std::lock_guard lock(transport.m_sourceRegistry.mutex());
-    return transport.m_sourceRegistry.entries().at(handle).source;
-  }
-
-  static void replaceUnpreparedReader(TransportController& transport, ClipHandle handle,
-                                      std::shared_ptr<IAudioFileReader> reader,
-                                      const AudioFileMetadata& metadata) {
-    std::lock_guard lock(transport.m_sourceRegistry.mutex());
-    auto& entry = transport.m_sourceRegistry.entries().at(handle);
-    assert(!entry.source);
-    entry.reader = std::move(reader);
-    entry.metadata = metadata;
-    entry.trimOutSamples = metadata.duration_samples;
-  }
-
-  static void consumeCommands(TransportController& transport) {
-    transport.processCommands();
-  }
-
-  static SessionGraphError rejectPreparedLoopTransition(TransportController& transport,
-                                                        ClipHandle handle, int64_t trimIn,
-                                                        size_t& replacementIndex) {
-    std::lock_guard lock(transport.m_sourceRegistry.mutex());
-    const uint32_t index = transport.acquireCommandNode();
-    if (index == UINT32_MAX) {
-      return SessionGraphError::NotReady;
-    }
-    TransportController::CommandReservation reservation(transport, index);
-    auto& entry = transport.m_sourceRegistry.entries().at(handle);
-    auto* streaming = dynamic_cast<StreamingClipSource*>(entry.source.get());
-    if (streaming == nullptr || !entry.commandLifetime) {
-      return SessionGraphError::NotReady;
-    }
-    auto& command = transport.m_commandNodes[index].command;
-    command = TransportCommand{};
-    command.type = TransportCommand::Type::UpdateTrim;
-    command.handle = handle;
-    command.data.trim = {trimIn, entry.trimOutSamples};
-    command.sourceLifetime = entry.commandLifetime.get();
-    transport.m_sourceRegistry.retainSourceCommand(command.sourceLifetime);
-    const auto result =
-        streaming->prepareLoopAnchorTransition(trimIn, 1, true, command.loopAnchorTransition);
-    if (result != SessionGraphError::OK) {
-      return result;
-    }
-    command.loopAnchorSource = streaming;
-    replacementIndex =
-        static_cast<size_t>(std::countr_zero(command.loopAnchorTransition.replacementPageMask));
-    // Deliberately do not publish: production reservation cleanup owns rollback.
-    return SessionGraphError::OK;
-  }
-};
-
 } // namespace orpheus
 
 namespace {
+
+bool readSourceDemands(TransportController& transport, ClipHandle handle,
+                       StreamingClipSourceTestAccess::PublishedDemandSnapshot& snapshot) {
+  auto streaming = TransportControllerTestAccess::source(transport, handle);
+  if (streaming == nullptr) {
+    return false;
+  }
+  for (size_t attempt = 0; attempt < 32; ++attempt) {
+    if (StreamingClipSourceTestAccess::readPublishedDemands(*streaming, snapshot)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 constexpr std::array<float, 4> kMarkers = {-0.60f, -0.20f, 0.20f, 0.60f};
 
 std::string writePositionCodedWav(const std::filesystem::path& directory, const std::string& name,
                                   uint32_t sampleRate, uint16_t channels, int64_t seconds = 9) {
   const int64_t frames = static_cast<int64_t>(sampleRate) * seconds;
-  const std::filesystem::path path = directory / name;
-  std::ofstream file(path, std::ios::binary);
-  const uint32_t dataSize = static_cast<uint32_t>(frames * channels * sizeof(int16_t));
-  const uint32_t fileSize = 36 + dataSize;
-  const uint32_t fmtSize = 16;
-  const uint16_t audioFormat = 1;
-  const uint16_t blockAlign = channels * sizeof(int16_t);
-  const uint32_t byteRate = sampleRate * blockAlign;
-  const uint16_t bitsPerSample = 16;
-  file.write("RIFF", 4);
-  file.write(reinterpret_cast<const char*>(&fileSize), 4);
-  file.write("WAVE", 4);
-  file.write("fmt ", 4);
-  file.write(reinterpret_cast<const char*>(&fmtSize), 4);
-  file.write(reinterpret_cast<const char*>(&audioFormat), 2);
-  file.write(reinterpret_cast<const char*>(&channels), 2);
-  file.write(reinterpret_cast<const char*>(&sampleRate), 4);
-  file.write(reinterpret_cast<const char*>(&byteRate), 4);
-  file.write(reinterpret_cast<const char*>(&blockAlign), 2);
-  file.write(reinterpret_cast<const char*>(&bitsPerSample), 2);
-  file.write("data", 4);
-  file.write(reinterpret_cast<const char*>(&dataSize), 4);
-
   const int64_t halfSecondFrames = sampleRate / 2;
-  for (int64_t frame = 0; frame < frames; ++frame) {
-    const float marker = kMarkers[static_cast<size_t>((frame / halfSecondFrames) % 4)];
-    for (uint16_t channel = 0; channel < channels; ++channel) {
-      const float value = marker * static_cast<float>(channel + 1) / static_cast<float>(channels);
-      const int16_t sample = static_cast<int16_t>(std::lround(value * 32767.0f));
-      file.write(reinterpret_cast<const char*>(&sample), sizeof(sample));
-    }
-  }
-  return path.string();
+  return orpheus::tests::support::WritePcm16Wav(
+      directory / name, sampleRate, channels, static_cast<uint64_t>(frames),
+      [&](uint64_t frame, uint16_t channel) {
+        const float marker =
+            kMarkers[static_cast<size_t>((static_cast<int64_t>(frame) / halfSecondFrames) % 4)];
+        const float value = marker * static_cast<float>(channel + 1) / static_cast<float>(channels);
+        return static_cast<int16_t>(std::lround(value * 32767.0f));
+      });
 }
 
 class SeekCallback final : public ITransportCallback {
@@ -1536,8 +1451,7 @@ TEST_F(StreamingSeekMatrixTest,
   bool publishedOverlap = false;
   for (size_t attempt = 0; attempt < 8; ++attempt) {
     render();
-    if (TransportControllerTestAccess::readSourceDemands(transport, 1, snapshot) &&
-        snapshot.count == 2) {
+    if (readSourceDemands(transport, 1, snapshot) && snapshot.count == 2) {
       publishedOverlap = true;
       break;
     }
@@ -1563,7 +1477,7 @@ TEST_F(StreamingSeekMatrixTest,
   ASSERT_EQ(transport.panic(), SessionGraphError::OK);
   render();
   EXPECT_EQ(transport.getTotalActiveVoiceCount(), 0u);
-  ASSERT_TRUE(TransportControllerTestAccess::readSourceDemands(transport, 1, snapshot));
+  ASSERT_TRUE(readSourceDemands(transport, 1, snapshot));
   EXPECT_EQ(snapshot.count, 0u);
   transport.setCallback(nullptr);
 }
@@ -3603,35 +3517,11 @@ float rampSample(int64_t frame) {
 
 std::string writeFloatWav(const std::filesystem::path& directory, const std::string& name,
                           bool ramp) {
-  const std::filesystem::path path = directory / name;
-  std::ofstream file(path, std::ios::binary);
-  const uint32_t dataSize = static_cast<uint32_t>(kFloatWavFrames * sizeof(float));
-  const uint32_t fileSize = 36 + dataSize;
-  const uint32_t fmtSize = 16;
-  const uint16_t audioFormat = 3; // IEEE float
-  const uint16_t channels = 1;
-  const uint32_t sampleRate = 48000;
-  const uint16_t blockAlign = sizeof(float);
-  const uint32_t byteRate = sampleRate * blockAlign;
-  const uint16_t bitsPerSample = 32;
-  file.write("RIFF", 4);
-  file.write(reinterpret_cast<const char*>(&fileSize), 4);
-  file.write("WAVE", 4);
-  file.write("fmt ", 4);
-  file.write(reinterpret_cast<const char*>(&fmtSize), 4);
-  file.write(reinterpret_cast<const char*>(&audioFormat), 2);
-  file.write(reinterpret_cast<const char*>(&channels), 2);
-  file.write(reinterpret_cast<const char*>(&sampleRate), 4);
-  file.write(reinterpret_cast<const char*>(&byteRate), 4);
-  file.write(reinterpret_cast<const char*>(&blockAlign), 2);
-  file.write(reinterpret_cast<const char*>(&bitsPerSample), 2);
-  file.write("data", 4);
-  file.write(reinterpret_cast<const char*>(&dataSize), 4);
-  for (int64_t frame = 0; frame < kFloatWavFrames; ++frame) {
-    const float value = ramp ? rampSample(frame) : kDcLevel;
-    file.write(reinterpret_cast<const char*>(&value), sizeof(value));
-  }
-  return path.string();
+  return orpheus::tests::support::WriteFloat32Wav(
+      directory / name, 48000, 1, static_cast<uint64_t>(kFloatWavFrames),
+      [ramp](uint64_t frame, uint16_t) {
+        return ramp ? rampSample(static_cast<int64_t>(frame)) : kDcLevel;
+      });
 }
 
 struct FadeClipSetup {

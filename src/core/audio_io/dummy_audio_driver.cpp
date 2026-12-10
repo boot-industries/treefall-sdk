@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "dummy_audio_driver.h"
 
+#include "output_route.h"
+
 #include <orpheus/routing_matrix.h>
 
 #include <algorithm>
@@ -44,9 +46,8 @@ SessionGraphError DummyAudioDriver::initialize(const AudioDriverConfig& config) 
 }
 
 SessionGraphError DummyAudioDriver::initializeAudioOutput(const AudioOutputRouteRequest& request) {
-  if (request.output_channel_map.empty() || request.requested_sample_rate == 0 ||
-      request.requested_buffer_size == 0 || request.requested_buffer_size > 0xffffu ||
-      request.output_channel_map.size() > kRoutingMaxOutputs ||
+  auto config = detail::makeOutputOnlyConfig(request, kRoutingMaxOutputs);
+  if (!config.has_value() ||
       (!request.output_device_id.empty() && request.output_device_id != "dummy")) {
     return SessionGraphError::InvalidParameter;
   }
@@ -57,15 +58,7 @@ SessionGraphError DummyAudioDriver::initializeAudioOutput(const AudioOutputRoute
     }
     seen[channel] = true;
   }
-
-  AudioDriverConfig config;
-  config.sample_rate = request.requested_sample_rate;
-  config.buffer_size = static_cast<uint16_t>(request.requested_buffer_size);
-  config.num_inputs = 0;
-  config.num_outputs = static_cast<uint16_t>(request.output_channel_map.size());
-  config.output_device_id = request.output_device_id;
-  config.channel_map.output_channels = request.output_channel_map;
-  return initialize(config);
+  return initialize(*config);
 }
 
 SessionGraphError DummyAudioDriver::start(IAudioCallback* callback) {
@@ -165,10 +158,6 @@ AudioIoRouteState DummyAudioDriver::getAudioIoRouteState() const {
   return state;
 }
 
-AudioIoTelemetry DummyAudioDriver::getTelemetry() const noexcept {
-  return {0, AudioRouteRuntimeOutcome::Healthy};
-}
-
 AudioRouteCompatibility DummyAudioDriver::probeRoute(const AudioDriverConfig& config) const {
   AudioRouteCompatibility compatibility;
   compatibility.requested_sample_rate = config.sample_rate;
@@ -204,43 +193,17 @@ AudioRouteCompatibility DummyAudioDriver::probeRoute(const AudioDriverConfig& co
     return compatibility;
   }
 
-  const auto resolve_map = [](const std::vector<uint16_t>& requested, uint16_t logical_count,
-                              size_t channel_limit, std::vector<uint16_t>& resolved) {
-    if (logical_count > channel_limit) {
-      return false;
-    }
-    if (requested.empty()) {
-      resolved.resize(logical_count);
-      for (uint16_t channel = 0; channel < logical_count; ++channel) {
-        resolved[channel] = channel;
-      }
-      return true;
-    }
-    if (requested.size() != logical_count) {
-      return false;
-    }
-    resolved.clear();
-    resolved.reserve(requested.size());
-    for (const uint16_t channel : requested) {
-      if (channel >= channel_limit ||
-          std::find(resolved.begin(), resolved.end(), channel) != resolved.end()) {
-        return false;
-      }
-      resolved.push_back(channel);
-    }
-    return true;
-  };
-
   std::vector<uint16_t> resolved_output;
-  if (!resolve_map(config.channel_map.output_channels, config.num_outputs, kRoutingMaxOutputs,
-                   resolved_output)) {
+  if (!detail::resolveChannelMap(config.channel_map.output_channels, config.num_outputs,
+                                 kRoutingMaxOutputs, resolved_output)) {
     compatibility.status = AudioRouteCompatibilityStatus::InvalidChannelMap;
     compatibility.detail = "map:output";
     return compatibility;
   }
   if (config.num_inputs > 0) {
     std::vector<uint16_t> resolved_input;
-    if (!resolve_map(config.channel_map.input_channels, config.num_inputs, 32, resolved_input)) {
+    if (!detail::resolveChannelMap(config.channel_map.input_channels, config.num_inputs, 32,
+                                   resolved_input)) {
       compatibility.status = AudioRouteCompatibilityStatus::InvalidChannelMap;
       compatibility.detail = "map:input";
       return compatibility;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #ifdef _WIN32
 
+#include "driver_manager_testing.h"
 #include "wasapi_endpoint_monitor.h"
 #include "wasapi_monitor_test_support.h"
 #include "wasapi_text.h"
@@ -22,12 +23,6 @@
 #include <vector>
 
 namespace orpheus {
-namespace detail {
-std::unique_ptr<IAudioDriverManager> createAudioDriverManagerForTesting(
-    std::function<std::unique_ptr<IAudioDriver>(const std::string&)> factory,
-    std::function<std::unique_ptr<WasapiEndpointMonitor>()> endpoint_monitor_factory);
-} // namespace detail
-
 namespace {
 
 using namespace std::chrono_literals;

@@ -7,7 +7,7 @@ carries no dates. Supported platforms and backends are defined by
 [`docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md); released changes are in
 [`CHANGELOG.md`](CHANGELOG.md).
 
-## Delivered (through 0.9.3)
+## Delivered (through 0.9.6)
 
 - Host-neutral core: session graph, transport, routing matrix, prepared and
   streaming clip sources, analysis, audio-file read and write.

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "coreaudio_route_resolver.h"
 
+#include "../../../core/audio_io/output_route.h"
+#include "coreaudio_property_api.h"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -46,8 +49,7 @@ public:
   CoreAudioRouteQueryResult<ResolvedCoreAudioEndpoint> resolveDefault(bool output) const override {
     const AudioObjectPropertySelector selector = output ? kAudioHardwarePropertyDefaultOutputDevice
                                                         : kAudioHardwarePropertyDefaultInputDevice;
-    const AudioObjectPropertyAddress address = {selector, kAudioObjectPropertyScopeGlobal,
-                                                kAudioObjectPropertyElementMain};
+    const AudioObjectPropertyAddress address = propertyAddress(selector);
     AudioDeviceID device_id = 0;
     UInt32 data_size = sizeof(device_id);
     const OSStatus status = AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0,
@@ -83,9 +85,7 @@ public:
       return result;
     }
 
-    const AudioObjectPropertyAddress address = {kAudioHardwarePropertyDevices,
-                                                kAudioObjectPropertyScopeGlobal,
-                                                kAudioObjectPropertyElementMain};
+    const AudioObjectPropertyAddress address = propertyAddress(kAudioHardwarePropertyDevices);
     UInt32 data_size = 0;
     OSStatus status =
         AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &address, 0, nullptr, &data_size);
@@ -142,32 +142,13 @@ public:
     if (device_id == 0) {
       return missingQueryResult<uint32_t>();
     }
-    const AudioObjectPropertyAddress address = {kAudioDevicePropertyStreamConfiguration, scope,
-                                                kAudioObjectPropertyElementMain};
-    UInt32 data_size = 0;
-    OSStatus status = AudioObjectGetPropertyDataSize(device_id, &address, 0, nullptr, &data_size);
+    CoreAudioPropertyApi property_api;
+    uint32_t channels = 0;
+    const OSStatus status = readStreamChannelCount(property_api, device_id, scope, channels);
     if (status != noErr) {
       return queryResultForStatus<uint32_t>(status);
     }
-    if (data_size < sizeof(AudioBufferList)) {
-      return queryResultForStatus<uint32_t>(kAudioHardwareBadPropertySizeError);
-    }
-
-    std::vector<uint8_t> storage(data_size);
-    auto* buffers = reinterpret_cast<AudioBufferList*>(storage.data());
-    status = AudioObjectGetPropertyData(device_id, &address, 0, nullptr, &data_size, buffers);
-    if (status != noErr) {
-      return queryResultForStatus<uint32_t>(status);
-    }
-
-    uint64_t channels = 0;
-    for (UInt32 index = 0; index < buffers->mNumberBuffers; ++index) {
-      channels += buffers->mBuffers[index].mNumberChannels;
-    }
-    if (channels > std::numeric_limits<uint32_t>::max()) {
-      return queryResultForStatus<uint32_t>(kAudioHardwareBadPropertySizeError);
-    }
-    return successQueryResult(static_cast<uint32_t>(channels));
+    return successQueryResult(channels);
   }
 
   CoreAudioRouteQueryResult<std::vector<CoreAudioEndpointRange>>
@@ -175,9 +156,8 @@ public:
     if (device_id == 0) {
       return missingQueryResult<std::vector<CoreAudioEndpointRange>>();
     }
-    const AudioObjectPropertyAddress address = {kAudioDevicePropertyAvailableNominalSampleRates,
-                                                kAudioObjectPropertyScopeGlobal,
-                                                kAudioObjectPropertyElementMain};
+    const AudioObjectPropertyAddress address =
+        propertyAddress(kAudioDevicePropertyAvailableNominalSampleRates);
     UInt32 data_size = 0;
     OSStatus status = AudioObjectGetPropertyDataSize(device_id, &address, 0, nullptr, &data_size);
     if (status != noErr) {
@@ -210,9 +190,8 @@ public:
     if (device_id == 0) {
       return missingQueryResult<double>();
     }
-    const AudioObjectPropertyAddress address = {kAudioDevicePropertyNominalSampleRate,
-                                                kAudioObjectPropertyScopeGlobal,
-                                                kAudioObjectPropertyElementMain};
+    const AudioObjectPropertyAddress address =
+        propertyAddress(kAudioDevicePropertyNominalSampleRate);
     Float64 value = 0.0;
     UInt32 data_size = sizeof(value);
     const OSStatus status =
@@ -227,9 +206,8 @@ public:
     if (device_id == 0) {
       return missingQueryResult<bool>();
     }
-    const AudioObjectPropertyAddress address = {kAudioDevicePropertyDeviceIsRunningSomewhere,
-                                                kAudioObjectPropertyScopeGlobal,
-                                                kAudioObjectPropertyElementMain};
+    const AudioObjectPropertyAddress address =
+        propertyAddress(kAudioDevicePropertyDeviceIsRunningSomewhere);
     UInt32 value = 0;
     UInt32 data_size = sizeof(value);
     const OSStatus status =
@@ -243,9 +221,7 @@ public:
     if (device_id == 0) {
       return missingQueryResult<uint32_t>();
     }
-    const AudioObjectPropertyAddress address = {kAudioDevicePropertyTransportType,
-                                                kAudioObjectPropertyScopeGlobal,
-                                                kAudioObjectPropertyElementMain};
+    const AudioObjectPropertyAddress address = propertyAddress(kAudioDevicePropertyTransportType);
     UInt32 value = 0;
     UInt32 data_size = sizeof(value);
     const OSStatus status =
@@ -261,9 +237,7 @@ public:
     if (device_id == 0) {
       return missingQueryResult<std::vector<AudioDeviceID>>();
     }
-    const AudioObjectPropertyAddress address = {kAudioDevicePropertyRelatedDevices,
-                                                kAudioObjectPropertyScopeGlobal,
-                                                kAudioObjectPropertyElementMain};
+    const AudioObjectPropertyAddress address = propertyAddress(kAudioDevicePropertyRelatedDevices);
     UInt32 data_size = 0;
     OSStatus status = AudioObjectGetPropertyDataSize(device_id, &address, 0, nullptr, &data_size);
     if (status != noErr) {
@@ -299,20 +273,14 @@ public:
     if (device_id == 0) {
       return missingQueryResult<bool>();
     }
-    const AudioObjectPropertyAddress address = {kAudioDevicePropertyNominalSampleRate,
-                                                kAudioObjectPropertyScopeGlobal,
-                                                kAudioObjectPropertyElementMain};
+    const AudioObjectPropertyAddress address =
+        propertyAddress(kAudioDevicePropertyNominalSampleRate);
     Boolean settable = 0;
     const OSStatus status = AudioObjectIsPropertySettable(device_id, &address, &settable);
     if (status != noErr) {
       return queryResultForStatus<bool>(status);
     }
     return successQueryResult(settable != 0);
-  }
-
-  CoreAudioRouteQueryResult<uint32_t>
-  physicalChannelCount(AudioDeviceID device_id, AudioObjectPropertyScope scope) const override {
-    return channelCount(device_id, scope);
   }
 
 private:
@@ -322,8 +290,8 @@ private:
     if (device_id == 0) {
       return missingQueryResult<CoreAudioStreamFormat>();
     }
-    const AudioObjectPropertyAddress streams_address = {kAudioDevicePropertyStreams, scope,
-                                                        kAudioObjectPropertyElementMain};
+    const AudioObjectPropertyAddress streams_address =
+        propertyAddress(kAudioDevicePropertyStreams, scope);
     UInt32 data_size = 0;
     OSStatus status =
         AudioObjectGetPropertyDataSize(device_id, &streams_address, 0, nullptr, &data_size);
@@ -344,8 +312,7 @@ private:
                              : queryResultForStatus<CoreAudioStreamFormat>(status);
     }
 
-    const AudioObjectPropertyAddress format_address = {selector, kAudioObjectPropertyScopeGlobal,
-                                                       kAudioObjectPropertyElementMain};
+    const AudioObjectPropertyAddress format_address = propertyAddress(selector);
     AudioStreamBasicDescription asbd{};
     UInt32 format_size = sizeof(asbd);
     status = AudioObjectGetPropertyData(streams.front(), &format_address, 0, nullptr, &format_size,
@@ -367,9 +334,7 @@ private:
   }
 
   CoreAudioRouteQueryResult<std::string> readDeviceUID(AudioDeviceID device_id) const {
-    const AudioObjectPropertyAddress address = {kAudioDevicePropertyDeviceUID,
-                                                kAudioObjectPropertyScopeGlobal,
-                                                kAudioObjectPropertyElementMain};
+    const AudioObjectPropertyAddress address = propertyAddress(kAudioDevicePropertyDeviceUID);
     CFStringRef uid = nullptr;
     UInt32 data_size = sizeof(uid);
     const OSStatus status =
@@ -473,31 +438,7 @@ bool requestsExplicitStereoMap(const AudioDriverConfig& config) {
 
 bool resolveCoreAudioChannelMap(const std::vector<uint16_t>& requested, uint16_t logical_count,
                                 uint32_t physical_count, std::vector<uint16_t>& resolved) {
-  resolved.clear();
-  if (logical_count > physical_count) {
-    return false;
-  }
-  if (requested.empty()) {
-    resolved.resize(logical_count);
-    for (uint16_t channel = 0; channel < logical_count; ++channel) {
-      resolved[channel] = channel;
-    }
-    return true;
-  }
-  if (requested.size() != logical_count) {
-    return false;
-  }
-
-  resolved.reserve(requested.size());
-  for (const uint16_t channel : requested) {
-    if (channel >= physical_count ||
-        std::find(resolved.begin(), resolved.end(), channel) != resolved.end()) {
-      resolved.clear();
-      return false;
-    }
-    resolved.push_back(channel);
-  }
-  return true;
+  return detail::resolveChannelMap(requested, logical_count, physical_count, resolved);
 }
 
 CoreAudioRouteResolver::CoreAudioRouteResolver(std::shared_ptr<const ICoreAudioRouteQuery> query)
@@ -546,8 +487,8 @@ ResolvedCoreAudioRoute CoreAudioRouteResolver::resolve(const AudioDriverConfig& 
       setFailure(route, unavailableStatus(output), "resolve", output);
       return false;
     }
-    const auto channels = query_->physicalChannelCount(resolved.value.device_id,
-                                                       output ? kAudioObjectPropertyScopeOutput
+    const auto channels =
+        query_->channelCount(resolved.value.device_id, output ? kAudioObjectPropertyScopeOutput
                                                               : kAudioObjectPropertyScopeInput);
     if (setQueryFailure(route, channels.status, "channels", output)) {
       return false;

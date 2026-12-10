@@ -11,7 +11,7 @@
 
 namespace orpheus {
 
-/// Sample encoding for written audio files (ORP134 G5 / FTR007).
+/// Sample encoding for written audio files.
 enum class AudioSampleFormat : uint8_t {
   Int16 = 0,  ///< 16-bit signed PCM
   Int24 = 1,  ///< 24-bit signed PCM
@@ -26,7 +26,7 @@ struct AudioFileWriterConfig {
   AudioSampleFormat sample_format = AudioSampleFormat::Float32; ///< Sample encoding
 };
 
-/// Audio file writer interface (ORP134 G5 — requested by FourTrack as FTR007).
+/// Audio file writer interface (requested by a recording host).
 ///
 /// Mirrors IAudioFileReader's shape and error model: open/write/close with
 /// Result<> returns. Streams interleaved float32 frames to disk, encoding to
@@ -37,7 +37,7 @@ struct AudioFileWriterConfig {
 /// - writeSamples(): background thread only — writing performs blocking file
 ///   I/O and must NEVER be called from an audio callback. Real-time capture
 ///   feeds a lock-free ring buffer that a background writer thread drains
-///   into this interface (see the ORP134 G7 recorder primitives).
+///   into this interface (see the recorder primitives in audio_input.h).
 /// - getFramesWritten(), isOpen(): thread-safe queries
 ///
 /// Format support (libsndfile-backed):

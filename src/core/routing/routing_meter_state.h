@@ -109,6 +109,9 @@ public:
   /// Convert a linear amplitude to the published decibel value.
   static float linearToDb(float linear) noexcept;
 
+  /// Build the published meter from linear levels and a clip count.
+  static AudioMeter makeMeter(float peak_linear, float rms_linear, uint32_t clip_count) noexcept;
+
 private:
   // Master meter.
   std::atomic<float> m_master_peak{0.0f};

@@ -10,6 +10,7 @@
 
 #include "../../src/core/transport/transport_controller.h"
 #include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -22,53 +23,13 @@
 
 using namespace orpheus;
 
-namespace {
-
-std::string writeConstantWav(const std::filesystem::path& path, float durationSeconds,
-                             uint32_t sampleRate = 48000) {
-  const uint16_t numChannels = 2;
-  const int64_t numFrames = static_cast<int64_t>(durationSeconds * sampleRate);
-  const int16_t kConst = 30000;
-
-  std::ofstream file(path, std::ios::binary);
-  const uint32_t dataSize = static_cast<uint32_t>(numFrames * numChannels * sizeof(int16_t));
-  const uint32_t fileSize = 36 + dataSize;
-  const uint32_t fmtSize = 16;
-  const uint16_t audioFormat = 1;
-  const uint16_t blockAlign = numChannels * 2;
-  const uint32_t byteRate = sampleRate * blockAlign;
-  const uint16_t bitsPerSample = 16;
-
-  file.write("RIFF", 4);
-  file.write(reinterpret_cast<const char*>(&fileSize), 4);
-  file.write("WAVE", 4);
-  file.write("fmt ", 4);
-  file.write(reinterpret_cast<const char*>(&fmtSize), 4);
-  file.write(reinterpret_cast<const char*>(&audioFormat), 2);
-  file.write(reinterpret_cast<const char*>(&numChannels), 2);
-  file.write(reinterpret_cast<const char*>(&sampleRate), 4);
-  file.write(reinterpret_cast<const char*>(&byteRate), 4);
-  file.write(reinterpret_cast<const char*>(&blockAlign), 2);
-  file.write(reinterpret_cast<const char*>(&bitsPerSample), 2);
-  file.write("data", 4);
-  file.write(reinterpret_cast<const char*>(&dataSize), 4);
-  for (int64_t i = 0; i < numFrames; ++i) {
-    file.write(reinterpret_cast<const char*>(&kConst), 2);
-    file.write(reinterpret_cast<const char*>(&kConst), 2);
-  }
-  file.close();
-  return path.string();
-}
-
-} // namespace
-
 class ClipGainSmoothingTest : public ::testing::Test {
 protected:
   void SetUp() override {
     m_transport = std::make_unique<TransportController>(
         nullptr, TransportConfig{.sampleRate = static_cast<uint32_t>(kSampleRate)});
     m_path = orpheus::tests::support::UniqueTempPath("orp127_gain_smooth", ".wav").string();
-    writeConstantWav(m_path, 2.0f, kSampleRate);
+    orpheus::tests::support::WriteConstantPcm16Wav(m_path, kSampleRate, 2, 2 * kSampleRate, 30000);
   }
   void TearDown() override {
     m_transport.reset();

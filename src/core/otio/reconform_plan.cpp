@@ -239,13 +239,4 @@ void SaveReconformPlanToFile(const ReconformPlan& plan, const std::string& path)
   }
 }
 
-ReconformPlan ImportTimelineReconformPlan(std::string_view /*otio_json_text*/) {
-  return {};
-}
-
-ReconformPlan DiffReconformTimelines(std::string_view /*reference_otio*/,
-                                     std::string_view /*revised_otio*/) {
-  return {};
-}
-
 } // namespace orpheus::core::otio

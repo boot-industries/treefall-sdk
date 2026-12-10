@@ -57,10 +57,9 @@ TEST(JsonMinhostBridgeTests, RangeBarConversionRejectsUnsignedOverflow) {
   minhost::SessionContext context;
   context.range_start_beats = 0.0;
   context.range_end_beats = 4.0 * 0x1p32;
-  minhost::TimelineRange range;
-  EXPECT_THROW(minhost::ComputeBarsFromRange(context, range), std::invalid_argument);
+  EXPECT_THROW(minhost::ComputeBarsFromRange(context), std::invalid_argument);
   context.range_end_beats = 4.0 * (0x1p32 - 1.0);
-  EXPECT_EQ(minhost::ComputeBarsFromRange(context, range), UINT32_MAX);
+  EXPECT_EQ(minhost::ComputeBarsFromRange(context), UINT32_MAX);
 }
 
 TEST(JsonMinhostBridgeTests, ParseUint32RejectsOutOfRangeSignedAndDecoratedText) {

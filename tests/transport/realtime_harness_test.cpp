@@ -21,9 +21,11 @@
 // (voice_state_tsan_test + this file built under -fsanitize=thread); a
 // dlsym-interpose lock detector would fight the sanitizers' own interceptors.
 
+#include "../support/recording_transport_callback.hpp"
 #include "../support/rt_guard.hpp"
 #include "../support/sanitizer_guard.hpp"
 #include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
 
 #include "../../src/core/routing/gain_smoother.h"
 #include "../../src/core/routing/routing_matrix.h"
@@ -53,12 +55,6 @@
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
-#endif
-
-// MSVC's <cmath> does not define M_PI without _USE_MATH_DEFINES; guard it so
-// the Windows build resolves the constant. Matches the codebase's M_PI_2 guard.
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
 #endif
 
 using namespace orpheus;
@@ -97,48 +93,14 @@ double currentThreadCpuMicros() noexcept {
 }
 #endif
 
-// Minimal WAV writer; optional exact topology parameters preserve existing callers.
+// Sine WAV fixture; optional exact topology parameters preserve existing callers.
 std::string writeSineWav(const std::filesystem::path& dir, const std::string& name, float freq,
                          float durationSeconds, uint32_t sampleRate = kSampleRate,
                          uint16_t numChannels = 2, int64_t exactFrames = -1) {
-  const int64_t numFrames =
-      exactFrames >= 0 ? exactFrames : static_cast<int64_t>(durationSeconds * sampleRate);
-
-  std::string filepath = (dir / name).string();
-  std::ofstream file(filepath, std::ios::binary);
-
-  const uint32_t dataSize = static_cast<uint32_t>(numFrames * numChannels * sizeof(int16_t));
-  const uint32_t fileSize = 36 + dataSize;
-  const uint32_t fmtSize = 16;
-  const uint16_t audioFormat = 1; // PCM
-  const uint16_t blockAlign = numChannels * 2;
-  const uint32_t byteRate = sampleRate * blockAlign;
-  const uint16_t bitsPerSample = 16;
-
-  file.write("RIFF", 4);
-  file.write(reinterpret_cast<const char*>(&fileSize), 4);
-  file.write("WAVE", 4);
-  file.write("fmt ", 4);
-  file.write(reinterpret_cast<const char*>(&fmtSize), 4);
-  file.write(reinterpret_cast<const char*>(&audioFormat), 2);
-  file.write(reinterpret_cast<const char*>(&numChannels), 2);
-  file.write(reinterpret_cast<const char*>(&sampleRate), 4);
-  file.write(reinterpret_cast<const char*>(&byteRate), 4);
-  file.write(reinterpret_cast<const char*>(&blockAlign), 2);
-  file.write(reinterpret_cast<const char*>(&bitsPerSample), 2);
-  file.write("data", 4);
-  file.write(reinterpret_cast<const char*>(&dataSize), 4);
-
-  for (int64_t i = 0; i < numFrames; ++i) {
-    float s = 0.3f * std::sin(2.0f * static_cast<float>(M_PI) * freq * static_cast<float>(i) /
-                              static_cast<float>(sampleRate));
-    int16_t v = static_cast<int16_t>(s * 32767.0f);
-    for (uint16_t channel = 0; channel < numChannels; ++channel) {
-      file.write(reinterpret_cast<const char*>(&v), 2);
-    }
-  }
-  file.close();
-  return filepath;
+  const auto numFrames = static_cast<uint64_t>(
+      exactFrames >= 0 ? exactFrames : static_cast<int64_t>(durationSeconds * sampleRate));
+  return orpheus::tests::support::WriteSinePcm16Wav(dir / name, sampleRate, numChannels, numFrames,
+                                                    freq);
 }
 
 class RealtimeHarnessTest : public ::testing::Test {
@@ -490,26 +452,7 @@ TEST_F(RealtimeHarnessTest, ConcurrentIngressAt96k64DoesNoIo) {
 
 namespace {
 
-// Counts underrun events and remembers whether any samples were audible.
-class UnderrunCountingCallback : public ITransportCallback {
-public:
-  std::atomic<int> underruns{0};
-  std::atomic<int> firstStarts{0};
-  std::atomic<int> refireStarts{0};
-  void onClipStarted(ClipHandle, orpheus::StartRequestTag requestTag, uint32_t,
-                     TransportPosition) override {
-    if (requestTag == 1) {
-      firstStarts.fetch_add(1, std::memory_order_relaxed);
-    } else if (requestTag == 2) {
-      refireStarts.fetch_add(1, std::memory_order_relaxed);
-    }
-  }
-  void onClipStopped(ClipHandle, orpheus::StartRequestTag, uint32_t, TransportPosition) override {}
-  void onClipLooped(ClipHandle, orpheus::StartRequestTag, uint32_t, TransportPosition) override {}
-  void onBufferUnderrun(TransportPosition) override {
-    underruns.fetch_add(1, std::memory_order_relaxed);
-  }
-};
+using UnderrunCountingCallback = orpheus::tests::support::StartTagCountingCallback;
 
 bool bufferHasSignal(const std::vector<float>& left) {
   for (float sample : left) {
@@ -944,8 +887,10 @@ TEST_F(RealtimeHarnessTest, MaxTopologySamplePeakAndTruePeakMeetDeadline) {
                 << " us\n";
       EXPECT_LT(cpuMaximum, budget)
           << label << " maximum thread CPU exceeded the 512-frame/48 kHz callback budget";
-      EXPECT_LT(p99, budget) << label
-                             << " wall-clock p99 exceeded the 512-frame/48 kHz callback budget";
+      if (orpheus::test::wallClockDeadlinesEnabled()) {
+        EXPECT_LT(p99, budget) << label
+                               << " wall-clock p99 exceeded the 512-frame/48 kHz callback budget";
+      }
 #else
       EXPECT_LT(maximum, budget) << label << " exceeded the 512-frame/48 kHz callback budget";
 #endif

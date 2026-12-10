@@ -50,6 +50,49 @@ void fillRamp(GainSmoother& smoother, GainSmoother::RampState& state, float* dst
     dst[frame] = sanitizeSample(smoother.next(state));
   }
 }
+
+struct BufferMeasurement {
+  float peak;
+  float rms;
+  bool clipped;
+  bool anyNonZero;
+};
+
+// Sanitizes `buffer` in place and measures it. The peak is the sample peak, or the true-peak
+// estimate when `true_peak` is given and the block holds a non-zero sample.
+BufferMeasurement measureBuffer(float* buffer, uint32_t num_frames,
+                                TruePeakMeter* true_peak) noexcept {
+  BufferMeasurement m{0.0f, 0.0f, false, false};
+  double sumSquares = 0.0;
+  for (uint32_t frame = 0; frame < num_frames; ++frame) {
+    const float sample = sanitizeSample(buffer[frame]);
+    buffer[frame] = sample;
+    const float magnitude = std::abs(sample);
+    m.clipped = m.clipped || magnitude >= 1.0f;
+    m.anyNonZero = m.anyNonZero || sample != 0.0f;
+    sumSquares += static_cast<double>(sample) * sample;
+    m.peak = std::max(m.peak, magnitude);
+  }
+  if (true_peak != nullptr && m.anyNonZero) {
+    m.peak = 0.0f;
+    for (uint32_t frame = 0; frame < num_frames; ++frame) {
+      m.peak = std::max(m.peak, true_peak->process(buffer[frame]));
+    }
+  }
+  m.rms =
+      sanitizeSample(static_cast<float>(std::sqrt(sumSquares / static_cast<double>(num_frames))));
+  return m;
+}
+
+// The control fields published together under the group-control sequence. The caller owns the
+// sequence reads around this.
+void loadGroupControlFields(const GroupState& group, RoutingGroupControlState& state) noexcept {
+  state.gain_db = group.configured_gain_db.load(std::memory_order_relaxed);
+  state.output_start = group.output_start.load(std::memory_order_relaxed);
+  state.output_width = group.output_width.load(std::memory_order_relaxed);
+  state.configured_mute = group.mute.load(std::memory_order_relaxed);
+  state.configured_solo = group.solo.load(std::memory_order_relaxed);
+}
 } // namespace
 
 // ============================================================================
@@ -625,13 +668,8 @@ RoutingControlSnapshot RoutingMatrix::getRoutingControlSnapshot() const noexcept
         static_cast<RoutingGroupIndex>(std::min<size_t>(m_groups.size(), kRoutingControlMaxGroups));
     const bool groupSoloActive = m_group_solo_active.load(std::memory_order_relaxed);
     for (RoutingGroupIndex index = 0; index < snapshot.group_count; ++index) {
-      const auto& group = m_groups[index];
       auto& state = snapshot.groups[index];
-      state.gain_db = group.configured_gain_db.load(std::memory_order_relaxed);
-      state.output_start = group.output_start.load(std::memory_order_relaxed);
-      state.output_width = group.output_width.load(std::memory_order_relaxed);
-      state.configured_mute = group.mute.load(std::memory_order_relaxed);
-      state.configured_solo = group.solo.load(std::memory_order_relaxed);
+      loadGroupControlFields(m_groups[index], state);
       state.effective_mute = state.configured_mute || (groupSoloActive && !state.configured_solo);
     }
 
@@ -800,13 +838,7 @@ void RoutingMatrix::refreshRenderGroupControls() noexcept {
 
   std::array<RoutingGroupControlState, kRoutingControlMaxGroups> controls{};
   for (RoutingGroupIndex index = 0; index < m_groups.size(); ++index) {
-    const auto& group = m_groups[index];
-    auto& state = controls[index];
-    state.gain_db = group.configured_gain_db.load(std::memory_order_relaxed);
-    state.output_start = group.output_start.load(std::memory_order_relaxed);
-    state.output_width = group.output_width.load(std::memory_order_relaxed);
-    state.configured_mute = group.mute.load(std::memory_order_relaxed);
-    state.configured_solo = group.solo.load(std::memory_order_relaxed);
+    loadGroupControlFields(m_groups[index], controls[index]);
   }
   const uint64_t geometryGeneration = m_group_geometry_generation.load(std::memory_order_relaxed);
 
@@ -842,16 +874,10 @@ AudioMeter RoutingMatrix::getChannelMeter(RoutingChannelIndex channel_index) con
     return meter;
   }
 
-  float peak = m_channels[channel_index].peak_level.load(std::memory_order_acquire);
-  float rms = m_channels[channel_index].rms_level.load(std::memory_order_acquire);
-  uint32_t clip_count = m_channels[channel_index].clip_count.load(std::memory_order_acquire);
-
-  meter.peak_db = linearToDb(peak);
-  meter.rms_db = linearToDb(rms);
-  meter.clipping = (clip_count > 0);
-  meter.clip_count = clip_count;
-
-  return meter;
+  const auto& channel = m_channels[channel_index];
+  return RoutingMeterState::makeMeter(channel.peak_level.load(std::memory_order_acquire),
+                                      channel.rms_level.load(std::memory_order_acquire),
+                                      channel.clip_count.load(std::memory_order_acquire));
 }
 
 AudioMeter RoutingMatrix::getGroupMeter(RoutingGroupIndex group_index) const {
@@ -861,16 +887,10 @@ AudioMeter RoutingMatrix::getGroupMeter(RoutingGroupIndex group_index) const {
     return meter;
   }
 
-  float peak = m_groups[group_index].peak_level.load(std::memory_order_acquire);
-  float rms = m_groups[group_index].rms_level.load(std::memory_order_acquire);
-  uint32_t clip_count = m_groups[group_index].clip_count.load(std::memory_order_acquire);
-
-  meter.peak_db = linearToDb(peak);
-  meter.rms_db = linearToDb(rms);
-  meter.clipping = (clip_count > 0);
-  meter.clip_count = clip_count;
-
-  return meter;
+  const auto& group = m_groups[group_index];
+  return RoutingMeterState::makeMeter(group.peak_level.load(std::memory_order_acquire),
+                                      group.rms_level.load(std::memory_order_acquire),
+                                      group.clip_count.load(std::memory_order_acquire));
 }
 
 AudioMeter RoutingMatrix::getOutputMeter(RoutingOutputIndex output_index) const {
@@ -929,8 +949,8 @@ void RoutingMatrix::copyGroupOutputMeterSnapshot(
     const uint16_t laneCount = std::min<uint16_t>(frame.logical_lane_count, kRoutingMaxOutputs);
     for (uint16_t lane = 0; lane < laneCount; ++lane) {
       auto& meter = frame.lane_meters[lane];
-      meter.peak_db = linearToDb(meter.peak_db);
-      meter.rms_db = linearToDb(meter.rms_db);
+      meter.peak_db = RoutingMeterState::linearToDb(meter.peak_db);
+      meter.rms_db = RoutingMeterState::linearToDb(meter.rms_db);
       meter.clipping = meter.clip_count > 0;
     }
   }
@@ -971,7 +991,7 @@ RoutingSnapshot RoutingMatrix::saveSnapshot(const std::string& name,
   }
 
   // Save master state
-  snapshot.master_gain_db = linearToDb(m_master_gain_smoother->getCurrent());
+  snapshot.master_gain_db = RoutingMeterState::linearToDb(m_master_gain_smoother->getCurrent());
   snapshot.master_mute = m_master_mute.load(std::memory_order_acquire);
 
   return snapshot;
@@ -1481,40 +1501,24 @@ SessionGraphError RoutingMatrix::processRoutingBlock(const float* const* channel
           continue;
         }
 
-        float peak = 0.0f;
-        double sumSquares = 0.0;
-        bool anyNonZero = false;
-        bool clipped = false;
         const bool truePeakMode = (config.metering_mode == MeteringMode::TruePeak);
         if (truePeakMode && num_frames > 0u) {
           laneTruePeakDirty |= uint64_t{1} << lane;
         }
-        for (uint32_t frame = 0; frame < num_frames; ++frame) {
-          const float sample = sanitize(group_buffer.channels[lane][frame]);
-          group_buffer.channels[lane][frame] = sample;
-          const float magnitude = std::abs(sample);
-          clipped = clipped || magnitude >= 1.0f;
-          anyNonZero = anyNonZero || sample != 0.0f;
-          sumSquares += static_cast<double>(sample) * sample;
-          if (truePeakMode) {
-            peak = std::max(peak, group.lane_true_peak_meters[lane].process(sample));
-          } else {
-            peak = std::max(peak, magnitude);
-          }
-        }
+        TruePeakMeter* const truePeak = truePeakMode ? &group.lane_true_peak_meters[lane] : nullptr;
+        const BufferMeasurement m =
+            measureBuffer(group_buffer.channels[lane].data(), num_frames, truePeak);
 
-        if (!anyNonZero || muted) {
+        if (!m.anyNonZero || muted) {
           resetLaneTruePeak(lane);
-          peak = 0.0f;
         } else if (!truePeakMode) {
           resetLaneTruePeak(lane);
         }
 
-        lanePeak.store(sanitize(peak), std::memory_order_relaxed);
-        laneRms.store(
-            sanitize(static_cast<float>(std::sqrt(sumSquares / static_cast<double>(num_frames)))),
-            std::memory_order_relaxed);
-        if (clipped) {
+        lanePeak.store(sanitize((muted || !m.anyNonZero) ? 0.0f : m.peak),
+                       std::memory_order_relaxed);
+        laneRms.store(m.rms, std::memory_order_relaxed);
+        if (m.clipped) {
           group.lane_clip_count[lane].fetch_add(1, std::memory_order_relaxed);
         }
       }
@@ -1586,44 +1590,22 @@ SessionGraphError RoutingMatrix::processRoutingBlock(const float* const* channel
 
   auto& output_true_peak_meters = m_meter_state.outputTruePeakMeters();
   for (RoutingOutputIndex output = 0; output < kRoutingMaxOutputs; ++output) {
-    if (!config.enable_metering || output >= config.num_outputs) {
-      m_meter_state.publishOutputPeak(output, 0.0f);
-      m_meter_state.publishOutputRms(output, 0.0f);
-      output_true_peak_meters[output].reset();
-      continue;
-    }
-    if ((occupied_output_mask & (uint64_t{1} << output)) == 0) {
+    if (!config.enable_metering || output >= config.num_outputs ||
+        (occupied_output_mask & (uint64_t{1} << output)) == 0) {
       m_meter_state.publishOutputPeak(output, 0.0f);
       m_meter_state.publishOutputRms(output, 0.0f);
       output_true_peak_meters[output].reset();
       continue;
     }
 
-    float peak = 0.0f;
-    double sumSquares = 0.0;
-    bool anyNonZero = false;
-    bool clipped = false;
-    for (uint32_t frame = 0; frame < num_frames; ++frame) {
-      const float sample = sanitize(master_output[output][frame]);
-      master_output[output][frame] = sample;
-      const float magnitude = std::abs(sample);
-      clipped = clipped || magnitude >= 1.0f;
-      anyNonZero = anyNonZero || sample != 0.0f;
-      sumSquares += static_cast<double>(sample) * sample;
-    }
-    if (!anyNonZero) {
+    const BufferMeasurement m =
+        measureBuffer(master_output[output], num_frames, &output_true_peak_meters[output]);
+    if (!m.anyNonZero) {
       output_true_peak_meters[output].reset();
-    } else {
-      for (uint32_t frame = 0; frame < num_frames; ++frame) {
-        peak =
-            std::max(peak, output_true_peak_meters[output].process(master_output[output][frame]));
-      }
     }
-    const float rms =
-        sanitize(static_cast<float>(std::sqrt(sumSquares / static_cast<double>(num_frames))));
-    m_meter_state.publishOutputPeak(output, sanitize(peak));
-    m_meter_state.publishOutputRms(output, rms);
-    if (clipped) {
+    m_meter_state.publishOutputPeak(output, sanitize(m.peak));
+    m_meter_state.publishOutputRms(output, m.rms);
+    if (m.clipped) {
       m_meter_state.incrementOutputClip(output);
     }
   }
@@ -1800,10 +1782,13 @@ void RoutingMatrix::updatePanLaw(RoutingChannelIndex channel_index, float pan) {
   // Hard left: 1.0 L, 0.0 R
   // Hard right: 0.0 L, 1.0 R
 
-  float pan_radians = (pan + 1.0f) * 0.25f * 3.14159265359f; // Map [-1, 1] to [0, π/2]
+  // Map [-1, 1] to [0, pi/2]; callers clamp pan, which keeps the angle inside pinned::cos/sin.
+  const double angle = (static_cast<double>(pan) + 1.0) * pinned::kPiOver4;
 
-  float gain_left = std::cos(pan_radians);
-  float gain_right = std::sin(pan_radians);
+  // The far channel at a hard pan is exactly silent, as the law above states; the series
+  // evaluation would leave a residue near 6e-17 there.
+  const float gain_left = pan >= 1.0f ? 0.0f : static_cast<float>(pinned::cos(angle));
+  const float gain_right = pan <= -1.0f ? 0.0f : static_cast<float>(pinned::sin(angle));
 
   m_channels[channel_index].pan_left->setTarget(gain_left);
   m_channels[channel_index].pan_right->setTarget(gain_right);
@@ -1933,12 +1918,8 @@ float RoutingMatrix::dbToLinear(float db) const {
   if (!std::isfinite(db) || db <= -100.0f) {
     return 0.0f;
   }
-  const float linear = std::pow(10.0f, db / 20.0f);
+  const float linear = pinned::pow10(db / 20.0f);
   return std::isfinite(linear) ? linear : 0.0f;
-}
-
-float RoutingMatrix::linearToDb(float linear) const {
-  return RoutingMeterState::linearToDb(linear);
 }
 
 // ============================================================================

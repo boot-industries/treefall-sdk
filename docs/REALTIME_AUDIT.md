@@ -422,8 +422,6 @@ temporal-coherence acceptance remain separate release/support-promotion gates.
 - FourTrack's engine still calls `readSamples` in its own callback in the
   adjacent repo; it should adopt the SDK's prepared/streaming sources.
   **→ FourTrack sprint.**
-- See `docs/APP_REALTIME_DEBT_REMEDIATION.md` for Clip Composer and FourTrack
-  patch guidance.
 
 ## Platform Matrix
 

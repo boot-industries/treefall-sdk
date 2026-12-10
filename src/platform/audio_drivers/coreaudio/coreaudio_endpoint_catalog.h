@@ -4,6 +4,7 @@
 #include <orpheus/audio_driver_manager.h>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -31,5 +32,10 @@ struct CoreAudioEndpointFacts {
 };
 
 AudioEndpointCapabilities makeCoreAudioEndpointCapabilities(const CoreAudioEndpointFacts& facts);
+
+/// Projects an output-capable endpoint onto the device list entry that setActiveDevice() validates
+/// against. Empty for an endpoint without output. A device that reports no rate or buffer-size
+/// range keeps a default list so it stays selectable.
+std::optional<AudioDeviceInfo> makeCoreAudioDeviceInfo(const AudioEndpointCapabilities& endpoint);
 
 } // namespace orpheus::detail

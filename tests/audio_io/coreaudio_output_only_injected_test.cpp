@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include <gtest/gtest.h>
 
+#include "../support/audio_callbacks.hpp"
 #include "coreaudio/coreaudio_driver.h"
 #include "coreaudio_property_api_test_support.h"
 
@@ -255,11 +256,6 @@ public:
     return {detail::CoreAudioRouteQueryStatus::Success, true};
   }
 
-  detail::CoreAudioRouteQueryResult<uint32_t>
-  physicalChannelCount(AudioDeviceID device_id, AudioObjectPropertyScope scope) const override {
-    return channelCount(device_id, scope);
-  }
-
 private:
   AudioDeviceID output_id_;
   uint32_t channels_;
@@ -275,19 +271,7 @@ public:
   std::vector<InputDirectionOperation> operations;
 };
 
-class OutputCallback final : public IAudioCallback {
-public:
-  void processAudio(const AudioProcessBlock& block) noexcept override {
-    calls.fetch_add(1, std::memory_order_relaxed);
-    for (uint16_t channel = 0; channel < block.num_output_channels; ++channel) {
-      for (uint32_t frame = 0; frame < block.num_frames; ++frame) {
-        block.output_buffers[channel][frame] = 0.0f;
-      }
-    }
-  }
-
-  std::atomic<uint32_t> calls{0};
-};
+using OutputCallback = orpheus::tests::support::CountingSilenceCallback;
 
 AudioObjectPropertyAddress
 address(AudioObjectPropertySelector selector,
@@ -845,7 +829,7 @@ double millisecondsSince(ControlClock::time_point begin) {
 }
 
 void reportControlMeasurements(const char* scenario, ControlMeasurements measurements) {
-  struct utsname host{};
+  struct utsname host {};
   const bool host_available = uname(&host) == 0;
 #ifdef NDEBUG
   constexpr const char* build_mode = "Release";
@@ -1098,9 +1082,8 @@ public:
 };
 
 struct RenderTarget {
-  alignas(AudioBufferList) std::array<std::byte, sizeof(AudioBufferList) +
-                                                     (kRenderLanes - 1) * sizeof(AudioBuffer)>
-      storage{};
+  alignas(AudioBufferList) std::array<
+      std::byte, sizeof(AudioBufferList) + (kRenderLanes - 1) * sizeof(AudioBuffer)> storage{};
   std::array<std::array<float, kRenderFrames>, kRenderLanes> lanes{};
 
   AudioBufferList* list() {

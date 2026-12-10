@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/audio_callbacks.hpp"
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -11,29 +12,7 @@
 
 using namespace orpheus;
 
-/// Simple audio callback for testing (generates silence)
-class SilenceCallback : public IAudioCallback {
-public:
-  void processAudio(const AudioProcessBlock& block) noexcept override {
-    auto output_buffers = block.output_buffers;
-    const size_t num_channels = block.num_output_channels;
-    const size_t num_frames = block.num_frames;
-    // Generate silence
-    for (size_t ch = 0; ch < num_channels; ++ch) {
-      for (size_t i = 0; i < num_frames; ++i) {
-        output_buffers[ch][i] = 0.0f;
-      }
-    }
-    m_callbackCount++;
-  }
-
-  int getCallbackCount() const {
-    return m_callbackCount.load();
-  }
-
-private:
-  std::atomic<int> m_callbackCount{0};
-};
+using SilenceCallback = orpheus::tests::support::CountingSilenceCallback;
 
 /// Test fixture for device hot-swap integration tests
 class DeviceHotSwapTest : public ::testing::Test {

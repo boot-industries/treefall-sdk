@@ -18,8 +18,10 @@
 //                       mute), in contrast to stopAllClips()'s fade envelope.
 
 #include "../../src/core/transport/transport_controller.h"
+#include "../support/recording_transport_callback.hpp"
 #include "../support/rt_guard.hpp"
 #include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
 
 #include <algorithm>
 #include <array>
@@ -34,109 +36,18 @@
 #include <orpheus/transport_controller.h>
 #include <string>
 #include <vector>
-// MSVC's <cmath> does not define M_PI without _USE_MATH_DEFINES; guard it so
-// the Windows build resolves the constant. Matches the codebase's M_PI_2 guard.
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
-
 using namespace orpheus;
 
 namespace {
-
-// A CONSTANT full-scale WAV: output amplitude tracks the applied gain envelope,
-// so panic vs. fade behavior is readable straight off the buffer.
-std::string writeConstantWav(const std::filesystem::path& path, float durationSeconds,
-                             uint32_t sampleRate = 48000) {
-  const uint16_t numChannels = 2;
-  const int64_t numFrames = static_cast<int64_t>(durationSeconds * sampleRate);
-  const int16_t kConst = 30000; // near full scale, positive
-  std::ofstream file(path, std::ios::binary);
-  const uint32_t dataSize = static_cast<uint32_t>(numFrames * numChannels * sizeof(int16_t));
-  const uint32_t fileSize = 36 + dataSize;
-  const uint32_t fmtSize = 16;
-  const uint16_t audioFormat = 1;
-  const uint16_t blockAlign = numChannels * 2;
-  const uint32_t byteRate = sampleRate * blockAlign;
-  const uint16_t bitsPerSample = 16;
-  file.write("RIFF", 4);
-  file.write(reinterpret_cast<const char*>(&fileSize), 4);
-  file.write("WAVE", 4);
-  file.write("fmt ", 4);
-  file.write(reinterpret_cast<const char*>(&fmtSize), 4);
-  file.write(reinterpret_cast<const char*>(&audioFormat), 2);
-  file.write(reinterpret_cast<const char*>(&numChannels), 2);
-  file.write(reinterpret_cast<const char*>(&sampleRate), 4);
-  file.write(reinterpret_cast<const char*>(&byteRate), 4);
-  file.write(reinterpret_cast<const char*>(&blockAlign), 2);
-  file.write(reinterpret_cast<const char*>(&bitsPerSample), 2);
-  file.write("data", 4);
-  file.write(reinterpret_cast<const char*>(&dataSize), 4);
-  for (int64_t i = 0; i < numFrames; ++i) {
-    file.write(reinterpret_cast<const char*>(&kConst), 2);
-    file.write(reinterpret_cast<const char*>(&kConst), 2);
-  }
-  file.close();
-  return path.string();
-}
 
 // A distinct-per-frame sine so the two overlapping voices of one clip, seeked to
 // different positions, produce measurably different output. A high frequency
 // makes adjacent-position phase differences large and easy to detect.
 std::string writeSineWav(const std::filesystem::path& path, float freq, float durationSeconds,
                          uint32_t sampleRate = 48000) {
-  const uint16_t numChannels = 2;
-  const int64_t numFrames = static_cast<int64_t>(durationSeconds * sampleRate);
-  std::ofstream file(path, std::ios::binary);
-  const uint32_t dataSize = static_cast<uint32_t>(numFrames * numChannels * sizeof(int16_t));
-  const uint32_t fileSize = 36 + dataSize;
-  const uint32_t fmtSize = 16;
-  const uint16_t audioFormat = 1;
-  const uint16_t blockAlign = numChannels * 2;
-  const uint32_t byteRate = sampleRate * blockAlign;
-  const uint16_t bitsPerSample = 16;
-  file.write("RIFF", 4);
-  file.write(reinterpret_cast<const char*>(&fileSize), 4);
-  file.write("WAVE", 4);
-  file.write("fmt ", 4);
-  file.write(reinterpret_cast<const char*>(&fmtSize), 4);
-  file.write(reinterpret_cast<const char*>(&audioFormat), 2);
-  file.write(reinterpret_cast<const char*>(&numChannels), 2);
-  file.write(reinterpret_cast<const char*>(&sampleRate), 4);
-  file.write(reinterpret_cast<const char*>(&byteRate), 4);
-  file.write(reinterpret_cast<const char*>(&blockAlign), 2);
-  file.write(reinterpret_cast<const char*>(&bitsPerSample), 2);
-  file.write("data", 4);
-  file.write(reinterpret_cast<const char*>(&dataSize), 4);
-  for (int64_t i = 0; i < numFrames; ++i) {
-    float s = 0.3f * std::sin(2.0f * static_cast<float>(M_PI) * freq * static_cast<float>(i) /
-                              static_cast<float>(sampleRate));
-    int16_t v = static_cast<int16_t>(s * 32767.0f);
-    file.write(reinterpret_cast<const char*>(&v), 2);
-    file.write(reinterpret_cast<const char*>(&v), 2);
-  }
-  file.close();
-  return path.string();
+  return orpheus::tests::support::WriteSinePcm16Wav(
+      path, sampleRate, 2, static_cast<uint64_t>(durationSeconds * sampleRate), freq);
 }
-class OverlapEventCounter final : public ITransportCallback {
-public:
-  std::atomic<uint32_t> firstStarts{0};
-  std::atomic<uint32_t> refireStarts{0};
-  std::atomic<uint32_t> underruns{0};
-
-  void onClipStarted(ClipHandle, StartRequestTag requestTag, uint32_t, TransportPosition) override {
-    if (requestTag == 1) {
-      firstStarts.fetch_add(1, std::memory_order_relaxed);
-    } else if (requestTag == 2) {
-      refireStarts.fetch_add(1, std::memory_order_relaxed);
-    }
-  }
-  void onClipStopped(ClipHandle, StartRequestTag, uint32_t, TransportPosition) override {}
-  void onClipLooped(ClipHandle, StartRequestTag, uint32_t, TransportPosition) override {}
-  void onBufferUnderrun(TransportPosition) override {
-    underruns.fetch_add(1, std::memory_order_relaxed);
-  }
-};
 
 } // namespace
 
@@ -147,7 +58,10 @@ protected:
         nullptr, TransportConfig{.sampleRate = static_cast<uint32_t>(kSampleRate)});
     m_dir = orpheus::tests::support::UniqueTempPath("occ155_api");
     std::filesystem::create_directories(m_dir);
-    m_constPath = writeConstantWav(m_dir / "const.wav", 2.0f, kSampleRate);
+    // A CONSTANT full-scale WAV: output amplitude tracks the applied gain envelope, so panic vs.
+    // fade behavior is readable straight off the buffer.
+    m_constPath = orpheus::tests::support::WriteConstantPcm16Wav(m_dir / "const.wav", kSampleRate,
+                                                                 2, 2 * kSampleRate, 30000);
     m_sinePath = writeSineWav(m_dir / "sine.wav", 4000.0f, 2.0f, kSampleRate);
   }
   void TearDown() override {
@@ -376,7 +290,7 @@ TEST_F(Occ155ApiTest, SharedStreamingFadeOverlapHasBoundedRealtimeRender) {
       writeSineWav(m_dir / "streaming_overlap.wav", 4000.0f, 9.0f, kSampleRate);
   m_transport->setPreparedSourceMaxFrames(kSampleRate);
   ASSERT_EQ(m_transport->setMaxVoicesPerClip(2), SessionGraphError::OK);
-  OverlapEventCounter callback;
+  orpheus::tests::support::StartTagCountingCallback callback;
   m_transport->setCallback(&callback);
   const ClipHandle handle = 7;
   ASSERT_EQ(m_transport->registerClipAudio(handle, path), SessionGraphError::OK);
@@ -412,9 +326,9 @@ TEST_F(Occ155ApiTest, SharedStreamingFadeOverlapHasBoundedRealtimeRender) {
   render();
 
   EXPECT_EQ(m_transport->getActiveVoiceCount(handle), 2u);
-  EXPECT_EQ(callback.firstStarts.load(std::memory_order_relaxed), 1u);
-  EXPECT_EQ(callback.refireStarts.load(std::memory_order_relaxed), 1u);
-  EXPECT_EQ(callback.underruns.load(std::memory_order_relaxed), 0u);
+  EXPECT_EQ(callback.firstStarts.load(std::memory_order_relaxed), 1);
+  EXPECT_EQ(callback.refireStarts.load(std::memory_order_relaxed), 1);
+  EXPECT_EQ(callback.underruns.load(std::memory_order_relaxed), 0);
   float peak = 0.0f;
   for (const float sample : left) {
     peak = std::max(peak, std::fabs(sample));

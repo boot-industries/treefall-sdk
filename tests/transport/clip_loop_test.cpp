@@ -2,7 +2,9 @@
 #include <gtest/gtest.h>
 
 #include "../../src/core/transport/transport_controller.h"
+#include "../support/recording_transport_callback.hpp"
 #include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
 #include <filesystem>
 #include <fstream>
 #include <orpheus/audio_file_reader.h>
@@ -30,51 +32,14 @@ protected:
   }
 
   void createTestAudioFile() {
-    // Create a short WAV file (0.1 seconds = 4800 samples @ 48kHz, stereo, 16-bit PCM)
-    // Short duration makes loop testing faster
-    std::ofstream file(m_testFilePath, std::ios::binary);
-
-    const uint32_t sampleRate = 48000;
-    const uint32_t duration = 4800; // 0.1 seconds
-    const uint16_t numChannels = 2;
-
-    // WAV header (RIFF)
-    file << "RIFF";
-    uint32_t fileSize = 36 + (duration * numChannels * 2);
-    file.write(reinterpret_cast<const char*>(&fileSize), 4);
-    file << "WAVE";
-
-    // fmt chunk
-    file << "fmt ";
-    uint32_t fmtSize = 16;
-    file.write(reinterpret_cast<const char*>(&fmtSize), 4);
-    uint16_t audioFormat = 1; // PCM
-    file.write(reinterpret_cast<const char*>(&audioFormat), 2);
-    file.write(reinterpret_cast<const char*>(&numChannels), 2);
-    file.write(reinterpret_cast<const char*>(&sampleRate), 4);
-    uint32_t byteRate = sampleRate * numChannels * 2;
-    file.write(reinterpret_cast<const char*>(&byteRate), 4);
-    uint16_t blockAlign = numChannels * 2;
-    file.write(reinterpret_cast<const char*>(&blockAlign), 2);
-    uint16_t bitsPerSample = 16;
-    file.write(reinterpret_cast<const char*>(&bitsPerSample), 2);
-
-    // data chunk
-    file << "data";
-    uint32_t dataSize = duration * numChannels * 2;
-    file.write(reinterpret_cast<const char*>(&dataSize), 4);
-
-    // Write ramp signal (makes loop boundary audible for debugging)
-    for (uint32_t i = 0; i < duration; ++i) {
-      float ramp = static_cast<float>(i) / static_cast<float>(duration);
-      float sample = 0.3f * ramp; // Ramp from 0 to 0.3
-      int16_t pcmSample = static_cast<int16_t>(sample * 32767.0f);
-
-      // Write stereo
-      file.write(reinterpret_cast<const char*>(&pcmSample), 2);
-      file.write(reinterpret_cast<const char*>(&pcmSample), 2);
-    }
-    file.close();
+    // 0.1 seconds = 4800 frames @ 48kHz, stereo, 16-bit PCM; a short duration makes loop testing
+    // faster. The ramp (0 to 0.3) makes the loop boundary audible for debugging.
+    constexpr uint32_t duration = 4800;
+    orpheus::tests::support::WritePcm16Wav(
+        m_testFilePath, 48000, 2, duration, [](uint64_t frame, uint16_t) -> float {
+          const float ramp = static_cast<float>(frame) / static_cast<float>(duration);
+          return 0.3f * ramp;
+        });
   }
 
   std::unique_ptr<TransportController> m_transport;
@@ -162,31 +127,7 @@ TEST_F(ClipLoopTest, LoopBoundarySeeksToTrimIn) {
 
 // Test 4: onClipLooped callback fires when clip loops
 TEST_F(ClipLoopTest, OnClipLoopedCallbackFires) {
-  // Callback test fixture
-  class TestCallback : public ITransportCallback {
-  public:
-    void onClipStarted(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                       TransportPosition position) override {
-      startedHandle = handle;
-    }
-
-    void onClipStopped(ClipHandle /*handle*/, orpheus::StartRequestTag, uint32_t,
-                       TransportPosition /*position*/) override {}
-
-    void onClipLooped(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                      TransportPosition position) override {
-      loopedHandle = handle;
-      loopedPosition = position;
-      loopCount++;
-    }
-
-    void onBufferUnderrun(TransportPosition /*position*/) override {}
-
-    ClipHandle startedHandle = 0;
-    ClipHandle loopedHandle = 0;
-    TransportPosition loopedPosition = {0, 0.0, 0.0};
-    int loopCount = 0;
-  };
+  using TestCallback = orpheus::tests::support::LastEventTransportCallback;
 
   auto callback = std::make_unique<TestCallback>();
   m_transport->setCallback(callback.get());
@@ -220,7 +161,7 @@ TEST_F(ClipLoopTest, OnClipLoopedCallbackFires) {
 
   // Verify loop callback was fired
   EXPECT_EQ(callback->loopedHandle, handle) << "onClipLooped should be called with correct handle";
-  EXPECT_GE(callback->loopCount, 1) << "Loop callback should fire at least once";
+  EXPECT_GE(callback->loopedCount, 1) << "Loop callback should fire at least once";
 
   m_transport->setCallback(nullptr);
 }
@@ -399,23 +340,9 @@ TEST_F(ClipLoopTest, InvalidInputsRejected) {
 
 // Test 10: Multiple loops execute correctly
 TEST_F(ClipLoopTest, MultipleLoopsExecuteCorrectly) {
-  // Callback to count loops
-  class LoopCountCallback : public ITransportCallback {
-  public:
-    void onClipStarted(ClipHandle /*handle*/, orpheus::StartRequestTag, uint32_t,
-                       TransportPosition /*position*/) override {}
-    void onClipStopped(ClipHandle /*handle*/, orpheus::StartRequestTag, uint32_t,
-                       TransportPosition /*position*/) override {}
-    void onClipLooped(ClipHandle /*handle*/, orpheus::StartRequestTag, uint32_t,
-                      TransportPosition /*position*/) override {
-      loopCount++;
-    }
-    void onBufferUnderrun(TransportPosition /*position*/) override {}
+  using TestCallback = orpheus::tests::support::LastEventTransportCallback;
 
-    int loopCount = 0;
-  };
-
-  auto callback = std::make_unique<LoopCountCallback>();
+  auto callback = std::make_unique<TestCallback>();
   m_transport->setCallback(callback.get());
 
   auto handle = static_cast<ClipHandle>(1);
@@ -448,7 +375,7 @@ TEST_F(ClipLoopTest, MultipleLoopsExecuteCorrectly) {
   }
 
   // Verify multiple loops occurred
-  EXPECT_GE(callback->loopCount, 5) << "Should have looped at least 5 times";
+  EXPECT_GE(callback->loopedCount, 5) << "Should have looped at least 5 times";
 
   // Clip should still be playing
   EXPECT_EQ(m_transport->getClipState(handle), PlaybackState::Playing);

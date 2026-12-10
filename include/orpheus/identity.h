@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// ORP134 G2: stable identity primitives.
+// Stable identity primitives.
 //
 // SessionGraph now uses these IDs for its public transaction/snapshot contract.
 // Pointer-returning methods remain control-thread conveniences for the legacy C
@@ -72,8 +72,8 @@ private:
   uint64_t m_value = 0;
 };
 
-// The identity vocabulary (ORP134 G2). AutomationLaneId is forward-provisioned
-// for sample-accurate automation (ORP135 B1).
+// The identity vocabulary. AutomationLaneId is forward-provisioned
+// for sample-accurate automation.
 using SessionId = StrongId<struct SessionIdTag>;
 using TrackId = StrongId<struct TrackIdTag>;
 using ClipId = StrongId<struct ClipIdTag>;

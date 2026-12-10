@@ -21,14 +21,13 @@ capability or release evidence; use installed headers and
 - [Temporal Coherence](#temporal-coherence)
 - [System Architecture](#system-architecture)
 - [Core Library](#core-library-src--include)
-- [Shared App Packages](#shared-app-packages-packages)
 - [Transport Controller](#transport-controller)
 - [Applications](#applications-apps)
 - [Adapters](#adapters-adapters)
 - [Testing](#testing-tests--tools)
 - [Threading Model](#threading-model)
 - [Tooling](#tooling)
-- [Future Architecture](#future-architecture)
+- [Future Architecture](#future-architecture-post-v10)
 - [Related Documentation](#related-documentation)
 
 ---
@@ -302,7 +301,7 @@ Platform-agnostic audio I/O abstraction:
 
 - **CoreAudio** (macOS) – Native low-latency driver
 - **WASAPI** (Windows) – Implemented in `src/platform/audio_drivers/wasapi/`; source/fake-test capable, not release-supported
-- **ALSA** (Linux) – Planned for v1.0
+- **Linux** – no device backend; the Dummy driver is the only Linux driver. ALSA, JACK and PipeWire are not implemented (see [`docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md))
 - **Dummy Driver** – For testing without hardware
 
 **File:** `include/orpheus/audio_driver.h`, `src/platform/audio_drivers/` (CoreAudio, WASAPI; Dummy driver: `src/core/audio_io/dummy_audio_driver.cpp`)
@@ -342,9 +341,20 @@ and support matrix are the active contract.
 - **Analysis facade** (`audio_analysis.h`) – FFT/STFT + LUFS/waveform wrappers
 - **Capture plumbing** (`audio_input.h`) – lock-free input ring + stream contract
 
+### Feature Headers
+
+| Feature | Header |
+| --- | --- |
+| Routing matrix | `include/orpheus/routing_matrix.h` |
+| Device manager | `include/orpheus/audio_driver_manager.h` |
+| Performance monitor | `include/orpheus/performance_monitor.h` |
+| Waveform extraction | `include/orpheus/audio_file_reader_extended.h` |
+| Scene manager | `include/orpheus/scene_manager.h` |
+| Cue points | `include/orpheus/transport_controller.h` |
+
 ### Build Artifacts
 
-- **`orpheus_core`** – Static library with session/transport primitives
+- **`orpheus_core`** – INTERFACE aggregate (`Treefall::core`) over the session, clip-grid and render libraries, plus the realtime components when they are enabled
 - **`orpheus_transport`** – Real-time transport controller module
 - **`orpheus_audio_io`** – Audio file reader/writer, capture ring, platform drivers
 
@@ -441,11 +451,8 @@ Command-line interface for SDK operations:
 **Example Usage:**
 
 ```sh
-./build/adapters/minhost/orpheus_minhost \
-  --session tools/fixtures/solo_click.json \
-  --render click.wav \
-  --bars 2 \
-  --bpm 100
+./build/adapters/minhost/orpheus_minhost render-click \
+  --session tools/fixtures/solo_click.json --out click.wav --range 0:8
 ```
 
 **File:** `adapters/minhost/main.cpp`
@@ -474,8 +481,6 @@ Comprehensive test suite ensures correctness across platforms.
 - **Routing Tests** (`tests/routing/`) – Gain smoother, routing matrix
 - **Audio I/O Tests** (`tests/audio_io/`) – Driver integration, file reading
 
-**Total:** 51+ tests (as of October 2025)
-
 #### 2. Integration Tests
 
 - **Multi-Clip Stress Test** (`tests/transport/multi_clip_stress_test.cpp`) – 16 simultaneous clips
@@ -484,13 +489,12 @@ Comprehensive test suite ensures correctness across platforms.
 #### 3. Conformance Tools
 
 - **JSON Round-Trip** (`tools/conformance/json_roundtrip.cpp`) – Full-file comparison
-- **Session Inspector** (`tools/cli/inspect_session`) – Human-readable session summary
 
 ### Test Infrastructure
 
 - **AddressSanitizer** – Detects memory leaks, use-after-free, buffer overflows
 - **UBSanitizer** – Detects undefined behavior (signed overflow, null deref, etc.)
-- **ThreadSanitizer** – Detects race conditions (manual runs, not CI)
+- **ThreadSanitizer** – Detects race conditions (focused Linux CI job `linux-tsan`)
 - **ctest** – Test orchestration and reporting
 
 ### Running Tests
@@ -630,7 +634,7 @@ cmake -S . -B build -DTREEFALL_ENABLE_REALTIME=OFF
 
 **Unified Pipeline** (`.github/workflows/ci-pipeline.yml`):
 
-- Matrix builds: 3 OS × 2 build types (ubuntu/windows/macos, Debug/Release)
+- Matrix builds: Ubuntu Debug/Release, macOS Debug, and Windows (MSVC 2022, separate job) Debug/Release
 - Sanitizers (ASan/UBSan) on Debug for ubuntu/macos
 - C++ lint job: clang-format, Windows-include hygiene, binary-artifact
   rejection, docs-path validation
@@ -644,166 +648,7 @@ cmake -S . -B build -DTREEFALL_ENABLE_REALTIME=OFF
 
 - `scripts/check-determinism.sh` – verify bit-identical render output
 - `scripts/generate-coverage.sh` – lcov coverage report
-- `scripts/lint-cpp.sh` – clang-format dry run over `src` and `include`
-- `scripts/validate-performance.js` – check `budgets.json` against the CTest deadline gate
-
----
-
-## SDK Enhancements (November 2025)
-
-**Added:** 2025-11-11
-**Status:** Complete, production-ready
-**Test Coverage:** 165+ new tests (98%+ pass rate)
-
-Treefall SDK has been extended with six major features for professional workflows:
-
-### 1. Routing Matrix Architecture
-
-**Implementation:** Professional N×M audio routing inspired by Dante Controller, Calrec Argo, and Yamaha CL/QL consoles.
-
-**Capabilities:**
-
-- N×M routing: 64 channels → 16 groups → up to 64 outputs (`kRoutingMaxOutputs`)
-- Solo-in-place across channels and groups
-- Per-channel and per-group gain/pan/mute/solo controls
-- Real-time metering (Peak/RMS/TruePeak/LUFS)
-- Snapshot/preset system for instant recall
-- Lock-free audio thread processing with gain smoothing (10ms ramps)
-
-**API Layers:**
-
-- `IRoutingMatrix` - Full professional routing matrix
-
-**Files:** `include/orpheus/routing_matrix.h`
-
-**Integration:** OCC Routing Panel, session JSON with `clipGroup` field per clip
-
----
-
-### 2. Audio Device Management
-
-**Implementation:** Runtime device enumeration, configuration, and hot-swap capabilities.
-
-**Capabilities:**
-
-- Device enumeration (all available output devices)
-- Device hot-swap (graceful fade-out/fade-in, ~100ms dropout)
-- Sample rate / buffer size configuration
-- Device capability queries (channels, supported rates)
-- Hot-plug event detection (USB interfaces)
-
-**Platform Support:**
-
-- ✅ macOS: Full CoreAudio support
-- ⚠️ Windows: WASAPI shared-mode and an optional source-only ASIO output backend; neither is release-supported (see `docs/SUPPORT_MATRIX.md`)
-- ⚠️ Linux: ALSA stubs (planned v1.1)
-
-**Files:** `include/orpheus/audio_driver_manager.h`
-
-**Integration:** OCC Audio Device Panel, preferences.json persistence
-
----
-
-### 3. Performance Monitoring
-
-**Implementation:** Real-time diagnostics for CPU usage, latency, and buffer underruns.
-
-**Capabilities:**
-
-- Real-time CPU usage (exponential moving average)
-- Round-trip latency calculation (input + processing + output)
-- Buffer underrun detection and counting
-- Peak CPU tracking (worst-case profiling)
-- Callback timing histogram (jitter profiling)
-- Active clip count, total samples processed, uptime
-
-**Query Overhead:** <100 CPU cycles, <1% audio thread overhead
-
-**Files:** `include/orpheus/performance_monitor.h`
-
-**Integration:** OCC Performance Monitor Panel, 30 Hz polling from UI thread
-
----
-
-### 4. Waveform Pre-Processing
-
-**Implementation:** Fast waveform data extraction for UI rendering.
-
-**Capabilities:**
-
-- Downsampled min/max peaks per pixel
-- Multi-resolution LOD pyramid (zoom levels)
-- Peak level calculation (for normalization)
-- Background pre-computation (instant subsequent queries)
-- Multi-channel support (stereo, 5.1, etc.)
-
-**Performance:** 1-min WAV → 800px in ~10ms, 10-min WAV → 800px in ~80ms
-
-**Files:** `include/orpheus/audio_file_reader_extended.h`
-
-**Integration:** OCC Waveform Display, Edit Dialog zoom/pan
-
----
-
-### 5. Scene/Preset System
-
-**Implementation:** Lightweight preset snapshots for theater/broadcast workflows.
-
-**Capabilities:**
-
-- Lightweight snapshots (metadata only, no audio file copying)
-- UUID-based scene identification
-- JSON export/import for portability
-- State restoration without audio file reloading
-- Scene management (list, delete, clear)
-
-**Memory:** ~1 KB per scene (metadata only)
-
-**Files:** `include/orpheus/scene_manager.h`
-
-**Integration:** OCC Scenes Menu, F1-F12 hotkeys for recall
-
----
-
-### 6. Cue Points/Markers
-
-**Implementation:** In-clip markers for complex show workflows.
-
-**Capabilities:**
-
-- Named cue points within clips (sample-accurate positions)
-- Color-coded markers for UI rendering (RGBA)
-- Seek-to-cue operations (jump to marker)
-- Multiple cue points per clip (ordered by position)
-- JSON serialization (included in ClipMetadata)
-
-**Performance:** <0.1% CPU overhead per cue, sample-accurate seek
-
-**Files:** `include/orpheus/transport_controller.h` (extended)
-
-**Integration:** OCC Edit Dialog (Ctrl+M to add, click to seek)
-
----
-
-### Performance Impact
-
-**Memory Overhead:**
-
-- Routing Matrix: ~8 KB per session
-- Audio Device Manager: ~1 KB
-- Performance Monitor: ~2 KB
-- Waveform Processor: ~100 KB (cached)
-- Scene Manager: ~1 KB per scene
-- Cue Points: ~50 bytes per cue
-- **Total:** ~10-15 KB per active session (excluding waveform cache)
-
-**CPU Overhead:**
-
-- <5% CPU with all features active (16 clips, 4 groups, metering enabled)
-
-**Binary Size:**
-
-- +600 KB (+21% from 2.8 MB → 3.4 MB)
+- `python3 tools/validate_performance.py --build-dir=build-sdk-release --config=Release` – check `budgets.json` against the CTest deadline gate
 
 ---
 
@@ -818,7 +663,7 @@ Treefall SDK has been extended with six major features for professional workflow
 - Note → clip trigger binding
 - CC → parameter binding (gain, fade, etc.)
 
-**Status:** Planned for OCC v1.0+
+**Status:** Planned
 
 ---
 
@@ -830,7 +675,7 @@ Treefall SDK has been extended with six major features for professional workflow
 - Transport lock to timecode
 - Timecode display in UI
 
-**Status:** Planned for OCC v2.0+
+**Status:** Planned
 
 ---
 

@@ -188,18 +188,11 @@ std::vector<std::filesystem::path> render_tracks(const Session& session, const T
       const std::size_t start_sample =
           BeatsToSampleIndex(offset_beats, seconds_per_beat, spec.sample_rate_hz);
       std::vector<int> fallback_map;
-      const std::vector<int>* routing = nullptr;
       if (track.output_map.empty()) {
         fallback_map = MakeDefaultMap(clip.samples.size(), spec.output_channels);
-        routing = &fallback_map;
-      } else {
-        routing = &track.output_map;
       }
-      if (routing->empty()) {
-        fallback_map = MakeDefaultMap(clip.samples.size(), spec.output_channels);
-        routing = &fallback_map;
-      }
-      MixClip(clip, *routing, spec.output_channels, mix_buffer, start_sample);
+      const std::vector<int>& routing = track.output_map.empty() ? fallback_map : track.output_map;
+      MixClip(clip, routing, spec.output_channels, mix_buffer, start_sample);
     }
 
     const std::uint64_t dither_seed = spec.dither_seed + track_index;

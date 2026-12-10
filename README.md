@@ -25,7 +25,7 @@ value is `project(orpheus VERSION ...)` in [`CMakeLists.txt`](CMakeLists.txt);
 git clone https://github.com/boot-industries/treefall-sdk.git
 cd treefall-sdk
 
-# Build SDK (Debug with AddressSanitizer)
+# Build SDK (Debug; ASan and UBSan are on by default for GCC/Clang)
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build -j8
 
@@ -70,7 +70,7 @@ in the audit's target table in the same change.
 - **Review current contracts:** [`SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md) and
   [`REALTIME_AUDIT.md`](docs/REALTIME_AUDIT.md) define the active platform, capability,
   and realtime posture.
-- **Historical qualification records:** ORP qualification and handoff records
+- **Historical qualification records:** engineering qualification and handoff records
   remain local provenance only and are intentionally not part of the public checkout.
 - **View Changelog:** See [`CHANGELOG.md`](CHANGELOG.md)
 
@@ -234,12 +234,12 @@ restore, endpoint loss, or format change stops rendering; the driver never
 silently changes an endpoint or rate.
 See the tracked `ARCHITECTURE.md`, [`SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md),
 and [`REALTIME_AUDIT.md`](docs/REALTIME_AUDIT.md) for active contracts and support
-posture. The referenced route-compatibility handoff is a local ORP engineering
-record, intentionally not linked from the public README.
+posture. The referenced route-compatibility handoff is a local engineering
+qualification record, intentionally not linked from the public README.
 
 Windows/WASAPI is not yet a release-supported backend. The implementation is
 present, but hosted Windows package/ABI proof and a real-device acceptance
-artifact remain required; see the [support posture in `AGENTS.md`](AGENTS.md#sources-of-truth).
+artifact remain required; see the [support posture in `docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md).
 
 ---
 
@@ -509,7 +509,7 @@ The Treefall SDK provides deterministic session/transport control for profession
 ├── src/                # Core library implementation (C++20)
 │   ├── core/           # Transport, routing, audio I/O, session
 │   └── platform/       # Platform-specific drivers (CoreAudio, WASAPI, ASIO)
-├── tests/              # GoogleTest unit tests (270+ tests, sanitizer-clean)
+├── tests/              # GoogleTest unit tests (sanitizer-clean)
 └── CHANGELOG.md        # Release notes and version history
 ```
 
@@ -529,7 +529,7 @@ are required on macOS, Windows, and Linux. Device backend support is narrower:
 CoreAudio is supported on macOS; WASAPI is not yet a supported release backend;
 and ALSA, JACK, and PipeWire are not implemented. For exact compiler,
 architecture, backend, and unavailable-capability status, see
-[the support posture in `AGENTS.md`](AGENTS.md#sources-of-truth).
+[the support posture in `docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md).
 Planned backends are not shipped capabilities.
 
 ## Getting Started
@@ -562,6 +562,8 @@ Planned backends are not shipped capabilities.
 `-DTREEFALL_BUILD_ABI_DYNAMIC=OFF` and `-DTREEFALL_BUILD_SHARED_CORE=OFF`. Set
 both explicitly in a reused build directory:
 disabling the first option does not clear a cached shared-core setting.
+
+Set `-DTREEFALL_ENABLE_LTO=ON` to build with link-time optimisation.
 
 SDK linkage does not select the linkage of libsndfile or its codec dependencies.
 `TREEFALL_SNDFILE_PROVIDER=None` disables audio-file I/O; it is not a
@@ -605,7 +607,7 @@ configuration:
 Run all tests with detailed output:
 
 ```bash
-# All tests (270+ tests, core unit suite ~2 seconds)
+# All tests (core unit suite ~2 seconds)
 ctest --test-dir build --output-on-failure
 
 # Specific test suite
@@ -616,13 +618,6 @@ ctest --test-dir build --output-on-failure
 # 16-clip stress test (60 seconds runtime)
 ./build/tests/transport/multi_clip_stress_test
 ```
-
-**Test Coverage:**
-
-- **Gain control:** 11/11 tests passing
-- **Loop mode:** 11/11 tests passing
-- **Metadata persistence:** 10/10 tests passing
-- **Integration:** 16-clip stress test (60s, no memory leaks)
 
 ## Demo Workflows
 

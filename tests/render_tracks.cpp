@@ -8,7 +8,6 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <map>
 #include <numbers>
 #include <optional>
@@ -19,6 +18,7 @@
 #include <gtest/gtest.h>
 
 #include "support/unique_temp_dir.hpp"
+#include "support/wav_parse.hpp"
 
 namespace fs = std::filesystem;
 namespace session_json = orpheus::core::session_json;
@@ -34,79 +34,42 @@ struct WavData {
 };
 
 WavData LoadWave(const fs::path& path) {
-  struct Header {
-    char riff[4];
-    std::uint32_t chunkSize;
-    char wave[4];
-    char fmt[4];
-    std::uint32_t fmtChunkSize;
-    std::uint16_t audioFormat;
-    std::uint16_t numChannels;
-    std::uint32_t sampleRate;
-    std::uint32_t byteRate;
-    std::uint16_t blockAlign;
-    std::uint16_t bitsPerSample;
-    char data[4];
-    std::uint32_t dataSize;
-  } header{};
-
-  std::ifstream file(path, std::ios::binary);
-  if (!file.is_open()) {
-    throw std::runtime_error("Unable to open WAV: " + path.string());
-  }
-  file.read(reinterpret_cast<char*>(&header), sizeof(header));
-  if (!file) {
-    throw std::runtime_error("Failed to read WAV header: " + path.string());
-  }
-
-  if (std::string(header.riff, 4) != "RIFF" || std::string(header.wave, 4) != "WAVE") {
-    throw std::runtime_error("Unsupported WAV container: " + path.string());
-  }
-  if (header.audioFormat != 1u) {
+  const support::ParsedWav wav = support::ReadWav(path);
+  if (wav.audio_format != 1u) {
     throw std::runtime_error("Only PCM WAV is supported for tests");
   }
 
-  const std::size_t bytes_per_sample = (header.bitsPerSample + 7u) / 8u;
+  const std::size_t bytes_per_sample = (wav.bits_per_sample + 7u) / 8u;
   if (bytes_per_sample != 2u && bytes_per_sample != 3u) {
     throw std::runtime_error("Unexpected bit depth in test WAV");
   }
-  if (header.blockAlign != header.numChannels * bytes_per_sample) {
-    throw std::runtime_error("Invalid block alignment in test WAV");
-  }
 
-  std::vector<std::uint8_t> payload(header.dataSize);
-  if (!payload.empty()) {
-    file.read(reinterpret_cast<char*>(payload.data()), header.dataSize);
-    if (!file) {
-      throw std::runtime_error("Failed to read WAV payload");
-    }
-  }
-
-  const std::size_t frame_count = header.blockAlign == 0 ? 0 : header.dataSize / header.blockAlign;
+  const std::size_t block_align = wav.channels * bytes_per_sample;
+  const std::size_t frame_count = block_align == 0 ? 0 : wav.data.size() / block_align;
   WavData data;
-  data.sample_rate = header.sampleRate;
-  data.channels = header.numChannels;
-  data.bit_depth = header.bitsPerSample;
-  data.samples.resize(frame_count * header.numChannels);
+  data.sample_rate = wav.sample_rate;
+  data.channels = wav.channels;
+  data.bit_depth = wav.bits_per_sample;
+  data.samples.resize(frame_count * wav.channels);
 
   for (std::size_t frame = 0; frame < frame_count; ++frame) {
-    for (std::size_t channel = 0; channel < header.numChannels; ++channel) {
-      const std::size_t offset = frame * header.blockAlign + channel * bytes_per_sample;
+    for (std::size_t channel = 0; channel < wav.channels; ++channel) {
+      const std::size_t offset = frame * block_align + channel * bytes_per_sample;
       double value = 0.0;
       if (bytes_per_sample == 2u) {
         const std::int16_t sample =
-            static_cast<std::int16_t>(payload[offset] | (payload[offset + 1] << 8));
+            static_cast<std::int16_t>(wav.data[offset] | (wav.data[offset + 1] << 8));
         value = static_cast<double>(sample) / 32767.0;
       } else {
-        std::int32_t sample = static_cast<std::int32_t>(payload[offset]) |
-                              (static_cast<std::int32_t>(payload[offset + 1]) << 8) |
-                              (static_cast<std::int32_t>(payload[offset + 2]) << 16);
+        std::int32_t sample = static_cast<std::int32_t>(wav.data[offset]) |
+                              (static_cast<std::int32_t>(wav.data[offset + 1]) << 8) |
+                              (static_cast<std::int32_t>(wav.data[offset + 2]) << 16);
         if (sample & 0x00800000) {
           sample |= ~0x00FFFFFF;
         }
         value = static_cast<double>(sample) / 8388607.0;
       }
-      data.samples[frame * header.numChannels + channel] = value;
+      data.samples[frame * wav.channels + channel] = value;
     }
   }
 
@@ -116,24 +79,6 @@ WavData LoadWave(const fs::path& path) {
 struct ClipSpec {
   double start_beats;
   double length_beats;
-};
-
-class TempDirGuard {
-public:
-  explicit TempDirGuard(fs::path path) : path_(std::move(path)) {}
-  ~TempDirGuard() {
-    if (!path_.empty()) {
-      std::error_code ec;
-      fs::remove_all(path_, ec);
-    }
-  }
-
-  const fs::path& get() const {
-    return path_;
-  }
-
-private:
-  fs::path path_;
 };
 
 std::size_t BeatsToSampleIndex(double beats, double seconds_per_beat, std::uint32_t sample_rate) {
@@ -231,11 +176,9 @@ TEST(RenderTracks, GeneratesSineStemsWithDitheredQuantization) {
 
   ASSERT_EQ(clipgrid_api->commit(session_handle), ORPHEUS_STATUS_OK);
 
-  const fs::path temp_root = orpheus::tests::support::UniqueTempPath("orpheus_render_tracks_test");
-  fs::create_directories(temp_root);
-  TempDirGuard temp_guard(temp_root);
+  support::UniqueTempDir temp_dir("orpheus_render_tracks_test");
 
-  ASSERT_EQ(render_api->render_tracks(session_handle, temp_guard.get().string().c_str()),
+  ASSERT_EQ(render_api->render_tracks(session_handle, temp_dir.path().string().c_str()),
             ORPHEUS_STATUS_OK);
 
   const double seconds_per_beat = 60.0 / kTempo;
@@ -251,7 +194,7 @@ TEST(RenderTracks, GeneratesSineStemsWithDitheredQuantization) {
     const auto& track_def = track_defs[track_index];
     const std::string stem_name = session_json::MakeRenderStemFilename(
         session_impl->name(), track_def.name, sample_rate, session_impl->render_bit_depth());
-    const fs::path rendered_path = temp_guard.get() / stem_name;
+    const fs::path rendered_path = temp_dir / stem_name;
     ASSERT_TRUE(fs::exists(rendered_path)) << "Missing rendered stem: " << rendered_path;
 
     const WavData wav = LoadWave(rendered_path);

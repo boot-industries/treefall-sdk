@@ -22,6 +22,13 @@ CallbackState<orpheus_telemetry_callback>& TelemetryState() {
   return state;
 }
 
+// Publishes the context before the callback, so a reader that sees the callback sees its context.
+template <typename Callback>
+void StoreCallback(CallbackState<Callback>& state, Callback callback, void* user_data) {
+  state.user_data.store(callback ? user_data : nullptr, std::memory_order_relaxed);
+  state.callback.store(callback, std::memory_order_release);
+}
+
 } // namespace
 
 extern "C" {
@@ -47,15 +54,11 @@ const char* orpheus_status_to_string(orpheus_status status) {
 }
 
 void orpheus_set_logger(orpheus_log_callback callback, void* user_data) {
-  auto& state = LoggerState();
-  state.user_data.store(callback ? user_data : nullptr, std::memory_order_relaxed);
-  state.callback.store(callback, std::memory_order_release);
+  StoreCallback(LoggerState(), callback, user_data);
 }
 
 void orpheus_set_telemetry_callback(orpheus_telemetry_callback callback, void* user_data) {
-  auto& state = TelemetryState();
-  state.user_data.store(callback ? user_data : nullptr, std::memory_order_relaxed);
-  state.callback.store(callback, std::memory_order_release);
+  StoreCallback(TelemetryState(), callback, user_data);
 }
 
 } // extern "C"

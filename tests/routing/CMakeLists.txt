@@ -1,91 +1,23 @@
 # SPDX-License-Identifier: MIT
 
 # Gain smoother unit tests
-add_executable(gain_smoother_test
-    gain_smoother_test.cpp
-)
-
-target_link_libraries(gain_smoother_test
-    PRIVATE
-        orpheus_routing
-        GTest::gtest
-        GTest::gtest_main
-)
-
-target_include_directories(gain_smoother_test
-    PRIVATE
-        ${CMAKE_SOURCE_DIR}/include
-        ${CMAKE_SOURCE_DIR}/src/core
-)
-
-add_test(
-    NAME gain_smoother_test
-    COMMAND gain_smoother_test
-)
+orpheus_add_gtest(gain_smoother_test
+    LIBS orpheus_routing
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core)
 
 # Routing matrix unit tests
-add_executable(routing_matrix_test
-    routing_matrix_test.cpp
-)
-
-target_link_libraries(routing_matrix_test
-    PRIVATE
-        orpheus_routing
-        GTest::gtest
-        GTest::gtest_main
-)
-
-target_include_directories(routing_matrix_test
-    PRIVATE
-        ${CMAKE_SOURCE_DIR}/include
-        ${CMAKE_SOURCE_DIR}/src/core
-)
-
-add_test(
-    NAME routing_matrix_test
-    COMMAND routing_matrix_test
-)
+orpheus_add_gtest(routing_matrix_test
+    LIBS orpheus_routing
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core)
 
 if(TARGET Orpheus::diagnostics)
-    add_executable(loudness_meter_test
-        loudness_meter_test.cpp
-    )
-
-    target_link_libraries(loudness_meter_test
-        PRIVATE
-            Orpheus::diagnostics
-            GTest::gtest
-            GTest::gtest_main
-    )
-
-    add_test(
-        NAME loudness_meter_test
-        COMMAND loudness_meter_test
-    )
+    orpheus_add_gtest(loudness_meter_test
+        LIBS Orpheus::diagnostics)
 endif()
 
-
 # ORP134 G3: graph-neutral routing seam + soundboard facade
-add_executable(audio_graph_test
-    audio_graph_test.cpp
-)
-
-target_link_libraries(audio_graph_test
-    PRIVATE
-        orpheus_routing
-        orpheus_session
-        GTest::gtest
-        GTest::gtest_main
-)
-
-target_include_directories(audio_graph_test
-    PRIVATE
-        ${CMAKE_SOURCE_DIR}/include
-)
-
-add_test(
-    NAME audio_graph_test
-    COMMAND audio_graph_test
-)
+orpheus_add_gtest(audio_graph_test
+    LIBS orpheus_routing orpheus_session
+    INCLUDES ${CMAKE_SOURCE_DIR}/include)
 
 orpheus_stage_runtime_dlls_in_directory()

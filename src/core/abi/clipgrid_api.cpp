@@ -5,12 +5,11 @@
 
 #include <string>
 
-using orpheus::abi_internal::GuardAbiCall;
-using orpheus::abi_internal::ResolveSessionHandle;
 using orpheus::abi_internal::SessionOwnsClip;
 using orpheus::abi_internal::SessionOwnsTrack;
 using orpheus::abi_internal::ToClip;
 using orpheus::abi_internal::ToTrack;
+using orpheus::abi_internal::WithSession;
 
 namespace {
 
@@ -19,19 +18,14 @@ orpheus_status ClipgridAddClip(orpheus_session_handle session, orpheus_track_han
   if (session == nullptr || track == nullptr || desc == nullptr || out_clip == nullptr) {
     return ORPHEUS_STATUS_INVALID_ARGUMENT;
   }
-  return GuardAbiCall([&]() -> orpheus_status {
-    orpheus::core::SessionGraph* session_ptr = nullptr;
-    const orpheus_status status = ResolveSessionHandle(session, session_ptr);
-    if (status != ORPHEUS_STATUS_OK) {
-      return status;
-    }
+  return WithSession(session, [&](orpheus::core::SessionGraph& graph) -> orpheus_status {
     auto* track_ptr = ToTrack(track);
-    if (!SessionOwnsTrack(*session_ptr, track_ptr)) {
+    if (!SessionOwnsTrack(graph, track_ptr)) {
       return ORPHEUS_STATUS_NOT_FOUND;
     }
     const std::string name = desc->name != nullptr ? desc->name : "";
-    orpheus::core::Clip* clip = session_ptr->add_clip(*track_ptr, name, desc->start_beats,
-                                                      desc->length_beats, desc->scene_index);
+    orpheus::core::Clip* clip =
+        graph.add_clip(*track_ptr, name, desc->start_beats, desc->length_beats, desc->scene_index);
     *out_clip = reinterpret_cast<orpheus_clip_handle>(clip);
     return ORPHEUS_STATUS_OK;
   });
@@ -41,14 +35,8 @@ orpheus_status ClipgridRemoveClip(orpheus_session_handle session, orpheus_clip_h
   if (session == nullptr || clip == nullptr) {
     return ORPHEUS_STATUS_INVALID_ARGUMENT;
   }
-  return GuardAbiCall([&]() -> orpheus_status {
-    orpheus::core::SessionGraph* session_ptr = nullptr;
-    const orpheus_status status = ResolveSessionHandle(session, session_ptr);
-    if (status != ORPHEUS_STATUS_OK) {
-      return status;
-    }
-    auto* clip_ptr = ToClip(clip);
-    if (!session_ptr->remove_clip(clip_ptr)) {
+  return WithSession(session, [&](orpheus::core::SessionGraph& graph) -> orpheus_status {
+    if (!graph.remove_clip(ToClip(clip))) {
       return ORPHEUS_STATUS_NOT_FOUND;
     }
     return ORPHEUS_STATUS_OK;
@@ -60,17 +48,12 @@ orpheus_status ClipgridSetClipStart(orpheus_session_handle session, orpheus_clip
   if (session == nullptr || clip == nullptr) {
     return ORPHEUS_STATUS_INVALID_ARGUMENT;
   }
-  return GuardAbiCall([&]() -> orpheus_status {
-    orpheus::core::SessionGraph* session_ptr = nullptr;
-    const orpheus_status status = ResolveSessionHandle(session, session_ptr);
-    if (status != ORPHEUS_STATUS_OK) {
-      return status;
-    }
+  return WithSession(session, [&](orpheus::core::SessionGraph& graph) -> orpheus_status {
     auto* clip_ptr = ToClip(clip);
-    if (!SessionOwnsClip(*session_ptr, clip_ptr)) {
+    if (!SessionOwnsClip(graph, clip_ptr)) {
       return ORPHEUS_STATUS_NOT_FOUND;
     }
-    session_ptr->set_clip_start(*clip_ptr, start_beats);
+    graph.set_clip_start(*clip_ptr, start_beats);
     return ORPHEUS_STATUS_OK;
   });
 }
@@ -80,17 +63,12 @@ orpheus_status ClipgridSetClipLength(orpheus_session_handle session, orpheus_cli
   if (session == nullptr || clip == nullptr) {
     return ORPHEUS_STATUS_INVALID_ARGUMENT;
   }
-  return GuardAbiCall([&]() -> orpheus_status {
-    orpheus::core::SessionGraph* session_ptr = nullptr;
-    const orpheus_status status = ResolveSessionHandle(session, session_ptr);
-    if (status != ORPHEUS_STATUS_OK) {
-      return status;
-    }
+  return WithSession(session, [&](orpheus::core::SessionGraph& graph) -> orpheus_status {
     auto* clip_ptr = ToClip(clip);
-    if (!SessionOwnsClip(*session_ptr, clip_ptr)) {
+    if (!SessionOwnsClip(graph, clip_ptr)) {
       return ORPHEUS_STATUS_NOT_FOUND;
     }
-    session_ptr->set_clip_length(*clip_ptr, length_beats);
+    graph.set_clip_length(*clip_ptr, length_beats);
     return ORPHEUS_STATUS_OK;
   });
 }
@@ -100,17 +78,12 @@ orpheus_status ClipgridSetClipScene(orpheus_session_handle session, orpheus_clip
   if (session == nullptr || clip == nullptr) {
     return ORPHEUS_STATUS_INVALID_ARGUMENT;
   }
-  return GuardAbiCall([&]() -> orpheus_status {
-    orpheus::core::SessionGraph* session_ptr = nullptr;
-    const orpheus_status status = ResolveSessionHandle(session, session_ptr);
-    if (status != ORPHEUS_STATUS_OK) {
-      return status;
-    }
+  return WithSession(session, [&](orpheus::core::SessionGraph& graph) -> orpheus_status {
     auto* clip_ptr = ToClip(clip);
-    if (!SessionOwnsClip(*session_ptr, clip_ptr)) {
+    if (!SessionOwnsClip(graph, clip_ptr)) {
       return ORPHEUS_STATUS_NOT_FOUND;
     }
-    session_ptr->set_clip_scene(*clip_ptr, scene_index);
+    graph.set_clip_scene(*clip_ptr, scene_index);
     return ORPHEUS_STATUS_OK;
   });
 }
@@ -119,13 +92,8 @@ orpheus_status ClipgridCommit(orpheus_session_handle session) {
   if (session == nullptr) {
     return ORPHEUS_STATUS_INVALID_ARGUMENT;
   }
-  return GuardAbiCall([&]() -> orpheus_status {
-    orpheus::core::SessionGraph* session_ptr = nullptr;
-    const orpheus_status status = ResolveSessionHandle(session, session_ptr);
-    if (status != ORPHEUS_STATUS_OK) {
-      return status;
-    }
-    session_ptr->commit_clip_grid();
+  return WithSession(session, [&](orpheus::core::SessionGraph& graph) -> orpheus_status {
+    graph.commit_clip_grid();
     return ORPHEUS_STATUS_OK;
   });
 }
@@ -135,16 +103,11 @@ orpheus_status ClipgridTriggerScene(orpheus_session_handle session,
   if (session == nullptr || desc == nullptr) {
     return ORPHEUS_STATUS_INVALID_ARGUMENT;
   }
-  return GuardAbiCall([&]() -> orpheus_status {
-    orpheus::core::SessionGraph* session_ptr = nullptr;
-    const orpheus_status status = ResolveSessionHandle(session, session_ptr);
-    if (status != ORPHEUS_STATUS_OK) {
-      return status;
-    }
+  return WithSession(session, [&](orpheus::core::SessionGraph& graph) -> orpheus_status {
     orpheus::core::QuantizationWindow window;
     window.grid_beats = desc->quant.grid_beats;
     window.tolerance_beats = desc->quant.tolerance_beats;
-    session_ptr->trigger_scene(desc->scene_index, desc->position_beats, window);
+    graph.trigger_scene(desc->scene_index, desc->position_beats, window);
     return ORPHEUS_STATUS_OK;
   });
 }
@@ -154,16 +117,11 @@ orpheus_status ClipgridEndScene(orpheus_session_handle session,
   if (session == nullptr || desc == nullptr) {
     return ORPHEUS_STATUS_INVALID_ARGUMENT;
   }
-  return GuardAbiCall([&]() -> orpheus_status {
-    orpheus::core::SessionGraph* session_ptr = nullptr;
-    const orpheus_status status = ResolveSessionHandle(session, session_ptr);
-    if (status != ORPHEUS_STATUS_OK) {
-      return status;
-    }
+  return WithSession(session, [&](orpheus::core::SessionGraph& graph) -> orpheus_status {
     orpheus::core::QuantizationWindow window;
     window.grid_beats = desc->quant.grid_beats;
     window.tolerance_beats = desc->quant.tolerance_beats;
-    session_ptr->end_scene(desc->scene_index, desc->position_beats, window);
+    graph.end_scene(desc->scene_index, desc->position_beats, window);
     return ORPHEUS_STATUS_OK;
   });
 }
@@ -173,14 +131,9 @@ orpheus_status ClipgridCommitArrangement(orpheus_session_handle session,
   if (session == nullptr) {
     return ORPHEUS_STATUS_INVALID_ARGUMENT;
   }
-  return GuardAbiCall([&]() -> orpheus_status {
-    const double fallback = desc != nullptr ? desc->fallback_scene_length_beats : 0.0;
-    orpheus::core::SessionGraph* session_ptr = nullptr;
-    const orpheus_status status = ResolveSessionHandle(session, session_ptr);
-    if (status != ORPHEUS_STATUS_OK) {
-      return status;
-    }
-    session_ptr->commit_arrangement(fallback);
+  const double fallback = desc != nullptr ? desc->fallback_scene_length_beats : 0.0;
+  return WithSession(session, [&](orpheus::core::SessionGraph& graph) -> orpheus_status {
+    graph.commit_arrangement(fallback);
     return ORPHEUS_STATUS_OK;
   });
 }
@@ -201,16 +154,7 @@ const orpheus_clipgrid_api_v1 kClipgridApiV1{ORPHEUS_CLIPGRID_CAP_V1_CORE |
 
 extern "C" ORPHEUS_API const orpheus_clipgrid_api_v1*
 orpheus_clipgrid_abi_v1(uint32_t want_major, uint32_t* got_major, uint32_t* got_minor) {
-  if (got_major != nullptr) {
-    *got_major = ORPHEUS_ABI_MAJOR;
-  }
-  if (got_minor != nullptr) {
-    *got_minor = ORPHEUS_ABI_MINOR;
-  }
-  if (want_major != ORPHEUS_ABI_MAJOR) {
-    return nullptr;
-  }
-  return &kClipgridApiV1;
+  return orpheus::abi_internal::NegotiateAbi(kClipgridApiV1, want_major, got_major, got_minor);
 }
 
 extern "C" TREEFALL_API const treefall_clipgrid_api_v1*

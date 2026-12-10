@@ -2,7 +2,7 @@
 
 **Purpose:** Demonstrates soundboard-style playback with multiple simultaneous clips
 
-This example shows how to use the Treefall SDK for real-time multi-clip triggering, similar to professional soundboard applications like SpotOn, QLab, or Clip Composer.
+This example shows how to use the Treefall SDK for real-time multi-clip triggering, similar to a professional soundboard application.
 
 ## Features Demonstrated
 
@@ -157,8 +157,7 @@ This is **sample-accurate** and **instant** - no fade-outs or delays.
 ## Platform Support
 
 - **macOS:** CoreAudio driver (real-time audio output)
-- **Windows:** Dummy driver (no audio output - WASAPI coming soon)
-- **Linux:** Dummy driver (no audio output - ALSA/JACK coming soon)
+- **Windows and Linux:** Dummy driver (no audio output); see `docs/SUPPORT_MATRIX.md` for backend status
 
 ## Performance Characteristics
 
@@ -186,7 +185,7 @@ This is **sample-accurate** and **instant** - no fade-outs or delays.
 
 
 ## Troubleshooting
-For advanced features (routing, gain, fades, looping), see the **Clip Composer** application.
+
 **Problem: "Failed to load <file>"**
 
 - Check file exists and path is correct
@@ -239,10 +238,6 @@ The example follows this pattern:
 - `simple_player` - Basic single-clip playback
 - `../offline_renderer/README.md` - Installed public-API offline rendering recipe (no executable)
 
-**For production-ready soundboard:**
-
-- **Clip Composer** - Professional soundboard with 960 clips, routing, GUI
-
 **For SDK documentation:**
 
 - [Treefall SDK documentation](https://docs.treefall.dev/)
@@ -256,5 +251,4 @@ The example follows this pattern:
 
 ---
 
-**Last Updated:** October 26, 2025
 **SDK Version:** 0.9.6

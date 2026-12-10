@@ -32,13 +32,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         build_type: [Debug, Release]
-        include:
-          - os: ubuntu-latest
-            generator: 'Unix Makefiles'
-            sanitizers: ON
-          - os: macos-latest
-            generator: 'Unix Makefiles'
-            sanitizers: ON
         # macOS runners bill at 10x. Keep the sanitizer-bearing Debug leg (the
         # platform-specific value) and drop macOS Release — Ubuntu already covers
         # Release, so the second 10x leg was near-redundant. Halves macOS spend.
@@ -54,14 +47,6 @@ jobs:
       - name: Install libsndfile (Ubuntu)
         if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get update && sudo apt-get install -y libsndfile1-dev
-
-      - name: Install JUCE Linux dependencies (Ubuntu)
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          sudo apt-get install -y \
-            libasound2-dev libcurl4-openssl-dev libfontconfig1-dev libfreetype-dev \
-            libgtk-3-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
-            libxinerama-dev libxrandr-dev libxrender-dev
 
       - name: Install libsndfile (macOS)
         if: matrix.os == 'macos-latest'
@@ -86,13 +71,13 @@ jobs:
       - name: Configure CMake
         run: |
           SANITIZER_ARG="-DORP_ENABLE_ASAN=OFF -DORP_ENABLE_UBSAN=OFF"
-          if [ "${{ matrix.build_type }}" == "Debug" ] && [ "${{ matrix.sanitizers }}" == "ON" ]; then
+          if [ "${{ matrix.build_type }}" == "Debug" ]; then
             SANITIZER_ARG="-DORP_ENABLE_ASAN=ON -DORP_ENABLE_UBSAN=ON"
           fi
 
           cmake -S . -B build \
             -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
-            -G "${{ matrix.generator }}" \
+            -G "Unix Makefiles" \
             -DORPHEUS_ENABLE_REALTIME=ON \
             $SANITIZER_ARG \
             2>&1 | tee cmake_output.log
@@ -139,7 +124,7 @@ jobs:
           set +e
           set -o pipefail
           mkdir -p build/ci-evidence
-          if [ "${{ matrix.build_type }}" == "Debug" ] && [ "${{ matrix.sanitizers }}" == "ON" ]; then
+          if [ "${{ matrix.build_type }}" == "Debug" ]; then
             ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 ORP_SANITIZED_BUILD=1 \
               ctest --test-dir build --output-on-failure --build-config ${{ matrix.build_type }} \
               2>&1 | tee build/ci-evidence/ctest.log
@@ -260,14 +245,18 @@ jobs:
         timeout-minutes: 10
 
   # ============================================================================
-  # C++ Linting
-  # ============================================================================
   # Focused Linux ThreadSanitizer evidence (separate from ASan/UBSan)
   # ============================================================================
   linux-tsan:
     name: Linux TSan ingress and realtime evidence
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      TSAN_TESTS: >-
+        command_ingress_test voice_state_tsan_test callback_loss_telemetry_test
+        realtime_harness_test streaming_seek_test performance_monitor_test
+        performance_integration_test realtime_diagnostics_test callback_queue_stress_test
+        endpoint_monitor_core_test
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4
         with:
@@ -296,7 +285,7 @@ jobs:
             -DCMAKE_CXX_FLAGS='-fsanitize=thread -g' \
             -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=thread' 2>&1 | tee build-tsan/configure.log
       - name: Build focused TSan targets
-        run: cmake --build build-tsan --parallel 4 --target command_ingress_test voice_state_tsan_test callback_loss_telemetry_test realtime_harness_test streaming_seek_test performance_monitor_test performance_integration_test realtime_diagnostics_test callback_queue_stress_test
+        run: cmake --build build-tsan --parallel 4 --target $TSAN_TESTS
         timeout-minutes: 20
       - name: Run focused TSan tests
         run: |
@@ -305,7 +294,7 @@ jobs:
           set +e
           TSAN_OPTIONS=halt_on_error=1:exitcode=66 ORP_SANITIZED_BUILD=1 \
             ctest --test-dir build-tsan --build-config Debug --output-on-failure -j 1 --timeout 300 \
-            -R '^(command_ingress_test|voice_state_tsan_test|callback_loss_telemetry_test|realtime_harness_test|streaming_seek_test|performance_monitor_test|performance_integration_test|realtime_diagnostics_test|callback_queue_stress_test)$' \
+            -R "^(${TSAN_TESTS// /|})\$" \
             2>&1 | tee build-tsan/evidence/ctest.log
           status=${PIPESTATUS[0]}
           set -e
@@ -511,6 +500,8 @@ jobs:
           print("Validated exactly five native offline evidence records")
           PY
 
+  # ============================================================================
+  # C++ Linting
   # ============================================================================
   cpp-lint:
     name: C++ Lint

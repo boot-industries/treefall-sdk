@@ -7,8 +7,11 @@
 // Access implementation for processAudio
 #include "../../src/core/transport/transport_controller.h"
 
+#include "../support/recording_transport_callback.hpp"
 #include "../support/sanitizer_guard.hpp"
+#include "../support/transport_audio_adapter.hpp"
 #include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -68,126 +71,19 @@ protected:
     }
   }
 
-  // Test transport callback
-  class TestTransportCallback : public ITransportCallback {
-  public:
-    void onClipStarted(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                       TransportPosition position) override {
-      m_clipsStarted.fetch_add(1, std::memory_order_relaxed);
-    }
+  using TestTransportCallback = orpheus::tests::support::AtomicCountingTransportCallback;
 
-    void onClipStopped(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                       TransportPosition position) override {
-      m_clipsStopped.fetch_add(1, std::memory_order_relaxed);
-    }
-
-    void onClipLooped(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                      TransportPosition position) override {
-      // Not used in stress tests
-    }
-
-    void onBufferUnderrun(TransportPosition position) override {
-      // Not tested yet
-      (void)position;
-    }
-
-    int getClipsStarted() const {
-      return m_clipsStarted.load(std::memory_order_relaxed);
-    }
-
-    int getClipsStopped() const {
-      return m_clipsStopped.load(std::memory_order_relaxed);
-    }
-
-    void reset() {
-      m_clipsStarted.store(0, std::memory_order_relaxed);
-      m_clipsStopped.store(0, std::memory_order_relaxed);
-    }
-
-  private:
-    std::atomic<int> m_clipsStarted{0};
-    std::atomic<int> m_clipsStopped{0};
-  };
-
-  // Transport audio adapter (connects transport to driver)
-  class TransportAudioAdapter : public IAudioCallback {
-  public:
-    explicit TransportAudioAdapter(TransportController* transport) : m_transport(transport) {}
-
-    void processAudio(const AudioProcessBlock& block) noexcept override {
-      if (m_transport) {
-        TransportTimeReference reference;
-        reference.device_sample_position = block.device_sample_position;
-        reference.host_time_nanoseconds = block.host_time_nanoseconds;
-        reference.discontinuity = block.discontinuity;
-        m_transport->processAudioWithTimeReference(block.output_buffers, block.num_output_channels,
-                                                   block.num_frames, reference);
-      }
-
-      m_callbackCount.fetch_add(1, std::memory_order_relaxed);
-    }
-
-    int getCallbackCount() const {
-      return m_callbackCount.load(std::memory_order_relaxed);
-    }
-
-  private:
-    TransportController* m_transport;
-    std::atomic<int> m_callbackCount{0};
-  };
+  using TransportAudioAdapter = orpheus::tests::support::TransportAudioAdapter;
 
   // Generate a simple test audio file (sine wave)
   std::string createTestAudioFile(const std::string& filename, float frequency,
                                   float duration_seconds) {
     const uint32_t sample_rate = 48000;
-    const uint16_t num_channels = 2;
-    const int64_t num_frames = static_cast<int64_t>(duration_seconds * sample_rate);
-
-    std::vector<float> audio_data(num_frames * num_channels);
-
-    // Generate sine wave
-    for (int64_t i = 0; i < num_frames; ++i) {
-      float sample = 0.3f * std::sin(2.0f * M_PI * frequency * i / sample_rate);
-      audio_data[i * 2 + 0] = sample; // Left
-      audio_data[i * 2 + 1] = sample; // Right
-    }
-
-    // Write to temp file (simple WAV format)
-    std::string filepath = (m_tempDir / filename).string();
-    std::ofstream file(filepath, std::ios::binary);
-
-    // WAV header (simplified, 44 bytes)
-    uint32_t data_size = num_frames * num_channels * sizeof(int16_t);
-    uint32_t file_size = 36 + data_size;
-
-    file.write("RIFF", 4);
-    file.write(reinterpret_cast<const char*>(&file_size), 4);
-    file.write("WAVE", 4);
-    file.write("fmt ", 4);
-
-    uint32_t fmt_size = 16;
-    uint16_t audio_format = 1; // PCM
-    uint16_t block_align = num_channels * 2;
-    uint32_t byte_rate = sample_rate * block_align;
-    uint16_t bits_per_sample = 16;
-
-    file.write(reinterpret_cast<const char*>(&fmt_size), 4);
-    file.write(reinterpret_cast<const char*>(&audio_format), 2);
-    file.write(reinterpret_cast<const char*>(&num_channels), 2);
-    file.write(reinterpret_cast<const char*>(&sample_rate), 4);
-    file.write(reinterpret_cast<const char*>(&byte_rate), 4);
-    file.write(reinterpret_cast<const char*>(&block_align), 2);
-    file.write(reinterpret_cast<const char*>(&bits_per_sample), 2);
-    file.write("data", 4);
-    file.write(reinterpret_cast<const char*>(&data_size), 4);
-
-    // Write audio data (convert float to int16)
-    for (size_t i = 0; i < audio_data.size(); ++i) {
-      int16_t sample = static_cast<int16_t>(audio_data[i] * 32767.0f);
-      file.write(reinterpret_cast<const char*>(&sample), 2);
-    }
-
-    file.close();
+    const auto num_frames = static_cast<uint64_t>(duration_seconds * sample_rate);
+    const std::string filepath = orpheus::tests::support::WritePcm16Wav(
+        m_tempDir / filename, sample_rate, 2, num_frames, [=](uint64_t i, uint16_t) -> float {
+          return 0.3f * std::sin(2.0f * M_PI * frequency * i / sample_rate);
+        });
     m_tempFiles.push_back(filepath);
     return filepath;
   }
@@ -272,7 +168,7 @@ TEST_F(MultiClipStressTest, SixteenSimultaneousClips) {
   m_transport->processCallbacks();
 
   // Verify all clips started (callbacks all delivered — no drops).
-  EXPECT_EQ(m_callback->getClipsStarted(), 16);
+  EXPECT_EQ(m_callback->startCount.load(), 16);
 
   // Looping clips (first 8) must still be playing after sustained processing.
   int playing_count = 0;
@@ -305,7 +201,7 @@ TEST_F(MultiClipStressTest, SixteenSimultaneousClips) {
   std::cout << "[Stress Test] 16 simultaneous clips with metadata: PASSED\n";
   std::cout << "  - Buffers driven: " << kNumBuffers << " (~" << (kNumBuffers * 512 / 48000)
             << "s of audio)\n";
-  std::cout << "  - Clips started: " << m_callback->getClipsStarted() << "\n";
+  std::cout << "  - Clips started: " << m_callback->startCount.load() << "\n";
   std::cout << "  - Still playing: " << playing_count << " / 16 (looping: " << looping_still_playing
             << "/8)\n";
   std::cout << "  - Gain settings: -12, -6, 0, +3 dB (rotated)\n";
@@ -373,7 +269,7 @@ TEST_F(MultiClipStressTest, RapidStartStop) {
   std::cout << "  - Operations: " << operations << "\n";
   std::cout << "  - Duration: " << duration_ms << " ms\n";
   std::cout << "  - Operations/second: " << operations_per_second << "\n";
-  std::cout << "  - Clips started: " << m_callback->getClipsStarted() << "\n";
+  std::cout << "  - Clips started: " << m_callback->startCount.load() << "\n";
 
   EXPECT_GT(operations_per_second, 100.0f); // Should exceed 100 ops/second
 }
@@ -561,8 +457,8 @@ TEST_F(MultiClipStressTest, DISABLED_LongDurationTest) {
       auto elapsed_minutes =
           std::chrono::duration_cast<std::chrono::minutes>(now - start_time).count();
       std::cout << "  - Progress: " << elapsed_minutes << " minutes elapsed\n";
-      std::cout << "    Clips started: " << m_callback->getClipsStarted() << "\n";
-      std::cout << "    Clips stopped: " << m_callback->getClipsStopped() << "\n";
+      std::cout << "    Clips started: " << m_callback->startCount.load() << "\n";
+      std::cout << "    Clips stopped: " << m_callback->stopCount.load() << "\n";
       std::cout << "    Audio callbacks: " << adapter->getCallbackCount() << "\n";
       next_report = now + std::chrono::minutes(5);
     }
@@ -577,8 +473,8 @@ TEST_F(MultiClipStressTest, DISABLED_LongDurationTest) {
 
   std::cout << "[Stress Test] Long-duration test: PASSED\n";
   std::cout << "  - Total duration: " << total_minutes << " minutes\n";
-  std::cout << "  - Clips started: " << m_callback->getClipsStarted() << "\n";
-  std::cout << "  - Clips stopped: " << m_callback->getClipsStopped() << "\n";
+  std::cout << "  - Clips started: " << m_callback->startCount.load() << "\n";
+  std::cout << "  - Clips stopped: " << m_callback->stopCount.load() << "\n";
   std::cout << "  - Audio callbacks: " << adapter->getCallbackCount() << "\n";
   std::cout << "  - No crashes or underruns detected\n";
 }
