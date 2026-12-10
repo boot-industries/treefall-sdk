@@ -1,20 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "../common/pinned_math.h"
-#include "../common/realtime_counter.h"
 #include "transport_controller.h"
 #include <algorithm>
 #include <bit>
-#include <cassert>
-#include <cmath>
-#include <cstring>
-#include <limits>
-#include <new>
 #include <orpheus/session_graph.h> // For SessionGraph
-
-// MSVC and some platforms don't define M_PI_2 by default
-#ifndef M_PI_2
-#define M_PI_2 1.57079632679489661923
-#endif
 
 namespace orpheus {
 

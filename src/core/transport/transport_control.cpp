@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "../common/pinned_math.h"
-#include "../common/realtime_counter.h"
 #include "transport_controller.h"
 #include <algorithm>
-#include <bit>
-#include <cassert>
 #include <cmath>
-#include <cstring>
-#include <limits>
 #include <new>
 #include <orpheus/session_graph.h> // For SessionGraph
 
@@ -191,9 +186,7 @@ SessionGraphError TransportController::makeStartContextLocked(
     if (it != m_sourceRegistry.entries().end()) {
       auto& entry = it->second;
       stopOthersOnPlay = entry.stopOthersOnPlay;
-      if (entry.sourceLayout == ChannelLayout::Unspecified ||
-          !isValidSpeakerPatch(entry.sourceLayout, entry.speakerPatchSize, entry.speakerPatch,
-                               entry.metadata.num_channels)) {
+      if (!hasStartableSourceLayout(entry)) {
         context.reset();
         return SessionGraphError::InvalidParameter;
       }
@@ -295,70 +288,35 @@ SessionGraphError TransportController::makeStartContextLocked(
 }
 
 SessionGraphError TransportController::startClip(ClipHandle handle, StartRequestTag requestTag) {
-  if (handle == 0)
-    return SessionGraphError::InvalidHandle;
-  std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
-  const auto entry = m_sourceRegistry.entries().find(handle);
-  if (entry != m_sourceRegistry.entries().end() &&
-      (entry->second.sourceLayout == ChannelLayout::Unspecified ||
-       !isValidSpeakerPatch(entry->second.sourceLayout, entry->second.speakerPatchSize,
-                            entry->second.speakerPatch, entry->second.metadata.num_channels)))
-    return SessionGraphError::InvalidParameter;
-  const uint32_t index = acquireCommandNode();
-  if (index == UINT32_MAX) {
-    return SessionGraphError::NotReady;
-  }
-  CommandReservation reservation(*this, index);
-  TransportCommand& cmd = m_commandNodes[index].command;
-  cmd = TransportCommand{};
-  cmd.type = TransportCommand::Type::Start;
-  cmd.handle = handle;
-  cmd.requestTag = requestTag;
-  std::shared_ptr<ClipPlaybackContext> context;
-  SourceCommandLifetime* lifetime = nullptr;
-  StreamingClipSource* source = nullptr;
-  StreamingClipSource::PrimeReservation prime{};
-  bool stopOthers = false;
-  const SessionGraphError result =
-      makeStartContextLocked(handle, false, context, lifetime, source, prime, stopOthers);
-  if (result != SessionGraphError::OK) {
-    if (source != nullptr && prime.pageMask != 0)
-      source->releaseCommandPrime(prime);
-    if (lifetime != nullptr)
-      m_sourceRegistry.releaseSourceCommand(lifetime);
-    return result;
-  }
-  cmd.type = stopOthers ? TransportCommand::Type::StartWithStopOthers : cmd.type;
-  cmd.startContext = std::move(context);
-  cmd.sourceLifetime = lifetime;
-  cmd.startSource = source;
-  cmd.startPrime = prime;
-  const SessionGraphError published = reservation.publish();
-  if (published == SessionGraphError::OK)
-    reservation.disarm();
-  return published;
+  return postStartCommand(handle, requestTag, false);
 }
 
 SessionGraphError TransportController::startClipWithGroupChoke(ClipHandle handle,
                                                                StartRequestTag requestTag) {
+  return postStartCommand(handle, requestTag, true);
+}
+
+SessionGraphError TransportController::postStartCommand(ClipHandle handle,
+                                                        StartRequestTag requestTag,
+                                                        bool groupChoke) {
   if (handle == 0)
     return SessionGraphError::InvalidHandle;
   std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
   const auto entry = m_sourceRegistry.entries().find(handle);
-  if (entry == m_sourceRegistry.entries().end())
-    return SessionGraphError::ClipNotRegistered;
-  if (entry->second.sourceLayout == ChannelLayout::Unspecified ||
-      !isValidSpeakerPatch(entry->second.sourceLayout, entry->second.speakerPatchSize,
-                           entry->second.speakerPatch, entry->second.metadata.num_channels))
+  if (entry == m_sourceRegistry.entries().end()) {
+    if (groupChoke)
+      return SessionGraphError::ClipNotRegistered;
+  } else if (!hasStartableSourceLayout(entry->second)) {
     return SessionGraphError::InvalidParameter;
+  }
   const uint32_t index = acquireCommandNode();
   if (index == UINT32_MAX) {
     return SessionGraphError::NotReady;
   }
   CommandReservation reservation(*this, index);
   TransportCommand& cmd = m_commandNodes[index].command;
-  cmd = TransportCommand{};
-  cmd.type = TransportCommand::Type::StartWithGroupChoke;
+  cmd.type =
+      groupChoke ? TransportCommand::Type::StartWithGroupChoke : TransportCommand::Type::Start;
   cmd.handle = handle;
   cmd.requestTag = requestTag;
   std::shared_ptr<ClipPlaybackContext> context;
@@ -367,7 +325,7 @@ SessionGraphError TransportController::startClipWithGroupChoke(ClipHandle handle
   StreamingClipSource::PrimeReservation prime{};
   bool stopOthers = false;
   const SessionGraphError result =
-      makeStartContextLocked(handle, true, context, lifetime, source, prime, stopOthers);
+      makeStartContextLocked(handle, groupChoke, context, lifetime, source, prime, stopOthers);
   if (result != SessionGraphError::OK) {
     if (source != nullptr && prime.pageMask != 0)
       source->releaseCommandPrime(prime);
@@ -375,14 +333,13 @@ SessionGraphError TransportController::startClipWithGroupChoke(ClipHandle handle
       m_sourceRegistry.releaseSourceCommand(lifetime);
     return result;
   }
+  if (!groupChoke && stopOthers)
+    cmd.type = TransportCommand::Type::StartWithStopOthers;
   cmd.startContext = std::move(context);
   cmd.sourceLifetime = lifetime;
   cmd.startSource = source;
   cmd.startPrime = prime;
-  const SessionGraphError published = reservation.publish();
-  if (published == SessionGraphError::OK)
-    reservation.disarm();
-  return published;
+  return reservation.publish();
 }
 
 SessionGraphError TransportController::stopClip(ClipHandle handle) {
@@ -724,32 +681,18 @@ SessionGraphError TransportController::updateClipTrimPoints(ClipHandle handle,
   }
   CommandReservation reservation(*this, index);
   TransportCommand& cmd = m_commandNodes[index].command;
-  cmd = TransportCommand{};
   cmd.type = TransportCommand::Type::UpdateTrim;
   cmd.handle = handle;
   cmd.data.trim = {trimInSamples, trimOutSamples};
-  auto* streaming =
-      it->second.source ? dynamic_cast<StreamingClipSource*>(it->second.source.get()) : nullptr;
-  if (streaming != nullptr) {
-    cmd.sourceLifetime = it->second.commandLifetime.get();
-    if (cmd.sourceLifetime == nullptr) {
-      return SessionGraphError::InternalError;
-    }
-    m_sourceRegistry.retainSourceCommand(cmd.sourceLifetime);
-    const auto result = streaming->prepareLoopAnchorTransition(
-        programStartSample(trimInSamples, it->second.segmentCount, it->second.segments),
-        firstRenderFrames(m_config.maxBlockFrames), it->second.loopEnabled,
-        cmd.loopAnchorTransition);
-    if (result != SessionGraphError::OK) {
-      cmd.loopAnchorSource = nullptr;
-      return result;
-    }
-    cmd.loopAnchorSource = streaming;
-  }
+  const SessionGraphError anchor = attachLoopAnchor(
+      it->second, cmd,
+      programStartSample(trimInSamples, it->second.segmentCount, it->second.segments),
+      it->second.loopEnabled);
+  if (anchor != SessionGraphError::OK)
+    return anchor;
   const auto result = reservation.publish();
   if (result != SessionGraphError::OK)
     return result;
-  reservation.disarm();
   it->second.trimInSamples = trimInSamples;
   it->second.trimOutSamples = trimOutSamples;
   return SessionGraphError::OK;
@@ -783,7 +726,6 @@ SessionGraphError TransportController::updateClipFades(ClipHandle handle, double
   }
   CommandReservation reservation(*this, index);
   TransportCommand& cmd = m_commandNodes[index].command;
-  cmd = TransportCommand{};
   cmd.type = TransportCommand::Type::UpdateFade;
   cmd.handle = handle;
   cmd.data.fade.inSeconds = fadeInSeconds;
@@ -793,7 +735,6 @@ SessionGraphError TransportController::updateClipFades(ClipHandle handle, double
   const SessionGraphError result = reservation.publish();
   if (result != SessionGraphError::OK)
     return result;
-  reservation.disarm();
   it->second.fadeInSeconds = fadeInSeconds;
   it->second.fadeOutSeconds = fadeOutSeconds;
   it->second.fadeInCurve = fadeInCurve;
@@ -823,7 +764,6 @@ SessionGraphError TransportController::updateClipGain(ClipHandle handle, float g
   }
   CommandReservation reservation(*this, index);
   TransportCommand& cmd = m_commandNodes[index].command;
-  cmd = TransportCommand{};
   cmd.type = TransportCommand::Type::UpdateGain;
   cmd.handle = handle;
   cmd.data.gain.db = gainDb;
@@ -831,7 +771,6 @@ SessionGraphError TransportController::updateClipGain(ClipHandle handle, float g
   const SessionGraphError result = reservation.publish();
   if (result != SessionGraphError::OK)
     return result;
-  reservation.disarm();
   it->second.gainDb = gainDb;
   return SessionGraphError::OK;
 }
@@ -849,31 +788,18 @@ SessionGraphError TransportController::setClipLoopMode(ClipHandle handle, bool s
   }
   CommandReservation reservation(*this, index);
   TransportCommand& cmd = m_commandNodes[index].command;
-  cmd = TransportCommand{};
   cmd.type = TransportCommand::Type::UpdateLoop;
   cmd.handle = handle;
   cmd.data.booleanValue = shouldLoop;
-  auto* streaming =
-      it->second.source ? dynamic_cast<StreamingClipSource*>(it->second.source.get()) : nullptr;
-  if (streaming != nullptr) {
-    cmd.sourceLifetime = it->second.commandLifetime.get();
-    if (!cmd.sourceLifetime) {
-      return SessionGraphError::InternalError;
-    }
-    m_sourceRegistry.retainSourceCommand(cmd.sourceLifetime);
-    const auto result = streaming->prepareLoopAnchorTransition(
-        programStartSample(it->second.trimInSamples, it->second.segmentCount, it->second.segments),
-        firstRenderFrames(m_config.maxBlockFrames), shouldLoop, cmd.loopAnchorTransition);
-    if (result != SessionGraphError::OK) {
-      cmd.loopAnchorSource = nullptr;
-      return result;
-    }
-    cmd.loopAnchorSource = streaming;
-  }
+  const SessionGraphError anchor = attachLoopAnchor(
+      it->second, cmd,
+      programStartSample(it->second.trimInSamples, it->second.segmentCount, it->second.segments),
+      shouldLoop);
+  if (anchor != SessionGraphError::OK)
+    return anchor;
   const auto result = reservation.publish();
   if (result != SessionGraphError::OK)
     return result;
-  reservation.disarm();
   it->second.loopEnabled = shouldLoop;
   return SessionGraphError::OK;
 }
@@ -989,7 +915,6 @@ SessionGraphError TransportController::updateClipMetadata(ClipHandle handle,
   const SessionGraphError postResult = reservation.publish();
   if (postResult != SessionGraphError::OK)
     return postResult;
-  reservation.disarm();
 
   ClipSourceRegistry::applyClipMetadata(it->second, metadata, trimOut);
   return SessionGraphError::OK;
@@ -1113,10 +1038,7 @@ SessionGraphError TransportController::restartClip(ClipHandle handle) {
   if (entry == m_sourceRegistry.entries().end())
     return SessionGraphError::ClipNotRegistered;
   const bool needsStart = countActiveVoicesSnapshot(handle) == 0;
-  if (needsStart &&
-      (entry->second.sourceLayout == ChannelLayout::Unspecified ||
-       !isValidSpeakerPatch(entry->second.sourceLayout, entry->second.speakerPatchSize,
-                            entry->second.speakerPatch, entry->second.metadata.num_channels)))
+  if (needsStart && !hasStartableSourceLayout(entry->second))
     return SessionGraphError::InvalidParameter;
   const uint32_t index = acquireCommandNode();
   if (index == UINT32_MAX)
@@ -1153,6 +1075,29 @@ SessionGraphError TransportController::restartClip(ClipHandle handle) {
     }
   }
   return reservation.publish();
+}
+
+SessionGraphError TransportController::attachLoopAnchor(ClipSourceRegistry::Entry& entry,
+                                                        TransportCommand& cmd, int64_t programStart,
+                                                        bool loopEnabled) {
+  auto* streaming = entry.source ? dynamic_cast<StreamingClipSource*>(entry.source.get()) : nullptr;
+  if (streaming == nullptr) {
+    return SessionGraphError::OK;
+  }
+  cmd.sourceLifetime = entry.commandLifetime.get();
+  if (cmd.sourceLifetime == nullptr) {
+    return SessionGraphError::InternalError;
+  }
+  m_sourceRegistry.retainSourceCommand(cmd.sourceLifetime);
+  const auto result = streaming->prepareLoopAnchorTransition(
+      programStart, firstRenderFrames(m_config.maxBlockFrames), loopEnabled,
+      cmd.loopAnchorTransition);
+  if (result != SessionGraphError::OK) {
+    cmd.loopAnchorSource = nullptr;
+    return result;
+  }
+  cmd.loopAnchorSource = streaming;
+  return SessionGraphError::OK;
 }
 
 SessionGraphError TransportController::seekClip(ClipHandle handle, int64_t position) {

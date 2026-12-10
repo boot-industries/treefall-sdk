@@ -14,7 +14,6 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
-#include <thread>
 #include <type_traits>
 #include <unordered_map>
 
@@ -468,6 +467,16 @@ private:
                                            StreamingClipSource::PrimeReservation& startPrime,
                                            bool& stopOthersOnPlay);
 
+  /// Post a Start (or, with `groupChoke`, StartWithGroupChoke) command: validate the registered
+  /// source layout, prepare the start context and publish. Control thread only.
+  SessionGraphError postStartCommand(ClipHandle handle, StartRequestTag requestTag,
+                                     bool groupChoke);
+
+  /// Prepare the loop-anchor transition a streaming source needs for a trim or loop change and
+  /// attach it to `cmd`. Non-streaming sources need none. Control thread only.
+  SessionGraphError attachLoopAnchor(ClipSourceRegistry::Entry& entry, TransportCommand& cmd,
+                                     int64_t programStart, bool loopEnabled);
+
   /// Process one detached FIFO batch from concurrent control producers.
   void processCommands();
 
@@ -614,9 +623,6 @@ private:
     }
     CommandReservation(const CommandReservation&) = delete;
     CommandReservation& operator=(const CommandReservation&) = delete;
-    void disarm() noexcept {
-      m_armed = false;
-    }
     SessionGraphError publish() noexcept {
       const auto result = m_owner.publishCommandNode(m_index);
       // Publication may already have been consumed and recycled. Only local
