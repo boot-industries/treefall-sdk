@@ -279,7 +279,7 @@ TEST_F(MultichannelTransportTest, MonoVoiceLaneStaysSilentAfterGroupWidthChange)
 // setGroupOutputBus() reference at the same width.
 TEST_F(MultichannelTransportTest, MonoVoiceFollowsGroupWidthSetThroughRoutingMatrix) {
   const auto monoPath =
-      (std::filesystem::temp_directory_path() / "orpheus_mono_matrix_width.wav").string();
+      orpheus::tests::support::UniqueTempPath("orpheus_mono_matrix_width", ".wav").string();
   writeFixture(monoPath, 1);
 
   using Block = std::array<std::array<float, kFrames>, 2>;
