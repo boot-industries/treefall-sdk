@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the buffer sizes a CoreAudio device really supports, from 32 up to 4096
   frames within its reported range, where they listed a fixed 128 to 2048. A
   device without a readable name is now listed under its UID.
+- **CoreAudio endpoint-change callback.** `setEndpointChangeCallback()` now
+  waits for a callback that is still running before it returns, as it already
+  did on Windows: after you replace or clear the callback, or destroy the
+  manager, the previous callback is no longer running and is not started again.
 
 ## [0.9.6] - 2026-12-07
 

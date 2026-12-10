@@ -3,6 +3,7 @@
 
 #if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
 #include "coreaudio/coreaudio_endpoint_monitor.h"
+#include "coreaudio/coreaudio_property_api.h"
 
 #include <orpheus/audio_driver.h>
 #include <orpheus/audio_driver_manager.h>
@@ -28,7 +29,7 @@ std::unique_ptr<IAudioDriverManager> createAudioDriverManagerForTesting(
 
 namespace {
 
-class FakeCoreAudioEndpointPropertyApi final : public ICoreAudioEndpointPropertyApi {
+class FakeCoreAudioEndpointPropertyApi final : public ICoreAudioPropertyApi {
 public:
   struct Listener {
     AudioObjectPropertyAddress address;
@@ -61,6 +62,26 @@ public:
       on_remove_();
     }
     return noErr;
+  }
+
+  OSStatus getPropertyData(AudioObjectID, const AudioObjectPropertyAddress*, UInt32*,
+                           void*) noexcept override {
+    return kAudioHardwareUnknownPropertyError;
+  }
+
+  OSStatus getPropertyDataSize(AudioObjectID, const AudioObjectPropertyAddress*,
+                               UInt32*) noexcept override {
+    return kAudioHardwareUnknownPropertyError;
+  }
+
+  OSStatus setPropertyData(AudioObjectID, const AudioObjectPropertyAddress*, UInt32,
+                           const void*) noexcept override {
+    return kAudioHardwareUnknownPropertyError;
+  }
+
+  OSStatus isPropertySettable(AudioObjectID, const AudioObjectPropertyAddress*,
+                              Boolean*) noexcept override {
+    return kAudioHardwareUnknownPropertyError;
   }
 
   /// Runs inside every successful removal. A monitor removes its listeners
@@ -300,6 +321,111 @@ INSTANTIATE_TEST_SUITE_P(LifecycleCalls, CoreAudioEndpointMonitorReentrantStopTe
                          [](const ::testing::TestParamInfo<ReentrantCall>& info) {
                            return info.param == ReentrantCall::Clear ? "Clear" : "Replace";
                          });
+
+/// A callback that blocks inside the worker until released.
+struct InFlightCallback {
+  struct Outcome {
+    bool returned_while_blocked;
+    bool callback_finished_when_returned;
+  };
+
+  std::function<void()> callback() {
+    return [this] {
+      entered.set_value();
+      released.wait();
+      finished.store(true);
+    };
+  }
+
+  bool awaitEntered() {
+    return entered.get_future().wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+  }
+
+  /// Runs `call` on another thread while the callback is still blocked, then
+  /// releases the callback. The short wait only bounds how long a call that
+  /// wrongly returns early gets to do so; a correct call waits for the release.
+  Outcome runWhileBlocked(const std::function<void()>& call) {
+    std::promise<void> started;
+    std::promise<void> returned;
+    auto returned_future = returned.get_future();
+    std::atomic<bool> finished_when_returned{false};
+    std::thread caller([&] {
+      started.set_value();
+      call();
+      finished_when_returned.store(finished.load());
+      returned.set_value();
+    });
+    started.get_future().wait();
+    const bool early =
+        returned_future.wait_for(std::chrono::milliseconds(50)) == std::future_status::ready;
+    release.set_value();
+    caller.join();
+    return {early, finished_when_returned.load()};
+  }
+
+  std::promise<void> entered;
+  std::promise<void> release;
+  std::shared_future<void> released = release.get_future().share();
+  std::atomic<bool> finished{false};
+};
+
+TEST(CoreAudioEndpointMonitorTest, ReplacingTheCallbackWaitsForOneInFlight) {
+  FakeCoreAudioEndpointPropertyApi api;
+  CoreAudioEndpointMonitor monitor(api);
+  InFlightCallback in_flight;
+  monitor.setCallback(in_flight.callback());
+  api.notify(kAudioHardwarePropertyDevices);
+  ASSERT_TRUE(in_flight.awaitEntered());
+
+  std::promise<void> second_called;
+  auto second_complete = second_called.get_future();
+  const auto outcome = in_flight.runWhileBlocked(
+      [&] { monitor.setCallback([&second_called] { second_called.set_value(); }); });
+  EXPECT_FALSE(outcome.returned_while_blocked);
+  EXPECT_TRUE(outcome.callback_finished_when_returned);
+
+  api.notify(kAudioHardwarePropertyDevices);
+  EXPECT_EQ(second_complete.wait_for(std::chrono::seconds(10)), std::future_status::ready);
+  monitor.setCallback({});
+}
+
+// A callback that clears the callback from inside itself leaves its worker
+// detached and still running. A later clear or destruction from another thread
+// has no worker to join, and must still wait for that callback.
+TEST(CoreAudioEndpointMonitorTest, AClearWaitsForACallbackThatAlreadyClearedItself) {
+  FakeCoreAudioEndpointPropertyApi api;
+  CoreAudioEndpointMonitor monitor(api);
+  InFlightCallback in_flight;
+  const std::function<void()> blocked = in_flight.callback();
+  monitor.setCallback([&monitor, blocked] {
+    monitor.setCallback({});
+    blocked();
+  });
+  api.notify(kAudioHardwarePropertyDevices);
+  ASSERT_TRUE(in_flight.awaitEntered());
+
+  const auto outcome = in_flight.runWhileBlocked([&] { monitor.setCallback({}); });
+  EXPECT_FALSE(outcome.returned_while_blocked);
+  EXPECT_TRUE(outcome.callback_finished_when_returned);
+}
+
+TEST(CoreAudioEndpointMonitorTest, DestroyingWaitsForACallbackThatAlreadyClearedItself) {
+  FakeCoreAudioEndpointPropertyApi api;
+  auto monitor = std::make_unique<CoreAudioEndpointMonitor>(api);
+  InFlightCallback in_flight;
+  const std::function<void()> blocked = in_flight.callback();
+  CoreAudioEndpointMonitor* const raw_monitor = monitor.get();
+  monitor->setCallback([raw_monitor, blocked] {
+    raw_monitor->setCallback({});
+    blocked();
+  });
+  api.notify(kAudioHardwarePropertyDevices);
+  ASSERT_TRUE(in_flight.awaitEntered());
+
+  const auto outcome = in_flight.runWhileBlocked([&] { monitor.reset(); });
+  EXPECT_FALSE(outcome.returned_while_blocked);
+  EXPECT_TRUE(outcome.callback_finished_when_returned);
+}
 
 TEST(AudioDriverManagerEndpointMonitorTest, CallbackGetterWhileAnotherThreadClearsDoesNotDeadlock) {
   // Clearing the endpoint callback joins the monitor worker. A callback in

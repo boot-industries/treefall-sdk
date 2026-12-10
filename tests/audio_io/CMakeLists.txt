@@ -430,6 +430,23 @@ target_include_directories(driver_manager_test
 
 add_test(NAME driver_manager_test COMMAND driver_manager_test)
 
+# Endpoint-monitor worker shared by the CoreAudio and WASAPI monitors.
+# Host-neutral, so the worker the Windows runtime uses is verified everywhere.
+add_executable(endpoint_monitor_core_test
+    endpoint_monitor_core_test.cpp
+)
+target_link_libraries(endpoint_monitor_core_test
+    PRIVATE
+        GTest::gtest
+        GTest::gtest_main
+        Threads::Threads
+)
+target_include_directories(endpoint_monitor_core_test
+    PRIVATE
+        ${CMAKE_SOURCE_DIR}/src/platform/audio_drivers
+)
+add_test(NAME endpoint_monitor_core_test COMMAND endpoint_monitor_core_test)
+
 # Device hot-swap integration tests
 add_executable(device_hot_swap_test
     device_hot_swap_test.cpp

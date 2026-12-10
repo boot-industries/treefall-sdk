@@ -3,35 +3,18 @@
 
 #ifdef _WIN32
 
+#include "../endpoint_monitor_core.h"
 #include "wasapi_endpoint_notifier.h"
 
 #include <chrono>
-#include <condition_variable>
-#include <cstddef>
-#include <cstdint>
 #include <functional>
 #include <memory>
-#include <mutex>
-#include <thread>
 
 namespace orpheus {
 
 /// Time source and timed wait behind the monitor's debounce. The default reads
 /// the steady clock; tests substitute a clock they advance by hand.
-class WasapiEndpointMonitorClock {
-public:
-  using TimePoint = std::chrono::steady_clock::time_point;
-
-  virtual ~WasapiEndpointMonitorClock() = default;
-
-  virtual TimePoint now() = 0;
-
-  /// Called with `lock` held. Waits on `changed` until `ready()` is true or
-  /// `now()` reaches `deadline`, then returns with `lock` held. Wakeups arrive
-  /// through `changed`, so an implementation must wait on it.
-  virtual void waitUntil(std::condition_variable& changed, std::unique_lock<std::mutex>& lock,
-                         TimePoint deadline, const std::function<bool()>& ready) = 0;
-};
+using WasapiEndpointMonitorClock = detail::EndpointMonitorClock;
 
 /// How long a burst of notifications is allowed to settle.
 struct WasapiEndpointMonitorTiming {
@@ -69,7 +52,6 @@ public:
   explicit WasapiEndpointMonitor(NotifierFactory notifier_factory,
                                  WasapiEndpointMonitorTiming timing = {},
                                  std::shared_ptr<WasapiEndpointMonitorClock> clock = nullptr);
-  ~WasapiEndpointMonitor();
   WasapiEndpointMonitor(const WasapiEndpointMonitor&) = delete;
   WasapiEndpointMonitor& operator=(const WasapiEndpointMonitor&) = delete;
 
@@ -83,16 +65,9 @@ public:
   void stop() noexcept;
 
 private:
-  struct State;
-
-  static void onNotification(State* state) noexcept;
-  static void monitorLoop(std::shared_ptr<State> state, std::uint64_t generation);
-  void awaitRetiredWorkers(std::unique_lock<std::mutex>& lifecycle_lock);
-
   NotifierFactory notifier_factory_;
-  std::shared_ptr<State> state_;
   std::unique_ptr<detail::WasapiEndpointNotifier> notifier_;
-  std::thread worker_;
+  detail::EndpointMonitorCore core_;
 };
 
 /// Builds a monitor backed by the MMDevice notification API.
