@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   waits for a callback that is still running before it returns, as it already
   did on Windows: after you replace or clear the callback, or destroy the
   manager, the previous callback is no longer running and is not started again.
+- **WASAPI route failure.** When an output route fails more than once before it
+  is initialized again, `getAudioIoRouteState()` and the telemetry keep the
+  first failure instead of the last, so the reported cause is the one that
+  ended playback.
 
 ## [0.9.6] - 2026-12-07
 

@@ -1096,12 +1096,17 @@ detail::WASAPIRenderStatus WASAPIAudioDriver::rollbackStart() noexcept {
 
 void WASAPIAudioDriver::markTerminalFailure(detail::WASAPIRenderStatus status,
                                             bool backend_reported) noexcept {
-  route_backend_error_.store(backend_reported ? runtime_->lastError() : 0,
-                             std::memory_order_release);
-  route_outcome_.store(status == detail::WASAPIRenderStatus::DeviceInvalidated
-                           ? AudioRouteRuntimeOutcome::OutputRouteUnavailable
-                           : AudioRouteRuntimeOutcome::BackendFailure,
-                       std::memory_order_release);
+  // The first failure after a successful initialize() describes the cause; a later
+  // failure does not replace it.
+  AudioRouteRuntimeOutcome expected = AudioRouteRuntimeOutcome::Healthy;
+  const AudioRouteRuntimeOutcome failure = status == detail::WASAPIRenderStatus::DeviceInvalidated
+                                               ? AudioRouteRuntimeOutcome::OutputRouteUnavailable
+                                               : AudioRouteRuntimeOutcome::BackendFailure;
+  if (route_outcome_.compare_exchange_strong(expected, failure, std::memory_order_acq_rel,
+                                             std::memory_order_acquire)) {
+    route_backend_error_.store(backend_reported ? runtime_->lastError() : 0,
+                               std::memory_order_release);
+  }
   reinitialize_required_.store(true, std::memory_order_release);
   running_.store(false, std::memory_order_release);
   clearCallback();
