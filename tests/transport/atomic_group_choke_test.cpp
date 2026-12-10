@@ -4,6 +4,7 @@
 #include <orpheus/transport_controller.h>
 
 #include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -24,37 +25,12 @@ constexpr size_t kBlockFrames = 64;
 constexpr double kPi = 3.14159265358979323846;
 
 std::string writeStereoSineWav(const std::filesystem::path& path, float frequency) {
-  constexpr uint16_t channels = 2;
-  constexpr uint16_t bitsPerSample = 16;
   constexpr uint32_t durationFrames = kSampleRate * 2;
-  const uint16_t blockAlign = channels * (bitsPerSample / 8);
-  const uint32_t byteRate = kSampleRate * blockAlign;
-  const uint32_t dataSize = durationFrames * blockAlign;
-  const uint32_t riffSize = 36 + dataSize;
-  const uint32_t fmtSize = 16;
-  const uint16_t pcmFormat = 1;
-
-  std::ofstream file(path, std::ios::binary);
-  file.write("RIFF", 4);
-  file.write(reinterpret_cast<const char*>(&riffSize), sizeof(riffSize));
-  file.write("WAVEfmt ", 8);
-  file.write(reinterpret_cast<const char*>(&fmtSize), sizeof(fmtSize));
-  file.write(reinterpret_cast<const char*>(&pcmFormat), sizeof(pcmFormat));
-  file.write(reinterpret_cast<const char*>(&channels), sizeof(channels));
-  file.write(reinterpret_cast<const char*>(&kSampleRate), sizeof(kSampleRate));
-  file.write(reinterpret_cast<const char*>(&byteRate), sizeof(byteRate));
-  file.write(reinterpret_cast<const char*>(&blockAlign), sizeof(blockAlign));
-  file.write(reinterpret_cast<const char*>(&bitsPerSample), sizeof(bitsPerSample));
-  file.write("data", 4);
-  file.write(reinterpret_cast<const char*>(&dataSize), sizeof(dataSize));
-
-  for (uint32_t frame = 0; frame < durationFrames; ++frame) {
-    const float phase = static_cast<float>(2.0 * kPi * frequency * frame / kSampleRate);
-    const int16_t sample = static_cast<int16_t>(std::sin(phase) * 12000.0f);
-    file.write(reinterpret_cast<const char*>(&sample), sizeof(sample));
-    file.write(reinterpret_cast<const char*>(&sample), sizeof(sample));
-  }
-  return path.string();
+  return orpheus::tests::support::WritePcm16Wav(
+      path, kSampleRate, 2, durationFrames, [frequency](uint64_t frame, uint16_t) {
+        const float phase = static_cast<float>(2.0 * kPi * frequency * frame / kSampleRate);
+        return static_cast<int16_t>(std::sin(phase) * 12000.0f);
+      });
 }
 
 struct CallbackEvent {

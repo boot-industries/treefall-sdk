@@ -9,6 +9,7 @@
 
 #include "../support/sanitizer_guard.hpp"
 #include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -140,54 +141,11 @@ protected:
   std::string createTestAudioFile(const std::string& filename, float frequency,
                                   float duration_seconds) {
     const uint32_t sample_rate = 48000;
-    const uint16_t num_channels = 2;
-    const int64_t num_frames = static_cast<int64_t>(duration_seconds * sample_rate);
-
-    std::vector<float> audio_data(num_frames * num_channels);
-
-    // Generate sine wave
-    for (int64_t i = 0; i < num_frames; ++i) {
-      float sample = 0.3f * std::sin(2.0f * M_PI * frequency * i / sample_rate);
-      audio_data[i * 2 + 0] = sample; // Left
-      audio_data[i * 2 + 1] = sample; // Right
-    }
-
-    // Write to temp file (simple WAV format)
-    std::string filepath = (m_tempDir / filename).string();
-    std::ofstream file(filepath, std::ios::binary);
-
-    // WAV header (simplified, 44 bytes)
-    uint32_t data_size = num_frames * num_channels * sizeof(int16_t);
-    uint32_t file_size = 36 + data_size;
-
-    file.write("RIFF", 4);
-    file.write(reinterpret_cast<const char*>(&file_size), 4);
-    file.write("WAVE", 4);
-    file.write("fmt ", 4);
-
-    uint32_t fmt_size = 16;
-    uint16_t audio_format = 1; // PCM
-    uint16_t block_align = num_channels * 2;
-    uint32_t byte_rate = sample_rate * block_align;
-    uint16_t bits_per_sample = 16;
-
-    file.write(reinterpret_cast<const char*>(&fmt_size), 4);
-    file.write(reinterpret_cast<const char*>(&audio_format), 2);
-    file.write(reinterpret_cast<const char*>(&num_channels), 2);
-    file.write(reinterpret_cast<const char*>(&sample_rate), 4);
-    file.write(reinterpret_cast<const char*>(&byte_rate), 4);
-    file.write(reinterpret_cast<const char*>(&block_align), 2);
-    file.write(reinterpret_cast<const char*>(&bits_per_sample), 2);
-    file.write("data", 4);
-    file.write(reinterpret_cast<const char*>(&data_size), 4);
-
-    // Write audio data (convert float to int16)
-    for (size_t i = 0; i < audio_data.size(); ++i) {
-      int16_t sample = static_cast<int16_t>(audio_data[i] * 32767.0f);
-      file.write(reinterpret_cast<const char*>(&sample), 2);
-    }
-
-    file.close();
+    const auto num_frames = static_cast<uint64_t>(duration_seconds * sample_rate);
+    const std::string filepath = orpheus::tests::support::WritePcm16Wav(
+        m_tempDir / filename, sample_rate, 2, num_frames, [=](uint64_t i, uint16_t) -> float {
+          return 0.3f * std::sin(2.0f * M_PI * frequency * i / sample_rate);
+        });
     m_tempFiles.push_back(filepath);
     return filepath;
   }

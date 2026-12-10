@@ -4,6 +4,7 @@
 #include "../../src/core/common/pinned_math.h"
 #include "../../src/core/transport/transport_controller.h"
 #include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -39,48 +40,12 @@ protected:
   }
 
   void createTestAudioFile() {
-    // Create a minimal WAV file (1 second of 0.5 amplitude sine wave, 48kHz, stereo, 16-bit PCM)
-    std::ofstream file(m_testFilePath, std::ios::binary);
-
-    // WAV header (RIFF)
-    file << "RIFF";
-    uint32_t fileSize = 36 + (48000 * 2 * 2);
-    file.write(reinterpret_cast<const char*>(&fileSize), 4);
-    file << "WAVE";
-
-    // fmt chunk
-    file << "fmt ";
-    uint32_t fmtSize = 16;
-    file.write(reinterpret_cast<const char*>(&fmtSize), 4);
-    uint16_t audioFormat = 1; // PCM
-    file.write(reinterpret_cast<const char*>(&audioFormat), 2);
-    uint16_t numChannels = 2;
-    file.write(reinterpret_cast<const char*>(&numChannels), 2);
-    uint32_t sampleRate = 48000;
-    file.write(reinterpret_cast<const char*>(&sampleRate), 4);
-    uint32_t byteRate = 48000 * 2 * 2;
-    file.write(reinterpret_cast<const char*>(&byteRate), 4);
-    uint16_t blockAlign = 4;
-    file.write(reinterpret_cast<const char*>(&blockAlign), 2);
-    uint16_t bitsPerSample = 16;
-    file.write(reinterpret_cast<const char*>(&bitsPerSample), 2);
-
-    // data chunk
-    file << "data";
-    uint32_t dataSize = 48000 * 2 * 2;
-    file.write(reinterpret_cast<const char*>(&dataSize), 4);
-
-    // Write test signal (0.25 amplitude for headroom with gain changes)
-    for (int i = 0; i < 48000; ++i) {
-      // Generate test tone at 440 Hz (A4)
-      float sample = 0.25f * std::sin(2.0f * M_PI * 440.0f * static_cast<float>(i) / 48000.0f);
-      int16_t pcmSample = static_cast<int16_t>(sample * 32767.0f);
-
-      // Write stereo (same sample to both channels)
-      file.write(reinterpret_cast<const char*>(&pcmSample), 2);
-      file.write(reinterpret_cast<const char*>(&pcmSample), 2);
-    }
-    file.close();
+    // 1 second of a 440 Hz sine (0.25 amplitude for headroom with gain changes), 48 kHz, stereo,
+    // 16-bit PCM.
+    orpheus::tests::support::WritePcm16Wav(
+        m_testFilePath, 48000, 2, 48000, [](uint64_t frame, uint16_t) -> float {
+          return 0.25f * std::sin(2.0f * M_PI * 440.0f * static_cast<float>(frame) / 48000.0f);
+        });
   }
 
   std::unique_ptr<TransportController> m_transport;

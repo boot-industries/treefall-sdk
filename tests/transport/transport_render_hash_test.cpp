@@ -30,6 +30,7 @@
 #include "../support/fnv1a64.hpp"
 #include "../support/synth.hpp"
 #include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -61,40 +62,9 @@ inline constexpr uint64_t kGoldenRenderHash = 0x212b8a01988459a9ull;
 // on every platform.
 std::string writePcm16Wav(const std::filesystem::path& dir, const std::string& name,
                           const std::vector<float>& samples, uint16_t numChannels) {
-  const int64_t numFrames = static_cast<int64_t>(samples.size() / numChannels);
-  std::string filepath = (dir / name).string();
-  std::ofstream file(filepath, std::ios::binary);
-
-  const uint32_t dataSize = static_cast<uint32_t>(numFrames * numChannels * sizeof(int16_t));
-  const uint32_t fileSize = 36 + dataSize;
-  const uint32_t fmtSize = 16;
-  const uint16_t audioFormat = 1; // PCM
-  const uint16_t blockAlign = static_cast<uint16_t>(numChannels * 2);
-  const uint32_t byteRate = kSampleRate * blockAlign;
-  const uint16_t bitsPerSample = 16;
-  const uint32_t sampleRate = kSampleRate;
-
-  file.write("RIFF", 4);
-  file.write(reinterpret_cast<const char*>(&fileSize), 4);
-  file.write("WAVE", 4);
-  file.write("fmt ", 4);
-  file.write(reinterpret_cast<const char*>(&fmtSize), 4);
-  file.write(reinterpret_cast<const char*>(&audioFormat), 2);
-  file.write(reinterpret_cast<const char*>(&numChannels), 2);
-  file.write(reinterpret_cast<const char*>(&sampleRate), 4);
-  file.write(reinterpret_cast<const char*>(&byteRate), 4);
-  file.write(reinterpret_cast<const char*>(&blockAlign), 2);
-  file.write(reinterpret_cast<const char*>(&bitsPerSample), 2);
-  file.write("data", 4);
-  file.write(reinterpret_cast<const char*>(&dataSize), 4);
-
-  for (float s : samples) {
-    float clamped = std::min(1.0f, std::max(-1.0f, s));
-    int16_t v = static_cast<int16_t>(clamped * 32767.0f);
-    file.write(reinterpret_cast<const char*>(&v), 2);
-  }
-  file.close();
-  return filepath;
+  return orpheus::tests::support::WritePcm16Wav(
+      dir / name, kSampleRate, numChannels, samples.size() / numChannels,
+      [&](uint64_t frame, uint16_t channel) { return samples[frame * numChannels + channel]; });
 }
 
 std::vector<float> interleaveStereo(const std::vector<float>& left,

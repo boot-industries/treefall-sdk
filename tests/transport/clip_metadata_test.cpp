@@ -2,6 +2,7 @@
 
 #include "../../src/core/transport/transport_controller.h"
 #include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
 #include <filesystem>
 #include <fstream>
 #include <orpheus/audio_file_reader.h>
@@ -27,43 +28,8 @@ protected:
   }
 
   void createTestAudioFile() {
-    // Create a short WAV file (1 second = 48000 samples @ 48kHz)
-    std::ofstream file(m_testFilePath, std::ios::binary);
-
-    const uint32_t sampleRate = 48000;
-    const uint32_t duration = 48000; // 1 second
-    const uint16_t numChannels = 2;
-
-    // WAV header
-    file << "RIFF";
-    uint32_t fileSize = 36 + (duration * numChannels * 2);
-    file.write(reinterpret_cast<const char*>(&fileSize), 4);
-    file << "WAVE";
-
-    // fmt chunk
-    file << "fmt ";
-    uint32_t fmtSize = 16;
-    file.write(reinterpret_cast<const char*>(&fmtSize), 4);
-    uint16_t audioFormat = 1;
-    file.write(reinterpret_cast<const char*>(&audioFormat), 2);
-    file.write(reinterpret_cast<const char*>(&numChannels), 2);
-    file.write(reinterpret_cast<const char*>(&sampleRate), 4);
-    uint32_t byteRate = sampleRate * numChannels * 2;
-    file.write(reinterpret_cast<const char*>(&byteRate), 4);
-    uint16_t blockAlign = numChannels * 2;
-    file.write(reinterpret_cast<const char*>(&blockAlign), 2);
-    uint16_t bitsPerSample = 16;
-    file.write(reinterpret_cast<const char*>(&bitsPerSample), 2);
-
-    // data chunk
-    file << "data";
-    uint32_t dataSize = duration * numChannels * 2;
-    file.write(reinterpret_cast<const char*>(&dataSize), 4);
-
-    // Write silence
-    std::vector<char> silence(dataSize, 0);
-    file.write(silence.data(), dataSize);
-    file.close();
+    // 1 second of silence, 48 kHz, stereo, 16-bit PCM
+    orpheus::tests::support::WriteSilentPcm16Wav(m_testFilePath, 48000, 2, 48000);
   }
 
   std::unique_ptr<TransportController> m_transport;

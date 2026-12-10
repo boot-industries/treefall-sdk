@@ -4,11 +4,11 @@
 #include <orpheus/transport_controller.h>
 
 #include "../../support/unique_temp_dir.hpp"
+#include "../../support/wav_write.hpp"
 
 #include <array>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <type_traits>
 #include <vector>
 
@@ -36,35 +36,9 @@ static_assert(std::is_standard_layout_v<orpheus::RealtimeTelemetrySnapshot>);
 namespace {
 
 std::filesystem::path writeFixtureWav() {
-  constexpr uint32_t sampleRate = 48000;
-  constexpr uint16_t channels = 2;
-  constexpr uint16_t bitsPerSample = 16;
-  constexpr uint16_t audioFormat = 1;
-  constexpr uint32_t frames = 128;
-  constexpr uint32_t dataSize = frames * channels * sizeof(int16_t);
-  constexpr uint32_t riffSize = 36 + dataSize;
-  constexpr uint32_t fmtSize = 16;
-  constexpr uint32_t byteRate = sampleRate * channels * sizeof(int16_t);
-  constexpr uint16_t blockAlign = channels * sizeof(int16_t);
   const auto path =
       orpheus::tests::support::UniqueTempPath("orpheus-find-package-transport", ".wav");
-
-  std::ofstream file(path, std::ios::binary | std::ios::trunc);
-  file.write("RIFF", 4);
-  file.write(reinterpret_cast<const char*>(&riffSize), sizeof(riffSize));
-  file.write("WAVEfmt ", 8);
-  file.write(reinterpret_cast<const char*>(&fmtSize), sizeof(fmtSize));
-  file.write(reinterpret_cast<const char*>(&audioFormat), sizeof(audioFormat));
-  file.write(reinterpret_cast<const char*>(&channels), sizeof(channels));
-  file.write(reinterpret_cast<const char*>(&sampleRate), sizeof(sampleRate));
-  file.write(reinterpret_cast<const char*>(&byteRate), sizeof(byteRate));
-  file.write(reinterpret_cast<const char*>(&blockAlign), sizeof(blockAlign));
-  file.write(reinterpret_cast<const char*>(&bitsPerSample), sizeof(bitsPerSample));
-  file.write("data", 4);
-  file.write(reinterpret_cast<const char*>(&dataSize), sizeof(dataSize));
-  std::array<int16_t, frames * channels> silence{};
-  file.write(reinterpret_cast<const char*>(silence.data()),
-             static_cast<std::streamsize>(silence.size() * sizeof(int16_t)));
+  orpheus::tests::support::WriteSilentPcm16Wav(path, 48000, 2, 128);
   return path;
 }
 

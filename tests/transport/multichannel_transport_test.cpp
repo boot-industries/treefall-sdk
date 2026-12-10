@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -89,70 +90,18 @@ protected:
   }
 
   void writeFixture(const std::string& path, uint16_t channels, int16_t firstSample = 2048) const {
-    constexpr uint16_t bitsPerSample = 16;
-    const uint16_t blockAlign = channels * (bitsPerSample / 8);
-    const uint32_t dataSize = static_cast<uint32_t>(kFrames * blockAlign);
-    const uint32_t riffSize = 36 + dataSize;
-    const uint32_t byteRate = kSampleRate * blockAlign;
-    constexpr uint32_t fmtSize = 16;
-    constexpr uint16_t pcmFormat = 1;
-
-    std::ofstream file(path, std::ios::binary);
-    ASSERT_TRUE(file.is_open());
-    file.write("RIFF", 4);
-    file.write(reinterpret_cast<const char*>(&riffSize), sizeof(riffSize));
-    file.write("WAVEfmt ", 8);
-    file.write(reinterpret_cast<const char*>(&fmtSize), sizeof(fmtSize));
-    file.write(reinterpret_cast<const char*>(&pcmFormat), sizeof(pcmFormat));
-    file.write(reinterpret_cast<const char*>(&channels), sizeof(channels));
-    file.write(reinterpret_cast<const char*>(&kSampleRate), sizeof(kSampleRate));
-    file.write(reinterpret_cast<const char*>(&byteRate), sizeof(byteRate));
-    file.write(reinterpret_cast<const char*>(&blockAlign), sizeof(blockAlign));
-    file.write(reinterpret_cast<const char*>(&bitsPerSample), sizeof(bitsPerSample));
-    file.write("data", 4);
-    file.write(reinterpret_cast<const char*>(&dataSize), sizeof(dataSize));
-
-    for (size_t frame = 0; frame < kFrames; ++frame) {
-      for (uint16_t channel = 0; channel < channels; ++channel) {
-        const int16_t sample = static_cast<int16_t>((channel + 1) * firstSample);
-        file.write(reinterpret_cast<const char*>(&sample), sizeof(sample));
-      }
-    }
-    ASSERT_TRUE(file.good());
+    orpheus::tests::support::WritePcm16Wav(
+        path, kSampleRate, channels, kFrames, [firstSample](uint64_t, uint16_t channel) {
+          return static_cast<int16_t>((channel + 1) * firstSample);
+        });
   }
 
   // Mono 16-bit file holding kFrames frames at each listed level, so a
   // looping voice rendered in kFrames blocks plays one level per block.
   void writeMonoBlockFixture(const std::string& path, const std::vector<int16_t>& levels) const {
-    constexpr uint16_t channels = 1;
-    constexpr uint16_t bitsPerSample = 16;
-    constexpr uint16_t blockAlign = channels * (bitsPerSample / 8);
-    const uint32_t dataSize = static_cast<uint32_t>(levels.size() * kFrames * blockAlign);
-    const uint32_t riffSize = 36 + dataSize;
-    const uint32_t byteRate = kSampleRate * blockAlign;
-    constexpr uint32_t fmtSize = 16;
-    constexpr uint16_t pcmFormat = 1;
-
-    std::ofstream file(path, std::ios::binary);
-    ASSERT_TRUE(file.is_open());
-    file.write("RIFF", 4);
-    file.write(reinterpret_cast<const char*>(&riffSize), sizeof(riffSize));
-    file.write("WAVEfmt ", 8);
-    file.write(reinterpret_cast<const char*>(&fmtSize), sizeof(fmtSize));
-    file.write(reinterpret_cast<const char*>(&pcmFormat), sizeof(pcmFormat));
-    file.write(reinterpret_cast<const char*>(&channels), sizeof(channels));
-    file.write(reinterpret_cast<const char*>(&kSampleRate), sizeof(kSampleRate));
-    file.write(reinterpret_cast<const char*>(&byteRate), sizeof(byteRate));
-    file.write(reinterpret_cast<const char*>(&blockAlign), sizeof(blockAlign));
-    file.write(reinterpret_cast<const char*>(&bitsPerSample), sizeof(bitsPerSample));
-    file.write("data", 4);
-    file.write(reinterpret_cast<const char*>(&dataSize), sizeof(dataSize));
-    for (const int16_t level : levels) {
-      for (size_t frame = 0; frame < kFrames; ++frame) {
-        file.write(reinterpret_cast<const char*>(&level), sizeof(level));
-      }
-    }
-    ASSERT_TRUE(file.good());
+    orpheus::tests::support::WritePcm16Wav(
+        path, kSampleRate, 1, levels.size() * kFrames,
+        [&levels](uint64_t frame, uint16_t) { return levels[frame / kFrames]; });
   }
 
   // One looping mono voice panned into both lanes of a two-lane group 0.
@@ -468,8 +417,8 @@ TEST_F(MultichannelTransportTest, LiveMonoVoiceWidensThroughGroupControlSnapshot
   const Block narrow = render(*transport);
   render(*reference);
   EXPECT_GT(std::abs(narrow[0][kFrames - 1]), 0.01f);
-  EXPECT_TRUE(std::all_of(narrow[1].begin(), narrow[1].end(),
-                          [](float sample) { return sample == 0.0f; }));
+  EXPECT_TRUE(
+      std::all_of(narrow[1].begin(), narrow[1].end(), [](float sample) { return sample == 0.0f; }));
 
   auto* routing = transport->getRoutingMatrix();
   auto desired = routing->getRoutingControlSnapshot();
@@ -491,16 +440,15 @@ TEST_F(MultichannelTransportTest, LiveMonoVoiceWidensThroughGroupControlSnapshot
     const double actualRms = rms(widened[lane]);
     const double expectedRms = rms(expected[lane]);
     const std::string measurement =
-        "lane " + std::to_string(lane) + " first widened block RMS=" +
-        ::testing::PrintToString(actualRms) +
+        "lane " + std::to_string(lane) +
+        " first widened block RMS=" + ::testing::PrintToString(actualRms) +
         " same-time wide reference RMS=" + ::testing::PrintToString(expectedRms);
     std::cout << "[ live-widen ] " << measurement << std::endl;
     SCOPED_TRACE(measurement);
     EXPECT_GT(expectedRms, 0.01);
     EXPECT_GT(actualRms, 0.01);
     EXPECT_EQ(actualRms, expectedRms);
-    EXPECT_EQ(std::memcmp(widened[lane].data(), expected[lane].data(),
-                          kFrames * sizeof(float)), 0);
+    EXPECT_EQ(std::memcmp(widened[lane].data(), expected[lane].data(), kFrames * sizeof(float)), 0);
   }
   EXPECT_GT(routing->getChannelMeter(1).peak_db, kAudioMeterSilenceDb);
 
@@ -578,8 +526,8 @@ TEST_F(MultichannelTransportTest, LiveMonoWidthChangeLeavesOtherVoicesBitIdentic
     for (size_t lane = 2; lane < actual.size(); ++lane) {
       SCOPED_TRACE(::testing::Message() << "width " << width << " lane " << lane);
       EXPECT_GT(std::abs(expected[lane].back()), 0.01f);
-      EXPECT_EQ(std::memcmp(actual[lane].data(), expected[lane].data(),
-                            kFrames * sizeof(float)), 0);
+      EXPECT_EQ(std::memcmp(actual[lane].data(), expected[lane].data(), kFrames * sizeof(float)),
+                0);
     }
   }
   std::error_code ignored;
@@ -769,8 +717,7 @@ TEST_F(MultichannelTransportTest, MatrixWidthDoesNotChangeTransportAdmissionWidt
 
   // Plain registration deliberately retains its existing bypass of metadata
   // width validation; the live-width fix must not silently change admission.
-  ASSERT_EQ(plainRegistration->setGroupOutputBus(0, OutputBusRoute{0, 1}),
-            SessionGraphError::OK);
+  ASSERT_EQ(plainRegistration->setGroupOutputBus(0, OutputBusRoute{0, 1}), SessionGraphError::OK);
   EXPECT_EQ(plainRegistration->registerClipAudio(71, stereoPath), SessionGraphError::OK);
 }
 

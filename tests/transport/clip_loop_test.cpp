@@ -3,6 +3,7 @@
 
 #include "../../src/core/transport/transport_controller.h"
 #include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
 #include <filesystem>
 #include <fstream>
 #include <orpheus/audio_file_reader.h>
@@ -30,51 +31,14 @@ protected:
   }
 
   void createTestAudioFile() {
-    // Create a short WAV file (0.1 seconds = 4800 samples @ 48kHz, stereo, 16-bit PCM)
-    // Short duration makes loop testing faster
-    std::ofstream file(m_testFilePath, std::ios::binary);
-
-    const uint32_t sampleRate = 48000;
-    const uint32_t duration = 4800; // 0.1 seconds
-    const uint16_t numChannels = 2;
-
-    // WAV header (RIFF)
-    file << "RIFF";
-    uint32_t fileSize = 36 + (duration * numChannels * 2);
-    file.write(reinterpret_cast<const char*>(&fileSize), 4);
-    file << "WAVE";
-
-    // fmt chunk
-    file << "fmt ";
-    uint32_t fmtSize = 16;
-    file.write(reinterpret_cast<const char*>(&fmtSize), 4);
-    uint16_t audioFormat = 1; // PCM
-    file.write(reinterpret_cast<const char*>(&audioFormat), 2);
-    file.write(reinterpret_cast<const char*>(&numChannels), 2);
-    file.write(reinterpret_cast<const char*>(&sampleRate), 4);
-    uint32_t byteRate = sampleRate * numChannels * 2;
-    file.write(reinterpret_cast<const char*>(&byteRate), 4);
-    uint16_t blockAlign = numChannels * 2;
-    file.write(reinterpret_cast<const char*>(&blockAlign), 2);
-    uint16_t bitsPerSample = 16;
-    file.write(reinterpret_cast<const char*>(&bitsPerSample), 2);
-
-    // data chunk
-    file << "data";
-    uint32_t dataSize = duration * numChannels * 2;
-    file.write(reinterpret_cast<const char*>(&dataSize), 4);
-
-    // Write ramp signal (makes loop boundary audible for debugging)
-    for (uint32_t i = 0; i < duration; ++i) {
-      float ramp = static_cast<float>(i) / static_cast<float>(duration);
-      float sample = 0.3f * ramp; // Ramp from 0 to 0.3
-      int16_t pcmSample = static_cast<int16_t>(sample * 32767.0f);
-
-      // Write stereo
-      file.write(reinterpret_cast<const char*>(&pcmSample), 2);
-      file.write(reinterpret_cast<const char*>(&pcmSample), 2);
-    }
-    file.close();
+    // 0.1 seconds = 4800 frames @ 48kHz, stereo, 16-bit PCM; a short duration makes loop testing
+    // faster. The ramp (0 to 0.3) makes the loop boundary audible for debugging.
+    constexpr uint32_t duration = 4800;
+    orpheus::tests::support::WritePcm16Wav(
+        m_testFilePath, 48000, 2, duration, [](uint64_t frame, uint16_t) -> float {
+          const float ramp = static_cast<float>(frame) / static_cast<float>(duration);
+          return 0.3f * ramp;
+        });
   }
 
   std::unique_ptr<TransportController> m_transport;

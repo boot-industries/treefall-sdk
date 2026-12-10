@@ -4,8 +4,9 @@
 #include <orpheus/transport_controller.h>
 
 // Access implementation for processAudio
-#include "transport/transport_controller.h"
 #include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
+#include "transport/transport_controller.h"
 
 #include <atomic>
 #include <chrono>
@@ -170,38 +171,11 @@ TEST_F(TransportIntegrationTest, DummyRoutesStereoAudioToLastPairOfSixtyFourOutp
   constexpr uint32_t sampleRate = 48000;
   constexpr uint32_t frames = 512;
   constexpr uint16_t channels = 2;
-  constexpr uint16_t bitsPerSample = 16;
-  constexpr uint16_t blockAlign = channels * (bitsPerSample / 8);
-  constexpr uint32_t dataSize = frames * blockAlign;
-  constexpr uint32_t riffSize = 36 + dataSize;
-  constexpr uint32_t byteRate = sampleRate * blockAlign;
-  constexpr uint32_t fmtSize = 16;
-  constexpr uint16_t pcmFormat = 1;
   tests::support::UniqueTempDir scratch("orpheus_dummy_last_output_pair");
   const auto audioPath = scratch / "stereo.wav";
-  {
-    std::ofstream file(audioPath, std::ios::binary);
-    ASSERT_TRUE(file.is_open());
-    file.write("RIFF", 4);
-    file.write(reinterpret_cast<const char*>(&riffSize), sizeof(riffSize));
-    file.write("WAVEfmt ", 8);
-    file.write(reinterpret_cast<const char*>(&fmtSize), sizeof(fmtSize));
-    file.write(reinterpret_cast<const char*>(&pcmFormat), sizeof(pcmFormat));
-    file.write(reinterpret_cast<const char*>(&channels), sizeof(channels));
-    file.write(reinterpret_cast<const char*>(&sampleRate), sizeof(sampleRate));
-    file.write(reinterpret_cast<const char*>(&byteRate), sizeof(byteRate));
-    file.write(reinterpret_cast<const char*>(&blockAlign), sizeof(blockAlign));
-    file.write(reinterpret_cast<const char*>(&bitsPerSample), sizeof(bitsPerSample));
-    file.write("data", 4);
-    file.write(reinterpret_cast<const char*>(&dataSize), sizeof(dataSize));
-    for (uint32_t frame = 0; frame < frames; ++frame) {
-      for (uint16_t channel = 0; channel < channels; ++channel) {
-        const int16_t sample = static_cast<int16_t>((channel + 1) * 2048);
-        file.write(reinterpret_cast<const char*>(&sample), sizeof(sample));
-      }
-    }
-    ASSERT_TRUE(file.good());
-  }
+  tests::support::WritePcm16Wav(
+      audioPath, sampleRate, channels, frames,
+      [](uint64_t, uint16_t channel) { return static_cast<int16_t>((channel + 1) * 2048); });
 
   TransportConfig config;
   config.sampleRate = sampleRate;
@@ -227,8 +201,7 @@ TEST_F(TransportIntegrationTest, DummyRoutesStereoAudioToLastPairOfSixtyFourOutp
     request.output_channel_map.push_back(channel);
   }
   ASSERT_EQ(m_driver->initializeAudioOutput(request), SessionGraphError::OK);
-  EXPECT_EQ(m_driver->getAudioIoRouteState().active_output_channel_map,
-            request.output_channel_map);
+  EXPECT_EQ(m_driver->getAudioIoRouteState().active_output_channel_map, request.output_channel_map);
 
   class AudioCapture final : public IAudioCallback {
   public:
@@ -241,8 +214,8 @@ TEST_F(TransportIntegrationTest, DummyRoutesStereoAudioToLastPairOfSixtyFourOutp
       }
       bool matches = true;
       for (size_t channel = 0; channel < block.num_output_channels; ++channel) {
-        const float expected = channel < 62 ? 0.0f
-                                           : static_cast<float>(channel - 61) * 2048.0f / 32768.0f;
+        const float expected =
+            channel < 62 ? 0.0f : static_cast<float>(channel - 61) * 2048.0f / 32768.0f;
         for (size_t frame = 0; frame < block.num_frames; ++frame) {
           matches = matches && std::abs(block.output_buffers[channel][frame] - expected) < 1.0e-4f;
         }

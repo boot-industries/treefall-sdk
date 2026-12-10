@@ -2,6 +2,7 @@
 
 #include "../../src/core/transport/transport_controller.h"
 #include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
 #include <orpheus/transport_controller.h>
 
 #include <array>
@@ -26,43 +27,13 @@ constexpr orpheus::ClipHandle kFirstHandle = 11;
 constexpr orpheus::ClipHandle kSecondHandle = 22;
 
 std::string writeSilentWav(const std::filesystem::path& path, bool steppedSignal = false) {
-  constexpr uint16_t channels = 2;
-  constexpr uint16_t bitsPerSample = 16;
-  constexpr uint16_t audioFormat = 1;
   constexpr uint32_t durationFrames = kSampleRate * 2;
-  constexpr uint32_t bytesPerSample = bitsPerSample / 8;
-  constexpr uint32_t dataSize = durationFrames * channels * bytesPerSample;
-  constexpr uint32_t riffSize = 36 + dataSize;
-  constexpr uint32_t fmtSize = 16;
-  constexpr uint32_t byteRate = kSampleRate * channels * bytesPerSample;
-  constexpr uint16_t blockAlign = channels * bytesPerSample;
-
-  std::ofstream file(path, std::ios::binary | std::ios::trunc);
-  file.write("RIFF", 4);
-  file.write(reinterpret_cast<const char*>(&riffSize), sizeof(riffSize));
-  file.write("WAVEfmt ", 8);
-  file.write(reinterpret_cast<const char*>(&fmtSize), sizeof(fmtSize));
-  file.write(reinterpret_cast<const char*>(&audioFormat), sizeof(audioFormat));
-  file.write(reinterpret_cast<const char*>(&channels), sizeof(channels));
-  file.write(reinterpret_cast<const char*>(&kSampleRate), sizeof(kSampleRate));
-  file.write(reinterpret_cast<const char*>(&byteRate), sizeof(byteRate));
-  file.write(reinterpret_cast<const char*>(&blockAlign), sizeof(blockAlign));
-  file.write(reinterpret_cast<const char*>(&bitsPerSample), sizeof(bitsPerSample));
-  file.write("data", 4);
-  file.write(reinterpret_cast<const char*>(&dataSize), sizeof(dataSize));
-  std::vector<int16_t> silence(static_cast<size_t>(durationFrames) * channels, 0);
-  if (steppedSignal) {
-    // Distinct block amplitudes make stale/torn meter payloads observable.
-    for (size_t frame = 0; frame < durationFrames; ++frame) {
-      const auto sample = static_cast<int16_t>(((frame / kBlockFrames) % 31 + 1) * 128);
-      silence[frame * channels] = sample;
-      silence[frame * channels + 1] = sample;
-    }
-  }
-  file.write(reinterpret_cast<const char*>(silence.data()),
-             static_cast<std::streamsize>(silence.size() * sizeof(int16_t)));
-  file.close();
-  return path.string();
+  // Distinct block amplitudes make stale/torn meter payloads observable.
+  return orpheus::tests::support::WritePcm16Wav(
+      path, kSampleRate, 2, durationFrames, [steppedSignal](uint64_t frame, uint16_t) {
+        return steppedSignal ? static_cast<int16_t>(((frame / kBlockFrames) % 31 + 1) * 128)
+                             : int16_t{0};
+      });
 }
 
 class CountingCallback final : public orpheus::ITransportCallback {
