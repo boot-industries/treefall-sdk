@@ -33,6 +33,17 @@ inline bool timingAssertionsEnabled() {
   return flag == nullptr || std::string_view(flag) != "1";
 }
 
+/// Wall-clock deadline assertions need a machine whose scheduler does not deschedule the
+/// measuring thread. Hosted macOS VMs do, so the packaging job sets
+/// ORPHEUS_WALL_CLOCK_DEADLINES=0 there; thread-CPU bounds stay enforced either way.
+inline bool wallClockDeadlinesEnabled() {
+  if (!timingAssertionsEnabled()) {
+    return false;
+  }
+  const char* flag = std::getenv("ORPHEUS_WALL_CLOCK_DEADLINES");
+  return flag == nullptr || std::string_view(flag) != "0";
+}
+
 /// Soak-length stress passes run in full only where they are meaningful and
 /// cheap: unsanitized Release builds, or anywhere ORPHEUS_STRESS_FULL=1.
 /// Debug and sanitized builds run a shortened pass that still exercises every

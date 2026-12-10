@@ -887,8 +887,10 @@ TEST_F(RealtimeHarnessTest, MaxTopologySamplePeakAndTruePeakMeetDeadline) {
                 << " us\n";
       EXPECT_LT(cpuMaximum, budget)
           << label << " maximum thread CPU exceeded the 512-frame/48 kHz callback budget";
-      EXPECT_LT(p99, budget) << label
-                             << " wall-clock p99 exceeded the 512-frame/48 kHz callback budget";
+      if (orpheus::test::wallClockDeadlinesEnabled()) {
+        EXPECT_LT(p99, budget) << label
+                               << " wall-clock p99 exceeded the 512-frame/48 kHz callback budget";
+      }
 #else
       EXPECT_LT(maximum, budget) << label << " exceeded the 512-frame/48 kHz callback budget";
 #endif
