@@ -3,6 +3,7 @@
 #include <orpheus/audio_driver.h>
 #include <orpheus/transport_controller.h>
 
+#include "../support/recording_transport_callback.hpp"
 #include "../support/transport_audio_adapter.hpp"
 #include "../support/unique_temp_dir.hpp"
 #include "../support/wav_write.hpp"
@@ -20,56 +21,7 @@
 using namespace orpheus;
 using orpheus::tests::support::TransportAudioAdapter;
 
-// Test callback to track transport events
-class TestTransportCallback : public ITransportCallback {
-public:
-  void onClipStarted(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                     TransportPosition position) override {
-    m_start_count.fetch_add(1, std::memory_order_relaxed);
-    m_last_started_handle = handle;
-    (void)position;
-  }
-
-  void onClipStopped(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                     TransportPosition position) override {
-    m_stop_count.fetch_add(1, std::memory_order_relaxed);
-    m_last_stopped_handle = handle;
-    (void)position;
-  }
-
-  void onClipLooped(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                    TransportPosition position) override {
-    // Not tested yet
-    (void)handle;
-    (void)position;
-  }
-
-  void onBufferUnderrun(TransportPosition position) override {
-    // Not tested yet
-    (void)position;
-  }
-
-  int getStartCount() const {
-    return m_start_count.load(std::memory_order_relaxed);
-  }
-
-  int getStopCount() const {
-    return m_stop_count.load(std::memory_order_relaxed);
-  }
-
-  ClipHandle getLastStartedHandle() const {
-    return m_last_started_handle;
-  }
-  ClipHandle getLastStoppedHandle() const {
-    return m_last_stopped_handle;
-  }
-
-private:
-  std::atomic<int> m_start_count{0};
-  std::atomic<int> m_stop_count{0};
-  ClipHandle m_last_started_handle{0};
-  ClipHandle m_last_stopped_handle{0};
-};
+using TestTransportCallback = orpheus::tests::support::AtomicCountingTransportCallback;
 
 // Test fixture
 class TransportIntegrationTest : public ::testing::Test {
@@ -225,8 +177,8 @@ TEST_F(TransportIntegrationTest, StartClipTriggersCallback) {
   ASSERT_EQ(m_transport->startClip(handle), SessionGraphError::OK);
 
   // Verify clip started callback was triggered
-  EXPECT_TRUE(waitForCallback([&] { return m_transport_callback->getStartCount() == 1; }));
-  EXPECT_EQ(m_transport_callback->getLastStartedHandle(), handle);
+  EXPECT_TRUE(waitForCallback([&] { return m_transport_callback->startCount.load() == 1; }));
+  EXPECT_EQ(m_transport_callback->lastStartedHandle.load(), handle);
 
   m_driver->stop();
 }
@@ -240,14 +192,14 @@ TEST_F(TransportIntegrationTest, StopClipTriggersCallback) {
   ASSERT_EQ(m_transport->startClip(handle), SessionGraphError::OK);
 
   // Wait for clip to start
-  ASSERT_TRUE(waitForCallback([&] { return m_transport_callback->getStartCount() == 1; }));
+  ASSERT_TRUE(waitForCallback([&] { return m_transport_callback->startCount.load() == 1; }));
 
   // Stop the clip
   ASSERT_EQ(m_transport->stopClip(handle), SessionGraphError::OK);
 
   // Verify clip stopped callback was triggered (after fade-out)
-  EXPECT_TRUE(waitForCallback([&] { return m_transport_callback->getStopCount() == 1; }));
-  EXPECT_EQ(m_transport_callback->getLastStoppedHandle(), handle);
+  EXPECT_TRUE(waitForCallback([&] { return m_transport_callback->stopCount.load() == 1; }));
+  EXPECT_EQ(m_transport_callback->lastStoppedHandle.load(), handle);
 
   m_driver->stop();
 }
@@ -299,7 +251,7 @@ TEST_F(TransportIntegrationTest, MultipleClipsCanStart) {
            m_transport->getClipState(h2) == PlaybackState::Playing &&
            m_transport->getClipState(h3) == PlaybackState::Playing;
   }));
-  EXPECT_EQ(m_transport_callback->getStartCount(), 3);
+  EXPECT_EQ(m_transport_callback->startCount.load(), 3);
 
   m_driver->stop();
 }
@@ -329,7 +281,7 @@ TEST_F(TransportIntegrationTest, StopAllClipsWorks) {
            m_transport->getClipState(2) == PlaybackState::Stopped &&
            m_transport->getClipState(3) == PlaybackState::Stopped;
   }));
-  EXPECT_EQ(m_transport_callback->getStopCount(), 3);
+  EXPECT_EQ(m_transport_callback->stopCount.load(), 3);
 
   m_driver->stop();
 }

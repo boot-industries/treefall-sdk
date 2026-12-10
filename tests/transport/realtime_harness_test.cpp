@@ -21,6 +21,7 @@
 // (voice_state_tsan_test + this file built under -fsanitize=thread); a
 // dlsym-interpose lock detector would fight the sanitizers' own interceptors.
 
+#include "../support/recording_transport_callback.hpp"
 #include "../support/rt_guard.hpp"
 #include "../support/sanitizer_guard.hpp"
 #include "../support/unique_temp_dir.hpp"
@@ -451,26 +452,7 @@ TEST_F(RealtimeHarnessTest, ConcurrentIngressAt96k64DoesNoIo) {
 
 namespace {
 
-// Counts underrun events and remembers whether any samples were audible.
-class UnderrunCountingCallback : public ITransportCallback {
-public:
-  std::atomic<int> underruns{0};
-  std::atomic<int> firstStarts{0};
-  std::atomic<int> refireStarts{0};
-  void onClipStarted(ClipHandle, orpheus::StartRequestTag requestTag, uint32_t,
-                     TransportPosition) override {
-    if (requestTag == 1) {
-      firstStarts.fetch_add(1, std::memory_order_relaxed);
-    } else if (requestTag == 2) {
-      refireStarts.fetch_add(1, std::memory_order_relaxed);
-    }
-  }
-  void onClipStopped(ClipHandle, orpheus::StartRequestTag, uint32_t, TransportPosition) override {}
-  void onClipLooped(ClipHandle, orpheus::StartRequestTag, uint32_t, TransportPosition) override {}
-  void onBufferUnderrun(TransportPosition) override {
-    underruns.fetch_add(1, std::memory_order_relaxed);
-  }
-};
+using UnderrunCountingCallback = orpheus::tests::support::StartTagCountingCallback;
 
 bool bufferHasSignal(const std::vector<float>& left) {
   for (float sample : left) {

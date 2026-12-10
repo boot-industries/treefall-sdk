@@ -18,6 +18,7 @@
 //                       mute), in contrast to stopAllClips()'s fade envelope.
 
 #include "../../src/core/transport/transport_controller.h"
+#include "../support/recording_transport_callback.hpp"
 #include "../support/rt_guard.hpp"
 #include "../support/unique_temp_dir.hpp"
 #include "../support/wav_write.hpp"
@@ -47,26 +48,6 @@ std::string writeSineWav(const std::filesystem::path& path, float freq, float du
   return orpheus::tests::support::WriteSinePcm16Wav(
       path, sampleRate, 2, static_cast<uint64_t>(durationSeconds * sampleRate), freq);
 }
-
-class OverlapEventCounter final : public ITransportCallback {
-public:
-  std::atomic<uint32_t> firstStarts{0};
-  std::atomic<uint32_t> refireStarts{0};
-  std::atomic<uint32_t> underruns{0};
-
-  void onClipStarted(ClipHandle, StartRequestTag requestTag, uint32_t, TransportPosition) override {
-    if (requestTag == 1) {
-      firstStarts.fetch_add(1, std::memory_order_relaxed);
-    } else if (requestTag == 2) {
-      refireStarts.fetch_add(1, std::memory_order_relaxed);
-    }
-  }
-  void onClipStopped(ClipHandle, StartRequestTag, uint32_t, TransportPosition) override {}
-  void onClipLooped(ClipHandle, StartRequestTag, uint32_t, TransportPosition) override {}
-  void onBufferUnderrun(TransportPosition) override {
-    underruns.fetch_add(1, std::memory_order_relaxed);
-  }
-};
 
 } // namespace
 
@@ -309,7 +290,7 @@ TEST_F(Occ155ApiTest, SharedStreamingFadeOverlapHasBoundedRealtimeRender) {
       writeSineWav(m_dir / "streaming_overlap.wav", 4000.0f, 9.0f, kSampleRate);
   m_transport->setPreparedSourceMaxFrames(kSampleRate);
   ASSERT_EQ(m_transport->setMaxVoicesPerClip(2), SessionGraphError::OK);
-  OverlapEventCounter callback;
+  orpheus::tests::support::StartTagCountingCallback callback;
   m_transport->setCallback(&callback);
   const ClipHandle handle = 7;
   ASSERT_EQ(m_transport->registerClipAudio(handle, path), SessionGraphError::OK);
@@ -345,9 +326,9 @@ TEST_F(Occ155ApiTest, SharedStreamingFadeOverlapHasBoundedRealtimeRender) {
   render();
 
   EXPECT_EQ(m_transport->getActiveVoiceCount(handle), 2u);
-  EXPECT_EQ(callback.firstStarts.load(std::memory_order_relaxed), 1u);
-  EXPECT_EQ(callback.refireStarts.load(std::memory_order_relaxed), 1u);
-  EXPECT_EQ(callback.underruns.load(std::memory_order_relaxed), 0u);
+  EXPECT_EQ(callback.firstStarts.load(std::memory_order_relaxed), 1);
+  EXPECT_EQ(callback.refireStarts.load(std::memory_order_relaxed), 1);
+  EXPECT_EQ(callback.underruns.load(std::memory_order_relaxed), 0);
   float peak = 0.0f;
   for (const float sample : left) {
     peak = std::max(peak, std::fabs(sample));

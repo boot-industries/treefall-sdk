@@ -7,6 +7,7 @@
 // Access implementation for processAudio
 #include "../../src/core/transport/transport_controller.h"
 
+#include "../support/recording_transport_callback.hpp"
 #include "../support/sanitizer_guard.hpp"
 #include "../support/transport_audio_adapter.hpp"
 #include "../support/unique_temp_dir.hpp"
@@ -70,46 +71,7 @@ protected:
     }
   }
 
-  // Test transport callback
-  class TestTransportCallback : public ITransportCallback {
-  public:
-    void onClipStarted(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                       TransportPosition position) override {
-      m_clipsStarted.fetch_add(1, std::memory_order_relaxed);
-    }
-
-    void onClipStopped(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                       TransportPosition position) override {
-      m_clipsStopped.fetch_add(1, std::memory_order_relaxed);
-    }
-
-    void onClipLooped(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                      TransportPosition position) override {
-      // Not used in stress tests
-    }
-
-    void onBufferUnderrun(TransportPosition position) override {
-      // Not tested yet
-      (void)position;
-    }
-
-    int getClipsStarted() const {
-      return m_clipsStarted.load(std::memory_order_relaxed);
-    }
-
-    int getClipsStopped() const {
-      return m_clipsStopped.load(std::memory_order_relaxed);
-    }
-
-    void reset() {
-      m_clipsStarted.store(0, std::memory_order_relaxed);
-      m_clipsStopped.store(0, std::memory_order_relaxed);
-    }
-
-  private:
-    std::atomic<int> m_clipsStarted{0};
-    std::atomic<int> m_clipsStopped{0};
-  };
+  using TestTransportCallback = orpheus::tests::support::AtomicCountingTransportCallback;
 
   using TransportAudioAdapter = orpheus::tests::support::TransportAudioAdapter;
 
@@ -206,7 +168,7 @@ TEST_F(MultiClipStressTest, SixteenSimultaneousClips) {
   m_transport->processCallbacks();
 
   // Verify all clips started (callbacks all delivered — no drops).
-  EXPECT_EQ(m_callback->getClipsStarted(), 16);
+  EXPECT_EQ(m_callback->startCount.load(), 16);
 
   // Looping clips (first 8) must still be playing after sustained processing.
   int playing_count = 0;
@@ -239,7 +201,7 @@ TEST_F(MultiClipStressTest, SixteenSimultaneousClips) {
   std::cout << "[Stress Test] 16 simultaneous clips with metadata: PASSED\n";
   std::cout << "  - Buffers driven: " << kNumBuffers << " (~" << (kNumBuffers * 512 / 48000)
             << "s of audio)\n";
-  std::cout << "  - Clips started: " << m_callback->getClipsStarted() << "\n";
+  std::cout << "  - Clips started: " << m_callback->startCount.load() << "\n";
   std::cout << "  - Still playing: " << playing_count << " / 16 (looping: " << looping_still_playing
             << "/8)\n";
   std::cout << "  - Gain settings: -12, -6, 0, +3 dB (rotated)\n";
@@ -307,7 +269,7 @@ TEST_F(MultiClipStressTest, RapidStartStop) {
   std::cout << "  - Operations: " << operations << "\n";
   std::cout << "  - Duration: " << duration_ms << " ms\n";
   std::cout << "  - Operations/second: " << operations_per_second << "\n";
-  std::cout << "  - Clips started: " << m_callback->getClipsStarted() << "\n";
+  std::cout << "  - Clips started: " << m_callback->startCount.load() << "\n";
 
   EXPECT_GT(operations_per_second, 100.0f); // Should exceed 100 ops/second
 }
@@ -495,8 +457,8 @@ TEST_F(MultiClipStressTest, DISABLED_LongDurationTest) {
       auto elapsed_minutes =
           std::chrono::duration_cast<std::chrono::minutes>(now - start_time).count();
       std::cout << "  - Progress: " << elapsed_minutes << " minutes elapsed\n";
-      std::cout << "    Clips started: " << m_callback->getClipsStarted() << "\n";
-      std::cout << "    Clips stopped: " << m_callback->getClipsStopped() << "\n";
+      std::cout << "    Clips started: " << m_callback->startCount.load() << "\n";
+      std::cout << "    Clips stopped: " << m_callback->stopCount.load() << "\n";
       std::cout << "    Audio callbacks: " << adapter->getCallbackCount() << "\n";
       next_report = now + std::chrono::minutes(5);
     }
@@ -511,8 +473,8 @@ TEST_F(MultiClipStressTest, DISABLED_LongDurationTest) {
 
   std::cout << "[Stress Test] Long-duration test: PASSED\n";
   std::cout << "  - Total duration: " << total_minutes << " minutes\n";
-  std::cout << "  - Clips started: " << m_callback->getClipsStarted() << "\n";
-  std::cout << "  - Clips stopped: " << m_callback->getClipsStopped() << "\n";
+  std::cout << "  - Clips started: " << m_callback->startCount.load() << "\n";
+  std::cout << "  - Clips stopped: " << m_callback->stopCount.load() << "\n";
   std::cout << "  - Audio callbacks: " << adapter->getCallbackCount() << "\n";
   std::cout << "  - No crashes or underruns detected\n";
 }

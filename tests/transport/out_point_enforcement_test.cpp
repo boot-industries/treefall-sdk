@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include "../../src/core/transport/transport_controller.h"
+#include "../support/recording_transport_callback.hpp"
 #include "../support/unique_temp_dir.hpp"
 #include "../support/wav_write.hpp"
 #include <filesystem>
@@ -166,39 +167,7 @@ TEST_F(OutPointEnforcementTest, InvalidHandleReturnsError) {
 // Callback test fixture
 class OutPointCallbackTest : public ::testing::Test {
 protected:
-  class TestCallback : public ITransportCallback {
-  public:
-    void onClipStarted(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                       TransportPosition position) override {
-      startedHandle = handle;
-      startedCount++;
-    }
-
-    void onClipStopped(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                       TransportPosition position) override {
-      stoppedHandle = handle;
-      stoppedPosition = position;
-      stoppedCount++;
-    }
-
-    void onClipLooped(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                      TransportPosition position) override {
-      loopedHandle = handle;
-      loopedCount++;
-    }
-
-    void onBufferUnderrun(TransportPosition position) override {
-      // Not tested here
-    }
-
-    ClipHandle startedHandle = 0;
-    ClipHandle stoppedHandle = 0;
-    ClipHandle loopedHandle = 0;
-    TransportPosition stoppedPosition = {0, 0.0, 0.0};
-    int startedCount = 0;
-    int stoppedCount = 0;
-    int loopedCount = 0;
-  };
+  using TestCallback = orpheus::tests::support::LastEventTransportCallback;
 
   void SetUp() override {
     m_transport = std::make_unique<TransportController>(

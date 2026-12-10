@@ -3,6 +3,8 @@
 #include <orpheus/session_graph.h>
 #include <orpheus/transport_controller.h>
 
+#include "../support/recording_transport_callback.hpp"
+
 #include <memory>
 #include <vector>
 
@@ -32,37 +34,7 @@ protected:
   std::unique_ptr<ITransportController> m_transport;
 };
 
-// Test callback implementation
-class TestCallback : public ITransportCallback {
-public:
-  int startCount = 0;
-  int stopCount = 0;
-  int loopCount = 0;
-  int underrunCount = 0;
-  ClipHandle lastHandle = 0;
-
-  void onClipStarted(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                     TransportPosition position) override {
-    ++startCount;
-    lastHandle = handle;
-  }
-
-  void onClipStopped(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                     TransportPosition position) override {
-    ++stopCount;
-    lastHandle = handle;
-  }
-
-  void onClipLooped(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                    TransportPosition position) override {
-    ++loopCount;
-    lastHandle = handle;
-  }
-
-  void onBufferUnderrun(TransportPosition position) override {
-    ++underrunCount;
-  }
-};
+using TestCallback = orpheus::tests::support::LastEventTransportCallback;
 
 // Basic Tests
 
@@ -198,10 +170,10 @@ TEST_F(TransportControllerTest, PublicInterfaceRendersAndDrainsCallbacks) {
   ASSERT_EQ(m_transport->startClip(42), SessionGraphError::OK);
 
   m_transport->processAudio(outputs.data(), outputs.size(), kFrames);
-  EXPECT_EQ(callback.startCount, 0);
+  EXPECT_EQ(callback.startedCount, 0);
   m_transport->processCallbacks();
 
-  EXPECT_EQ(callback.startCount, 1);
+  EXPECT_EQ(callback.startedCount, 1);
   EXPECT_EQ(callback.lastHandle, 42u);
   EXPECT_EQ(m_transport->getCurrentPosition().samples, static_cast<int64_t>(kFrames));
   for (const auto& channel : storage) {
@@ -216,8 +188,8 @@ TEST_F(TransportControllerTest, Callback) {
   m_transport->setCallback(&callback);
 
   // Initially no callbacks
-  EXPECT_EQ(callback.startCount, 0);
-  EXPECT_EQ(callback.stopCount, 0);
+  EXPECT_EQ(callback.startedCount, 0);
+  EXPECT_EQ(callback.stoppedCount, 0);
 }
 
 TEST_F(TransportControllerTest, InvalidHandle) {

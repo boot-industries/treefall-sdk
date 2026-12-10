@@ -5,6 +5,7 @@
 // events from the audio thread to the UI thread.
 
 #include "../../src/core/transport/transport_controller.h"
+#include "../support/recording_transport_callback.hpp"
 #include "../support/rt_guard.hpp"
 #include "../support/sanitizer_guard.hpp"
 #include "../support/unique_temp_dir.hpp"
@@ -41,48 +42,7 @@ public:
 };
 } // namespace orpheus
 
-// Callback counter for stress testing
-class CountingCallback : public ITransportCallback {
-public:
-  std::atomic<int> startCount{0};
-  std::atomic<int> stopCount{0};
-  std::atomic<int> loopCount{0};
-  std::atomic<int> restartCount{0};
-  std::atomic<int> seekCount{0};
-  std::atomic<int> underrunCount{0};
-
-  void onClipStarted(ClipHandle /*handle*/, orpheus::StartRequestTag, uint32_t,
-                     TransportPosition /*position*/) override {
-    startCount.fetch_add(1, std::memory_order_relaxed);
-  }
-
-  void onClipStopped(ClipHandle /*handle*/, orpheus::StartRequestTag, uint32_t,
-                     TransportPosition /*position*/) override {
-    stopCount.fetch_add(1, std::memory_order_relaxed);
-  }
-
-  void onClipLooped(ClipHandle /*handle*/, orpheus::StartRequestTag, uint32_t,
-                    TransportPosition /*position*/) override {
-    loopCount.fetch_add(1, std::memory_order_relaxed);
-  }
-
-  void onClipRestarted(ClipHandle /*handle*/, TransportPosition /*position*/) override {
-    restartCount.fetch_add(1, std::memory_order_relaxed);
-  }
-
-  void onClipSeeked(ClipHandle /*handle*/, TransportPosition /*position*/) override {
-    seekCount.fetch_add(1, std::memory_order_relaxed);
-  }
-
-  void onBufferUnderrun(TransportPosition /*position*/) override {
-    underrunCount.fetch_add(1, std::memory_order_relaxed);
-  }
-
-  int totalCallbacks() const {
-    return startCount.load() + stopCount.load() + loopCount.load() + restartCount.load() +
-           seekCount.load() + underrunCount.load();
-  }
-};
+using CountingCallback = orpheus::tests::support::AtomicCountingTransportCallback;
 
 class CallbackQueueStressTest : public ::testing::Test {
 protected:

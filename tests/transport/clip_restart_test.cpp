@@ -3,6 +3,7 @@
 #include <orpheus/session_graph.h>
 
 #include "../../src/core/transport/transport_controller.h"
+#include "../support/recording_transport_callback.hpp"
 #include "../support/unique_temp_dir.hpp"
 #include "../support/wav_write.hpp"
 #include <filesystem>
@@ -108,46 +109,7 @@ TEST_F(ClipRestartTest, RestartIsIdempotent) {
 // Callback test fixture
 class ClipRestartCallbackTest : public ::testing::Test {
 protected:
-  class TestCallback : public ITransportCallback {
-  public:
-    void onClipStarted(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                       TransportPosition position) override {
-      startedHandle = handle;
-      startedPosition = position;
-    }
-
-    void onClipStopped(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                       TransportPosition position) override {
-      stoppedHandle = handle;
-      stoppedPosition = position;
-    }
-
-    void onClipLooped(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                      TransportPosition position) override {
-      loopedHandle = handle;
-      loopedPosition = position;
-    }
-
-    void onClipRestarted(ClipHandle handle, TransportPosition position) override {
-      restartedHandle = handle;
-      restartedPosition = position;
-      restartCount++;
-    }
-
-    void onBufferUnderrun(TransportPosition position) override {
-      // Not tested here
-    }
-
-    ClipHandle startedHandle = 0;
-    TransportPosition startedPosition = {0, 0.0, 0.0};
-    ClipHandle stoppedHandle = 0;
-    TransportPosition stoppedPosition = {0, 0.0, 0.0};
-    ClipHandle loopedHandle = 0;
-    TransportPosition loopedPosition = {0, 0.0, 0.0};
-    ClipHandle restartedHandle = 0;
-    TransportPosition restartedPosition = {0, 0.0, 0.0};
-    int restartCount = 0;
-  };
+  using TestCallback = orpheus::tests::support::LastEventTransportCallback;
 
   void SetUp() override {
     m_session = std::make_unique<core::SessionGraph>();
@@ -214,7 +176,7 @@ TEST_F(ClipRestartCallbackTest, RestartCallbackFired) {
   m_transport->processCallbacks(); // Process restart callback
 
   EXPECT_EQ(m_callback->restartedHandle, handle);
-  EXPECT_EQ(m_callback->restartCount, 1);
+  EXPECT_EQ(m_callback->restartedCount, 1);
   EXPECT_EQ(m_callback->restartedPosition.samples, 24000);
   EXPECT_DOUBLE_EQ(m_callback->restartedPosition.seconds, 0.5);
   EXPECT_DOUBLE_EQ(m_callback->restartedPosition.beats, 0.75);
@@ -243,7 +205,7 @@ TEST_F(ClipRestartCallbackTest, RestartedEventCarriesRestartPosition) {
   m_transport->processAudio(buffers, 2, 512);
   m_transport->processCallbacks();
 
-  EXPECT_EQ(m_callback->restartCount, 1);
+  EXPECT_EQ(m_callback->restartedCount, 1);
   EXPECT_EQ(m_callback->restartedHandle, handle);
   EXPECT_EQ(m_callback->restartedPosition.samples, 24000);
   EXPECT_DOUBLE_EQ(m_callback->restartedPosition.seconds, 0.5);
@@ -273,5 +235,5 @@ TEST_F(ClipRestartCallbackTest, RestartCallbackNotFiredForStart) {
   // Should fire start callback, not restart callback
   EXPECT_EQ(m_callback->startedHandle, handle);
   EXPECT_EQ(m_callback->restartedHandle, 0); // No restart callback
-  EXPECT_EQ(m_callback->restartCount, 0);
+  EXPECT_EQ(m_callback->restartedCount, 0);
 }

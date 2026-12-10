@@ -3,6 +3,7 @@
 #include <orpheus/session_graph.h>
 
 #include "../../src/core/transport/transport_controller.h"
+#include "../support/recording_transport_callback.hpp"
 #include "../support/unique_temp_dir.hpp"
 #include "../support/wav_write.hpp"
 #include <filesystem>
@@ -199,40 +200,7 @@ TEST_F(ClipSeekTest, SeekUnregisteredClip) {
 // Callback test fixture
 class ClipSeekCallbackTest : public ::testing::Test {
 protected:
-  class TestCallback : public ITransportCallback {
-  public:
-    void onClipStarted(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                       TransportPosition position) override {
-      startedHandle = handle;
-    }
-
-    void onClipStopped(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                       TransportPosition position) override {
-      stoppedHandle = handle;
-    }
-
-    void onClipLooped(ClipHandle handle, orpheus::StartRequestTag, uint32_t,
-                      TransportPosition position) override {
-      loopedHandle = handle;
-    }
-
-    void onClipSeeked(ClipHandle handle, TransportPosition position) override {
-      seekedHandle = handle;
-      seekedPosition = position;
-      seekCount++;
-    }
-
-    void onBufferUnderrun(TransportPosition position) override {
-      // Not tested here
-    }
-
-    ClipHandle startedHandle = 0;
-    ClipHandle stoppedHandle = 0;
-    ClipHandle loopedHandle = 0;
-    ClipHandle seekedHandle = 0;
-    TransportPosition seekedPosition = {0, 0.0, 0.0};
-    int seekCount = 0;
-  };
+  using TestCallback = orpheus::tests::support::LastEventTransportCallback;
 
   void SetUp() override {
     m_session = std::make_unique<core::SessionGraph>();
@@ -297,7 +265,7 @@ TEST_F(ClipSeekCallbackTest, SeekCallbackFired) {
 
   // Callback should have been fired
   EXPECT_EQ(m_callback->seekedHandle, handle);
-  EXPECT_EQ(m_callback->seekCount, 1);
+  EXPECT_EQ(m_callback->seekedCount, 1);
   EXPECT_EQ(m_callback->seekedPosition.samples, 24000);
   EXPECT_DOUBLE_EQ(m_callback->seekedPosition.seconds, 0.5);
   EXPECT_DOUBLE_EQ(m_callback->seekedPosition.beats, 0.75);
