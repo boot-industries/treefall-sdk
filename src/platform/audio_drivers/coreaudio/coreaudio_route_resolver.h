@@ -69,8 +69,6 @@ public:
   virtualStreamFormat(AudioDeviceID device_id, AudioObjectPropertyScope scope) const = 0;
   virtual CoreAudioRouteQueryResult<bool>
   nominalSampleRateSettable(AudioDeviceID device_id) const = 0;
-  virtual CoreAudioRouteQueryResult<uint32_t>
-  physicalChannelCount(AudioDeviceID device_id, AudioObjectPropertyScope scope) const = 0;
 };
 
 struct ResolvedCoreAudioRoute {

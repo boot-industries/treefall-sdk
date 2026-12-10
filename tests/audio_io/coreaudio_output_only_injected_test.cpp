@@ -256,11 +256,6 @@ public:
     return {detail::CoreAudioRouteQueryStatus::Success, true};
   }
 
-  detail::CoreAudioRouteQueryResult<uint32_t>
-  physicalChannelCount(AudioDeviceID device_id, AudioObjectPropertyScope scope) const override {
-    return channelCount(device_id, scope);
-  }
-
 private:
   AudioDeviceID output_id_;
   uint32_t channels_;
@@ -834,7 +829,7 @@ double millisecondsSince(ControlClock::time_point begin) {
 }
 
 void reportControlMeasurements(const char* scenario, ControlMeasurements measurements) {
-  struct utsname host{};
+  struct utsname host {};
   const bool host_available = uname(&host) == 0;
 #ifdef NDEBUG
   constexpr const char* build_mode = "Release";
@@ -1087,9 +1082,8 @@ public:
 };
 
 struct RenderTarget {
-  alignas(AudioBufferList) std::array<std::byte, sizeof(AudioBufferList) +
-                                                     (kRenderLanes - 1) * sizeof(AudioBuffer)>
-      storage{};
+  alignas(AudioBufferList) std::array<
+      std::byte, sizeof(AudioBufferList) + (kRenderLanes - 1) * sizeof(AudioBuffer)> storage{};
   std::array<std::array<float, kRenderFrames>, kRenderLanes> lanes{};
 
   AudioBufferList* list() {

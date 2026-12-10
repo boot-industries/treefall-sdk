@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
+#include "driver_manager_testing.h"
+#include "platform_endpoint_monitor.h"
+
 #include "coreaudio/coreaudio_endpoint_catalog.h"
 #include "wasapi/wasapi_endpoint_catalog.h"
 #if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
-#include "coreaudio/coreaudio_endpoint_monitor.h"
+#include "coreaudio/coreaudio_property_api.h"
 #endif
 #if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
 #include "wasapi/wasapi_device_format.h"
-#include "wasapi/wasapi_endpoint_monitor.h"
 #include "wasapi/wasapi_text.h"
 #endif
 #if defined(_WIN32) && defined(ORPHEUS_ENABLE_ASIO)
@@ -230,9 +232,7 @@ CoTaskMemPtr<wchar_t> readDefaultRenderId(IMMDeviceEnumerator& enumerator) {
 // records are projected from these facts.
 std::vector<detail::CoreAudioEndpointFacts> readCoreAudioEndpointFacts() {
   std::vector<detail::CoreAudioEndpointFacts> endpoints;
-  const AudioObjectPropertyAddress devices_address = {kAudioHardwarePropertyDevices,
-                                                      kAudioObjectPropertyScopeGlobal,
-                                                      kAudioObjectPropertyElementMain};
+  const AudioObjectPropertyAddress devices_address = propertyAddress(kAudioHardwarePropertyDevices);
   UInt32 devices_size = 0;
   if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &devices_address, 0, nullptr,
                                      &devices_size) != noErr ||
@@ -247,8 +247,7 @@ std::vector<detail::CoreAudioEndpointFacts> readCoreAudioEndpointFacts() {
 
   const auto read_string = [](AudioDeviceID device_id,
                               AudioObjectPropertySelector selector) -> std::string {
-    const AudioObjectPropertyAddress address = {selector, kAudioObjectPropertyScopeGlobal,
-                                                kAudioObjectPropertyElementMain};
+    const AudioObjectPropertyAddress address = propertyAddress(selector);
     CFStringRef value = nullptr;
     UInt32 size = sizeof(value);
     if (AudioObjectGetPropertyData(device_id, &address, 0, nullptr, &size, &value) != noErr ||
@@ -261,29 +260,15 @@ std::vector<detail::CoreAudioEndpointFacts> readCoreAudioEndpointFacts() {
     CFRelease(value);
     return converted ? std::string(buffer) : std::string{};
   };
-  const auto read_channel_count = [](AudioDeviceID device_id,
-                                     AudioObjectPropertyScope scope) -> uint32_t {
-    const AudioObjectPropertyAddress address = {kAudioDevicePropertyStreamConfiguration, scope,
-                                                kAudioObjectPropertyElementMain};
-    UInt32 size = 0;
-    if (AudioObjectGetPropertyDataSize(device_id, &address, 0, nullptr, &size) != noErr ||
-        size < sizeof(AudioBufferList)) {
-      return 0;
-    }
-    std::vector<uint8_t> storage(size);
-    auto* buffers = reinterpret_cast<AudioBufferList*>(storage.data());
-    if (AudioObjectGetPropertyData(device_id, &address, 0, nullptr, &size, buffers) != noErr) {
-      return 0;
-    }
+  CoreAudioPropertyApi property_api;
+  const auto read_channel_count = [&property_api](AudioDeviceID device_id,
+                                                  AudioObjectPropertyScope scope) -> uint32_t {
     uint32_t channels = 0;
-    for (UInt32 index = 0; index < buffers->mNumberBuffers; ++index) {
-      channels += buffers->mBuffers[index].mNumberChannels;
-    }
-    return channels;
+    return readStreamChannelCount(property_api, device_id, scope, channels) == noErr ? channels : 0;
   };
   const auto read_uint32 = [](AudioDeviceID device_id, AudioObjectPropertySelector selector,
                               AudioObjectPropertyScope scope) -> uint32_t {
-    const AudioObjectPropertyAddress address = {selector, scope, kAudioObjectPropertyElementMain};
+    const AudioObjectPropertyAddress address = propertyAddress(selector, scope);
     UInt32 value = 0;
     UInt32 size = sizeof(value);
     return AudioObjectGetPropertyData(device_id, &address, 0, nullptr, &size, &value) == noErr
@@ -291,9 +276,8 @@ std::vector<detail::CoreAudioEndpointFacts> readCoreAudioEndpointFacts() {
                : 0;
   };
   const auto read_nominal_rate = [](AudioDeviceID device_id) -> uint32_t {
-    const AudioObjectPropertyAddress address = {kAudioDevicePropertyNominalSampleRate,
-                                                kAudioObjectPropertyScopeGlobal,
-                                                kAudioObjectPropertyElementMain};
+    const AudioObjectPropertyAddress address =
+        propertyAddress(kAudioDevicePropertyNominalSampleRate);
     Float64 value = 0.0;
     UInt32 size = sizeof(value);
     if (AudioObjectGetPropertyData(device_id, &address, 0, nullptr, &size, &value) != noErr ||
@@ -305,12 +289,10 @@ std::vector<detail::CoreAudioEndpointFacts> readCoreAudioEndpointFacts() {
 
   AudioDeviceID default_input = 0;
   AudioDeviceID default_output = 0;
-  const AudioObjectPropertyAddress default_input_address = {
-      kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal,
-      kAudioObjectPropertyElementMain};
-  const AudioObjectPropertyAddress default_output_address = {
-      kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal,
-      kAudioObjectPropertyElementMain};
+  const AudioObjectPropertyAddress default_input_address =
+      propertyAddress(kAudioHardwarePropertyDefaultInputDevice);
+  const AudioObjectPropertyAddress default_output_address =
+      propertyAddress(kAudioHardwarePropertyDefaultOutputDevice);
   UInt32 default_size = sizeof(default_input);
   AudioObjectGetPropertyData(kAudioObjectSystemObject, &default_input_address, 0, nullptr,
                              &default_size, &default_input);
@@ -332,9 +314,8 @@ std::vector<detail::CoreAudioEndpointFacts> readCoreAudioEndpointFacts() {
     facts.input_channel_count = read_channel_count(device_id, kAudioObjectPropertyScopeInput);
     facts.output_channel_count = read_channel_count(device_id, kAudioObjectPropertyScopeOutput);
 
-    const AudioObjectPropertyAddress rates_address = {
-        kAudioDevicePropertyAvailableNominalSampleRates, kAudioObjectPropertyScopeGlobal,
-        kAudioObjectPropertyElementMain};
+    const AudioObjectPropertyAddress rates_address =
+        propertyAddress(kAudioDevicePropertyAvailableNominalSampleRates);
     UInt32 rates_size = 0;
     if (AudioObjectGetPropertyDataSize(device_id, &rates_address, 0, nullptr, &rates_size) ==
             noErr &&
@@ -351,9 +332,8 @@ std::vector<detail::CoreAudioEndpointFacts> readCoreAudioEndpointFacts() {
     }
     facts.nominal_sample_rate = read_nominal_rate(device_id);
 
-    const AudioObjectPropertyAddress buffer_range_address = {
-        kAudioDevicePropertyBufferFrameSizeRange, kAudioObjectPropertyScopeGlobal,
-        kAudioObjectPropertyElementMain};
+    const AudioObjectPropertyAddress buffer_range_address =
+        propertyAddress(kAudioDevicePropertyBufferFrameSizeRange);
     AudioValueRange buffer_range{};
     UInt32 buffer_range_size = sizeof(buffer_range);
     if (AudioObjectGetPropertyData(device_id, &buffer_range_address, 0, nullptr, &buffer_range_size,
@@ -378,21 +358,10 @@ std::vector<detail::CoreAudioEndpointFacts> readCoreAudioEndpointFacts() {
 class AudioDriverManager : public IAudioDriverManager {
 public:
   using DriverFactory = std::function<std::unique_ptr<IAudioDriver>(const std::string&)>;
-#if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
-  using EndpointMonitorFactory = std::function<std::unique_ptr<CoreAudioEndpointMonitor>()>;
-#endif
-#if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
-  using WasapiEndpointMonitorFactory = std::function<std::unique_ptr<WasapiEndpointMonitor>()>;
-#endif
+  using EndpointMonitorFactory = detail::EndpointMonitorFactory;
 
   AudioDriverManager();
-  explicit AudioDriverManager(DriverFactory factory);
-#if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
-  AudioDriverManager(DriverFactory factory, EndpointMonitorFactory endpoint_monitor_factory);
-#endif
-#if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
-  AudioDriverManager(DriverFactory factory, WasapiEndpointMonitorFactory endpoint_monitor_factory);
-#endif
+  explicit AudioDriverManager(DriverFactory factory, EndpointMonitorFactory monitor_factory = {});
   ~AudioDriverManager() override;
 
   std::vector<AudioDeviceInfo> enumerateDevices() override;
@@ -415,18 +384,11 @@ private:
   std::vector<detail::WasapiEndpointFacts> enumerateWindowsEndpointFacts();
   std::optional<detail::WasapiEndpointFacts>
   lookupWindowsEndpointFacts(const std::string& device_id);
-  std::vector<AudioDeviceInfo> enumerateLinuxDevices();
   std::vector<AudioEndpointCapabilities> enumerateCoreAudioEndpointCapabilities();
   AudioDeviceInfo getDummyDeviceInfo();
   std::unique_ptr<IAudioDriver> createDriverForDevice(const std::string& deviceId);
-#if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
-  EndpointMonitorFactory m_endpointMonitorFactory{&createCoreAudioEndpointMonitor};
-  std::unique_ptr<CoreAudioEndpointMonitor> m_endpointMonitor;
-#endif
-#if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
-  WasapiEndpointMonitorFactory m_endpointMonitorFactory{&createWasapiEndpointMonitor};
-  std::unique_ptr<WasapiEndpointMonitor> m_endpointMonitor;
-#endif
+  EndpointMonitorFactory m_endpointMonitorFactory;
+  std::unique_ptr<detail::PlatformEndpointMonitor> m_endpointMonitor;
 
   std::unique_ptr<IAudioDriver> m_activeDriver;
   DriverFactory m_driverFactory;
@@ -439,32 +401,18 @@ private:
 };
 
 AudioDriverManager::AudioDriverManager()
-    : m_driverFactory(
+    : AudioDriverManager(
           [this](const std::string& deviceId) { return createDriverForDevice(deviceId); }) {}
 
-AudioDriverManager::AudioDriverManager(DriverFactory factory)
-    : m_driverFactory(std::move(factory)) {}
-
-#if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
 AudioDriverManager::AudioDriverManager(DriverFactory factory,
-                                       EndpointMonitorFactory endpoint_monitor_factory)
-    : m_endpointMonitorFactory(std::move(endpoint_monitor_factory)),
+                                       EndpointMonitorFactory monitor_factory)
+    : m_endpointMonitorFactory(
+          monitor_factory ? std::move(monitor_factory)
+                          : EndpointMonitorFactory(&detail::createPlatformEndpointMonitor)),
       m_driverFactory(std::move(factory)) {}
-#endif
-#if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
-AudioDriverManager::AudioDriverManager(DriverFactory factory,
-                                       WasapiEndpointMonitorFactory endpoint_monitor_factory)
-    : m_endpointMonitorFactory(std::move(endpoint_monitor_factory)),
-      m_driverFactory(std::move(factory)) {}
-#endif
 
 AudioDriverManager::~AudioDriverManager() {
-#if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
   m_endpointMonitor.reset();
-#endif
-#if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
-  m_endpointMonitor.reset();
-#endif
   std::lock_guard<std::mutex> transition_lock(m_transitionMutex);
   IAudioDriver* active_driver;
   {
@@ -493,9 +441,6 @@ std::vector<AudioDeviceInfo> AudioDriverManager::enumerateDevices() {
 #elif defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
   auto windows_devices = enumerateWindowsDevices();
   devices.insert(devices.end(), windows_devices.begin(), windows_devices.end());
-#elif defined(__linux__)
-  auto linux_devices = enumerateLinuxDevices();
-  devices.insert(devices.end(), linux_devices.begin(), linux_devices.end());
 #endif
 
 #if defined(_WIN32) && defined(ORPHEUS_ENABLE_ASIO)
@@ -521,12 +466,6 @@ std::optional<AudioDeviceInfo> AudioDriverManager::getDeviceInfo(const std::stri
   if (device_id.rfind("wasapi:", 0) == 0) {
     if (auto facts = lookupWindowsEndpointFacts(device_id)) {
       return std::move(facts->info);
-    }
-  }
-#elif defined(__linux__)
-  for (const auto& device : enumerateLinuxDevices()) {
-    if (device.deviceId == device_id) {
-      return device;
     }
   }
 #endif
@@ -741,8 +680,7 @@ AudioDriverManager::getEndpointCapabilities(const std::string& deviceId) {
 }
 
 void AudioDriverManager::setEndpointChangeCallback(std::function<void()> callback) {
-#if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
-  CoreAudioEndpointMonitor* monitor = nullptr;
+  detail::PlatformEndpointMonitor* monitor = nullptr;
   {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (!m_endpointMonitor) {
@@ -755,23 +693,6 @@ void AudioDriverManager::setEndpointChangeCallback(std::function<void()> callbac
   // the join must not run under m_mutex. The monitor serializes itself, and
   // the pointer stays valid until this manager is destroyed.
   monitor->setCallback(std::move(callback));
-#elif defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
-  WasapiEndpointMonitor* monitor = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_endpointMonitor) {
-      m_endpointMonitor = m_endpointMonitorFactory();
-    }
-    monitor = m_endpointMonitor.get();
-  }
-  // Replacing or clearing the callback may stop and join the monitor worker.
-  // A callback in flight on that worker may call back into this manager, so
-  // the join must not run under m_mutex. The monitor serializes itself, and
-  // the pointer stays valid until this manager is destroyed.
-  monitor->setCallback(std::move(callback));
-#else
-  (void)callback;
-#endif
 }
 
 AudioDeviceInfo AudioDriverManager::getDummyDeviceInfo() {
@@ -896,12 +817,6 @@ std::vector<AudioDeviceInfo> AudioDriverManager::enumerateWindowsDevices() {
 }
 #endif
 
-#ifdef __linux__
-std::vector<AudioDeviceInfo> AudioDriverManager::enumerateLinuxDevices() {
-  return {};
-}
-#endif
-
 std::unique_ptr<IAudioDriver>
 AudioDriverManager::createDriverForDevice(const std::string& device_id) {
   if (device_id == "dummy") {
@@ -930,27 +845,11 @@ AudioDriverManager::createDriverForDevice(const std::string& device_id) {
 namespace detail {
 
 std::unique_ptr<IAudioDriverManager> createAudioDriverManagerForTesting(
-    std::function<std::unique_ptr<IAudioDriver>(const std::string&)> factory) {
-  return std::make_unique<AudioDriverManager>(std::move(factory));
-}
-
-#if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
-std::unique_ptr<IAudioDriverManager> createAudioDriverManagerForTesting(
     std::function<std::unique_ptr<IAudioDriver>(const std::string&)> factory,
-    std::function<std::unique_ptr<CoreAudioEndpointMonitor>()> endpoint_monitor_factory) {
+    EndpointMonitorFactory endpoint_monitor_factory) {
   return std::make_unique<AudioDriverManager>(std::move(factory),
                                               std::move(endpoint_monitor_factory));
 }
-#endif
-
-#if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
-std::unique_ptr<IAudioDriverManager> createAudioDriverManagerForTesting(
-    std::function<std::unique_ptr<IAudioDriver>(const std::string&)> factory,
-    std::function<std::unique_ptr<WasapiEndpointMonitor>()> endpoint_monitor_factory) {
-  return std::make_unique<AudioDriverManager>(std::move(factory),
-                                              std::move(endpoint_monitor_factory));
-}
-#endif
 
 } // namespace detail
 

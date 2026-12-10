@@ -36,7 +36,6 @@ struct FakeLedger {
   int physical_format_reads = 0;
   int virtual_format_reads = 0;
   int settable_reads = 0;
-  int physical_channel_reads = 0;
   int property_writes = 0;
   int aggregate_requests = 0;
   int auhal_actions = 0;
@@ -209,24 +208,6 @@ public:
     }
     return fakeResult(endpoint->second.settable_status,
                       endpoint->second.nominal_sample_rate_settable);
-  }
-
-  CoreAudioRouteQueryResult<uint32_t>
-  physicalChannelCount(AudioDeviceID device_id, AudioObjectPropertyScope scope) const override {
-    ++ledger.physical_channel_reads;
-    if (scope == kAudioObjectPropertyScopeOutput) {
-      ++ledger.output_channel_reads;
-    } else {
-      ++ledger.input_channel_reads;
-    }
-    const auto endpoint = endpoints.find(device_id);
-    if (endpoint == endpoints.end()) {
-      return fakeResult<uint32_t>(CoreAudioRouteQueryStatus::Missing);
-    }
-    if (scope == kAudioObjectPropertyScopeOutput) {
-      return fakeResult(endpoint->second.output_channel_status, endpoint->second.output_channels);
-    }
-    return fakeResult(endpoint->second.input_channel_status, endpoint->second.input_channels);
   }
 
   void resetLedger() const {

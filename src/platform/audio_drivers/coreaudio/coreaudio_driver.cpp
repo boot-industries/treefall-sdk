@@ -2,6 +2,8 @@
 #include "coreaudio_driver.h"
 #include "coreaudio_sample_rate_transaction.h"
 
+#include "../../../core/audio_io/output_route.h"
+#include "../../../core/audio_io/route_state.h"
 #include "../../../core/common/realtime_counter.h"
 #include <orpheus/performance_monitor.h>
 
@@ -428,9 +430,8 @@ SessionGraphError CoreAudioDriver::initialize(const AudioDriverConfig& config) {
 }
 
 SessionGraphError CoreAudioDriver::initializeAudioOutput(const AudioOutputRouteRequest& request) {
-  if (request.output_channel_map.empty() || request.requested_sample_rate == 0 ||
-      request.requested_buffer_size == 0 || request.requested_buffer_size > 0xffffu ||
-      request.output_channel_map.size() > 0xffffu) {
+  auto config = detail::makeOutputOnlyConfig(request);
+  if (!config.has_value()) {
     return SessionGraphError::InvalidParameter;
   }
   for (size_t index = 0; index < request.output_channel_map.size(); ++index) {
@@ -440,16 +441,8 @@ SessionGraphError CoreAudioDriver::initializeAudioOutput(const AudioOutputRouteR
       }
     }
   }
-
-  AudioDriverConfig config;
-  config.sample_rate = request.requested_sample_rate;
-  config.buffer_size = static_cast<uint16_t>(request.requested_buffer_size);
-  config.num_inputs = 0;
-  config.num_outputs = static_cast<uint16_t>(request.output_channel_map.size());
-  config.output_device_id = request.output_device_id;
-  config.channel_map.output_channels = request.output_channel_map;
-  config.sample_rate_policy = AudioSampleRatePolicy::RequestExactRateOrConvert;
-  return initialize(config);
+  config->sample_rate_policy = AudioSampleRatePolicy::RequestExactRateOrConvert;
+  return initialize(*config);
 }
 
 void CoreAudioDriver::observeControlLock(
@@ -620,27 +613,17 @@ AudioIoRouteState CoreAudioDriver::getAudioIoRouteState() const {
   std::lock_guard<std::mutex> lock(mutex_);
   AudioIoRouteState state;
   const AudioRouteRuntimeOutcome outcome = route_outcome_.load(std::memory_order_acquire);
-  if (is_running_.load(std::memory_order_acquire) && outcome == AudioRouteRuntimeOutcome::Healthy) {
-    state.state = AudioRouteState::Running;
-  } else if (outcome == AudioRouteRuntimeOutcome::InputRouteUnavailable) {
-    state.state = AudioRouteState::InputUnavailable;
+  state.state = detail::routeStateForOutcome(outcome, is_running_.load(std::memory_order_acquire));
+  if (state.state == AudioRouteState::InputUnavailable) {
     state.detail = "The selected CoreAudio input endpoint is unavailable.";
-  } else if (outcome == AudioRouteRuntimeOutcome::OutputRouteUnavailable) {
-    state.state = AudioRouteState::OutputUnavailable;
+  } else if (state.state == AudioRouteState::OutputUnavailable) {
     state.detail = "The selected CoreAudio output endpoint is unavailable.";
-  } else if (outcome == AudioRouteRuntimeOutcome::PermissionDenied) {
-    state.state = AudioRouteState::PermissionDenied;
+  } else if (state.state == AudioRouteState::PermissionDenied) {
     state.detail = "CoreAudio denied access to the selected route.";
-  } else if (outcome == AudioRouteRuntimeOutcome::SampleRateChanged ||
-             outcome == AudioRouteRuntimeOutcome::BufferSizeChanged ||
-             outcome == AudioRouteRuntimeOutcome::FormatChanged) {
-    state.state = AudioRouteState::ReconfigurationRequired;
+  } else if (state.state == AudioRouteState::ReconfigurationRequired) {
     state.detail = "The active CoreAudio format or route changed; reinitialize explicitly.";
-  } else if (outcome != AudioRouteRuntimeOutcome::Healthy) {
-    state.state = AudioRouteState::Failed;
+  } else if (state.state == AudioRouteState::Failed) {
     state.detail = "CoreAudio reported a terminal route failure.";
-  } else {
-    state.state = AudioRouteState::Inactive;
   }
 
   state.selected_input_device_id = config_.input_device_id;
@@ -1081,35 +1064,19 @@ OSStatus CoreAudioDriver::inputRenderCallback(void* inRefCon,
 
 uint32_t CoreAudioDriver::getChannelCount(AudioDeviceID device_id,
                                           AudioObjectPropertyScope scope) const {
-  if (device_id == 0) {
+  uint32_t channels = 0;
+  if (device_id == 0 ||
+      readStreamChannelCount(*property_api_, device_id, scope, channels) != noErr) {
     return 0;
   }
-  const AudioObjectPropertyAddress address = {kAudioDevicePropertyStreamConfiguration, scope,
-                                              kAudioObjectPropertyElementMain};
-  UInt32 data_size = 0;
-  if (property_api_->getPropertyDataSize(device_id, &address, &data_size) != noErr ||
-      data_size < sizeof(AudioBufferList)) {
-    return 0;
-  }
-  std::vector<uint8_t> storage(data_size);
-  auto* buffers = reinterpret_cast<AudioBufferList*>(storage.data());
-  if (property_api_->getPropertyData(device_id, &address, &data_size, buffers) != noErr) {
-    return 0;
-  }
-  uint64_t channels = 0;
-  for (UInt32 index = 0; index < buffers->mNumberBuffers; ++index) {
-    channels += buffers->mBuffers[index].mNumberChannels;
-  }
-  return channels > std::numeric_limits<uint32_t>::max() ? 0 : static_cast<uint32_t>(channels);
+  return channels;
 }
 
 CFStringRef CoreAudioDriver::copyDeviceUID(AudioDeviceID device_id) const {
   if (device_id == 0) {
     return nullptr;
   }
-  const AudioObjectPropertyAddress address = {kAudioDevicePropertyDeviceUID,
-                                              kAudioObjectPropertyScopeGlobal,
-                                              kAudioObjectPropertyElementMain};
+  const AudioObjectPropertyAddress address = propertyAddress(kAudioDevicePropertyDeviceUID);
   CFStringRef uid = nullptr;
   UInt32 data_size = sizeof(uid);
   return property_api_->getPropertyData(device_id, &address, &data_size, &uid) == noErr ? uid
@@ -1120,9 +1087,7 @@ UInt32 CoreAudioDriver::getClockDomain(AudioDeviceID device_id) const {
   if (device_id == 0) {
     return 0;
   }
-  const AudioObjectPropertyAddress address = {kAudioDevicePropertyClockDomain,
-                                              kAudioObjectPropertyScopeGlobal,
-                                              kAudioObjectPropertyElementMain};
+  const AudioObjectPropertyAddress address = propertyAddress(kAudioDevicePropertyClockDomain);
   UInt32 domain = 0;
   UInt32 size = sizeof(domain);
   property_api_->getPropertyData(device_id, &address, &size, &domain);
@@ -1146,25 +1111,8 @@ CoreAudioDriver::getOptionalUInt32Property(AudioDeviceID device_id,
   if (device_id == 0) {
     return std::nullopt;
   }
-  const AudioObjectPropertyAddress address = {selector, scope, kAudioObjectPropertyElementMain};
+  const AudioObjectPropertyAddress address = propertyAddress(selector, scope);
   UInt32 value = 0;
-  UInt32 size = sizeof(value);
-  if (property_api_->getPropertyData(device_id, &address, &size, &value) != noErr ||
-      size != sizeof(value)) {
-    return std::nullopt;
-  }
-  return value;
-}
-
-std::optional<Float64>
-CoreAudioDriver::getOptionalFloat64Property(AudioDeviceID device_id,
-                                            AudioObjectPropertySelector selector,
-                                            AudioObjectPropertyScope scope) const {
-  if (device_id == 0) {
-    return std::nullopt;
-  }
-  const AudioObjectPropertyAddress address = {selector, scope, kAudioObjectPropertyElementMain};
-  Float64 value = 0.0;
   UInt32 size = sizeof(value);
   if (property_api_->getPropertyData(device_id, &address, &size, &value) != noErr ||
       size != sizeof(value)) {
@@ -1179,8 +1127,8 @@ CoreAudioDriver::getOptionalStreamLatency(AudioDeviceID device_id,
   if (device_id == 0) {
     return std::nullopt;
   }
-  const AudioObjectPropertyAddress streams_address = {kAudioDevicePropertyStreams, scope,
-                                                      kAudioObjectPropertyElementMain};
+  const AudioObjectPropertyAddress streams_address =
+      propertyAddress(kAudioDevicePropertyStreams, scope);
   UInt32 size = 0;
   if (property_api_->getPropertyDataSize(device_id, &streams_address, &size) != noErr ||
       size == 0 || size % sizeof(AudioStreamID) != 0) {
@@ -1193,9 +1141,7 @@ CoreAudioDriver::getOptionalStreamLatency(AudioDeviceID device_id,
   UInt32 latency = 0;
   bool observed = false;
   for (const AudioStreamID stream : streams) {
-    const AudioObjectPropertyAddress address = {kAudioStreamPropertyLatency,
-                                                kAudioObjectPropertyScopeGlobal,
-                                                kAudioObjectPropertyElementMain};
+    const AudioObjectPropertyAddress address = propertyAddress(kAudioStreamPropertyLatency);
     UInt32 stream_latency = 0;
     UInt32 data_size = sizeof(stream_latency);
     if (property_api_->getPropertyData(stream, &address, &data_size, &stream_latency) == noErr &&
@@ -1213,8 +1159,7 @@ std::vector<AudioStreamID> CoreAudioDriver::enumerateStreams(AudioDeviceID devic
   if (device_id == 0) {
     return streams;
   }
-  const AudioObjectPropertyAddress address = {kAudioDevicePropertyStreams, scope,
-                                              kAudioObjectPropertyElementMain};
+  const AudioObjectPropertyAddress address = propertyAddress(kAudioDevicePropertyStreams, scope);
   UInt32 data_size = 0;
   if (property_api_->getPropertyDataSize(device_id, &address, &data_size) != noErr ||
       data_size == 0 || data_size % sizeof(AudioStreamID) != 0) {
@@ -1233,8 +1178,7 @@ CoreAudioDriver::getStreamFormat(AudioStreamID stream_id,
   if (stream_id == 0) {
     return std::nullopt;
   }
-  const AudioObjectPropertyAddress address = {selector, kAudioObjectPropertyScopeGlobal,
-                                              kAudioObjectPropertyElementMain};
+  const AudioObjectPropertyAddress address = propertyAddress(selector);
   AudioStreamBasicDescription format{};
   UInt32 size = sizeof(format);
   if (property_api_->getPropertyData(stream_id, &address, &size, &format) != noErr ||
@@ -1697,8 +1641,8 @@ CoreAudioDriver::queryMaximumBufferFrames(AudioDeviceID device_id,
   if (device_id == 0) {
     return std::nullopt;
   }
-  const AudioObjectPropertyAddress address = {kAudioDevicePropertyBufferFrameSizeRange, scope,
-                                              kAudioObjectPropertyElementMain};
+  const AudioObjectPropertyAddress address =
+      propertyAddress(kAudioDevicePropertyBufferFrameSizeRange, scope);
   const auto input_fallback = [&]() -> std::optional<uint32_t> {
     if (scope == kAudioObjectPropertyScopeInput && active_route_.actual_buffer_frames != 0) {
       return active_route_.actual_buffer_frames;
@@ -1742,9 +1686,8 @@ void CoreAudioDriver::negotiateOutputBufferFrames() {
   // the device for the buffer size the host requested, within the range it
   // advertises. Every failure leaves the device at its own size, which the
   // route state then reports; none is fatal.
-  const AudioObjectPropertyAddress range_address = {kAudioDevicePropertyBufferFrameSizeRange,
-                                                    kAudioObjectPropertyScopeGlobal,
-                                                    kAudioObjectPropertyElementMain};
+  const AudioObjectPropertyAddress range_address =
+      propertyAddress(kAudioDevicePropertyBufferFrameSizeRange);
   UInt32 range_size = 0;
   if (property_api_->getPropertyDataSize(device_id_, &range_address, &range_size) != noErr ||
       range_size == 0 || range_size % sizeof(AudioValueRange) != 0) {
@@ -1783,9 +1726,8 @@ void CoreAudioDriver::negotiateOutputBufferFrames() {
   if (!current.has_value() || *current == target) {
     return;
   }
-  const AudioObjectPropertyAddress size_address = {kAudioDevicePropertyBufferFrameSize,
-                                                   kAudioObjectPropertyScopeGlobal,
-                                                   kAudioObjectPropertyElementMain};
+  const AudioObjectPropertyAddress size_address =
+      propertyAddress(kAudioDevicePropertyBufferFrameSize);
   Boolean settable = 0;
   if (property_api_->isPropertySettable(device_id_, &size_address, &settable) != noErr ||
       settable == 0) {
@@ -2164,9 +2106,8 @@ AudioRouteRuntimeOutcome CoreAudioDriver::disableAutomaticHogModeLocked() noexce
   if (automatic_hog_mode_changed_) {
     return AudioRouteRuntimeOutcome::Healthy;
   }
-  const AudioObjectPropertyAddress address = {kAudioHardwarePropertyHogModeIsAllowed,
-                                              kAudioObjectPropertyScopeGlobal,
-                                              kAudioObjectPropertyElementMain};
+  const AudioObjectPropertyAddress address =
+      propertyAddress(kAudioHardwarePropertyHogModeIsAllowed);
   UInt32 allowed = 0;
   UInt32 size = sizeof(allowed);
   if (property_api_->getPropertyData(kAudioObjectSystemObject, &address, &size, &allowed) !=
@@ -2205,9 +2146,8 @@ bool CoreAudioDriver::restoreAutomaticHogModeLocked() noexcept {
   if (!automatic_hog_mode_changed_) {
     return true;
   }
-  const AudioObjectPropertyAddress address = {kAudioHardwarePropertyHogModeIsAllowed,
-                                              kAudioObjectPropertyScopeGlobal,
-                                              kAudioObjectPropertyElementMain};
+  const AudioObjectPropertyAddress address =
+      propertyAddress(kAudioHardwarePropertyHogModeIsAllowed);
   const UInt32 previous = previous_hog_mode_allowed_;
   UInt32 observed = 0;
   UInt32 size = sizeof(observed);

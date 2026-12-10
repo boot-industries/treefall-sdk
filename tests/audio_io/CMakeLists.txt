@@ -134,6 +134,7 @@ if(WIN32 AND ORPHEUS_ENABLE_WASAPI)
                 wasapi_manager_endpoint_test.cpp
         LIBS orpheus_audio_driver_wasapi orpheus_audio_driver_manager
         INCLUDES ${CMAKE_SOURCE_DIR}/include
+                 ${CMAKE_SOURCE_DIR}/src/platform/audio_drivers
                  ${CMAKE_SOURCE_DIR}/src/platform/audio_drivers/wasapi
         LABELS "extended;hardware")
 endif()

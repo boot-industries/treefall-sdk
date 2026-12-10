@@ -9,12 +9,9 @@ namespace {
 
 const std::array<AudioObjectPropertyAddress, 3>& endpointPropertyAddresses() {
   static const std::array<AudioObjectPropertyAddress, 3> addresses = {
-      AudioObjectPropertyAddress{kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal,
-                                 kAudioObjectPropertyElementMain},
-      AudioObjectPropertyAddress{kAudioHardwarePropertyDefaultInputDevice,
-                                 kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
-      AudioObjectPropertyAddress{kAudioHardwarePropertyDefaultOutputDevice,
-                                 kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
+      propertyAddress(kAudioHardwarePropertyDevices),
+      propertyAddress(kAudioHardwarePropertyDefaultInputDevice),
+      propertyAddress(kAudioHardwarePropertyDefaultOutputDevice),
   };
   return addresses;
 }

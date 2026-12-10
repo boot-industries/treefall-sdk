@@ -4,6 +4,7 @@
 #if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
 #include "coreaudio/coreaudio_endpoint_monitor.h"
 #include "coreaudio/coreaudio_property_api.h"
+#include "driver_manager_testing.h"
 
 #include <orpheus/audio_driver.h>
 #include <orpheus/audio_driver_manager.h>
@@ -21,12 +22,6 @@
 #include <vector>
 
 namespace orpheus {
-namespace detail {
-std::unique_ptr<IAudioDriverManager> createAudioDriverManagerForTesting(
-    std::function<std::unique_ptr<IAudioDriver>(const std::string&)> factory,
-    std::function<std::unique_ptr<CoreAudioEndpointMonitor>()> endpoint_monitor_factory);
-} // namespace detail
-
 namespace {
 
 class FakeCoreAudioEndpointPropertyApi final : public ICoreAudioPropertyApi {

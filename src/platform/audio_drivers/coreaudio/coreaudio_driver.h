@@ -148,9 +148,6 @@ private:
   std::optional<UInt32> getOptionalUInt32Property(AudioDeviceID device_id,
                                                   AudioObjectPropertySelector selector,
                                                   AudioObjectPropertyScope scope) const;
-  std::optional<Float64> getOptionalFloat64Property(AudioDeviceID device_id,
-                                                    AudioObjectPropertySelector selector,
-                                                    AudioObjectPropertyScope scope) const;
   std::optional<UInt32> getOptionalStreamLatency(AudioDeviceID device_id,
                                                  AudioObjectPropertyScope scope) const;
   std::vector<AudioStreamID> enumerateStreams(AudioDeviceID device_id,

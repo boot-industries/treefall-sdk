@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+#include "driver_manager_testing.h"
+
 #include <orpheus/audio_driver.h>
 #include <orpheus/audio_driver_manager.h>
 #include <orpheus/routing_matrix.h>
@@ -15,11 +17,6 @@
 #include <utility>
 
 using namespace orpheus;
-
-namespace orpheus::detail {
-std::unique_ptr<IAudioDriverManager> createAudioDriverManagerForTesting(
-    std::function<std::unique_ptr<IAudioDriver>(const std::string&)> factory);
-} // namespace orpheus::detail
 
 namespace {
 

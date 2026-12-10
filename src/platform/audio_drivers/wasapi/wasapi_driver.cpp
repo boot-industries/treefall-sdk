@@ -5,6 +5,8 @@
 
 #include <orpheus/performance_monitor.h>
 
+#include "../../../core/audio_io/output_route.h"
+#include "../../../core/audio_io/route_state.h"
 #include "../../../core/common/realtime_counter.h"
 #include "wasapi_endpoint_notifier.h"
 #include "wasapi_format_negotiation.h"
@@ -859,24 +861,14 @@ SessionGraphError WASAPIAudioDriver::initialize(const AudioDriverConfig& request
 }
 
 SessionGraphError WASAPIAudioDriver::initializeAudioOutput(const AudioOutputRouteRequest& request) {
-  const size_t outputs = request.output_channel_map.size();
-  if (outputs == 0 || outputs > std::numeric_limits<uint16_t>::max() ||
-      request.requested_sample_rate == 0 || request.requested_buffer_size == 0 ||
-      request.requested_buffer_size > std::numeric_limits<uint16_t>::max()) {
-    return SessionGraphError::InvalidParameter;
-  }
-
   // An empty device id selects the default render endpoint; initialize()
   // refuses a non-empty id that is not a `wasapi:` identifier, a map that
   // names one lane twice, and a lane the endpoint does not have.
-  AudioDriverConfig config;
-  config.sample_rate = request.requested_sample_rate;
-  config.buffer_size = static_cast<uint16_t>(request.requested_buffer_size);
-  config.num_inputs = 0;
-  config.num_outputs = static_cast<uint16_t>(outputs);
-  config.output_device_id = request.output_device_id;
-  config.channel_map.output_channels = request.output_channel_map;
-  return initialize(config);
+  const auto config = detail::makeOutputOnlyConfig(request);
+  if (!config.has_value()) {
+    return SessionGraphError::InvalidParameter;
+  }
+  return initialize(*config);
 }
 
 SessionGraphError WASAPIAudioDriver::start(IAudioCallback* callback) {
@@ -1021,7 +1013,8 @@ AudioIoRouteState WASAPIAudioDriver::getAudioIoRouteState() const {
   const AudioRouteRuntimeOutcome outcome = route_outcome_.load(std::memory_order_acquire);
   const bool default_moved = initialized && runtime_->defaultEndpointMoved();
   state.output_default_changed = default_moved;
-  if (outcome == AudioRouteRuntimeOutcome::OutputRouteUnavailable) {
+  state.state = detail::routeStateForOutcome(outcome, running_.load(std::memory_order_acquire));
+  if (state.state == AudioRouteState::OutputUnavailable) {
     if (default_moved) {
       // The endpoint a follow-default route opened is gone and the system has
       // a new default: reinitializing opens it.
@@ -1029,20 +1022,14 @@ AudioIoRouteState WASAPIAudioDriver::getAudioIoRouteState() const {
       state.detail = "The default output endpoint changed and the one this route opened is no "
                      "longer available; reinitialize to open the current default.";
     } else {
-      state.state = AudioRouteState::OutputUnavailable;
       state.detail = "The WASAPI output endpoint was removed or invalidated; reconnect it or "
                      "choose another endpoint, then reinitialize.";
     }
-  } else if (outcome != AudioRouteRuntimeOutcome::Healthy) {
-    state.state = AudioRouteState::Failed;
+  } else if (state.state == AudioRouteState::Failed) {
     state.detail = "WASAPI reported a terminal route failure; reinitialize explicitly.";
-  } else {
-    state.state = running_.load(std::memory_order_acquire) ? AudioRouteState::Running
-                                                           : AudioRouteState::Inactive;
-    if (default_moved) {
-      state.detail = "The default output endpoint changed; this route keeps playing on the "
-                     "endpoint it opened until it is reinitialized.";
-    }
+  } else if (default_moved) {
+    state.detail = "The default output endpoint changed; this route keeps playing on the "
+                   "endpoint it opened until it is reinitialized.";
   }
 
   state.selected_output_device_id = config_.output_device_id;
