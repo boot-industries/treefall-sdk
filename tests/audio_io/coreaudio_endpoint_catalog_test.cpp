@@ -10,6 +10,7 @@ namespace {
 
 using detail::CoreAudioEndpointFacts;
 using detail::CoreAudioEndpointRange;
+using detail::makeCoreAudioDeviceInfo;
 using detail::makeCoreAudioEndpointCapabilities;
 
 TEST(CoreAudioEndpointCatalogTest, PreservesOutputOnlyEndpointsAndDuplicateNames) {
@@ -93,6 +94,63 @@ TEST(CoreAudioEndpointCatalogTest, ProjectsRunningSomewhereWithoutChangingAvaila
   EXPECT_FALSE(stopped_endpoint.is_running_somewhere);
   EXPECT_EQ(running_endpoint.availability, AudioEndpointAvailability::Available);
   EXPECT_EQ(stopped_endpoint.availability, AudioEndpointAvailability::Available);
+}
+
+TEST(CoreAudioEndpointCatalogTest, DeviceInfoOffersTheCapabilityLists) {
+  const CoreAudioEndpointFacts facts{
+      .device_id = "uid-wide",
+      .display_name = "Wide Interface",
+      .is_default_output = true,
+      .output_channel_count = 8,
+      .sample_rate_ranges = {{44100.0, 96000.0}},
+      .buffer_size_ranges = {{32.0, 4096.0}},
+      .nominal_sample_rate = 48000,
+      .current_buffer_size = 512,
+  };
+
+  const auto capabilities = makeCoreAudioEndpointCapabilities(facts);
+  const auto info = makeCoreAudioDeviceInfo(capabilities);
+
+  ASSERT_TRUE(info.has_value());
+  EXPECT_EQ(info->deviceId, "uid-wide");
+  EXPECT_EQ(info->name, "Wide Interface");
+  EXPECT_EQ(info->driverType, "CoreAudio");
+  EXPECT_EQ(info->minChannels, 2u);
+  EXPECT_EQ(info->maxChannels, 8u);
+  EXPECT_TRUE(info->isDefaultDevice);
+  EXPECT_EQ(info->supportedBufferSizes, capabilities.supported_buffer_sizes);
+  EXPECT_EQ(info->supportedBufferSizes.size(), 14u);
+  EXPECT_EQ(info->supportedBufferSizes.front(), 32u);
+  EXPECT_EQ(info->supportedBufferSizes.back(), 4096u);
+  EXPECT_EQ(info->supportedSampleRates, capabilities.supported_sample_rates);
+}
+
+TEST(CoreAudioEndpointCatalogTest, DeviceInfoIsAbsentForAnInputOnlyEndpoint) {
+  const CoreAudioEndpointFacts facts{
+      .device_id = "uid-microphone",
+      .display_name = "Microphone",
+      .input_channel_count = 1,
+      .sample_rate_ranges = {{44100.0, 48000.0}},
+      .buffer_size_ranges = {{64.0, 512.0}},
+      .nominal_sample_rate = 48000,
+      .current_buffer_size = 256,
+  };
+
+  EXPECT_FALSE(makeCoreAudioDeviceInfo(makeCoreAudioEndpointCapabilities(facts)).has_value());
+}
+
+TEST(CoreAudioEndpointCatalogTest, DeviceInfoFallsBackWhenTheDeviceReportsNoRanges) {
+  const CoreAudioEndpointFacts facts{
+      .device_id = "uid-unreadable",
+      .display_name = "Unreadable Ranges",
+      .output_channel_count = 2,
+  };
+
+  const auto info = makeCoreAudioDeviceInfo(makeCoreAudioEndpointCapabilities(facts));
+
+  ASSERT_TRUE(info.has_value());
+  EXPECT_EQ(info->supportedSampleRates, (std::vector<uint32_t>{44100, 48000, 96000}));
+  EXPECT_EQ(info->supportedBufferSizes, (std::vector<uint32_t>{128, 256, 512, 1024, 2048}));
 }
 
 } // namespace

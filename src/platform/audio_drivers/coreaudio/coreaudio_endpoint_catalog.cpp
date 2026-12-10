@@ -95,4 +95,24 @@ AudioEndpointCapabilities makeCoreAudioEndpointCapabilities(const CoreAudioEndpo
   return endpoint;
 }
 
+std::optional<AudioDeviceInfo> makeCoreAudioDeviceInfo(const AudioEndpointCapabilities& endpoint) {
+  if (!endpoint.supports_output) {
+    return std::nullopt;
+  }
+  AudioDeviceInfo info;
+  info.deviceId = endpoint.device_id;
+  info.name = endpoint.display_name;
+  info.driverType = "CoreAudio";
+  info.minChannels = 2;
+  info.maxChannels = static_cast<uint32_t>(endpoint.output_channels.size());
+  info.supportedSampleRates = endpoint.supported_sample_rates.empty()
+                                  ? std::vector<uint32_t>{44100, 48000, 96000}
+                                  : endpoint.supported_sample_rates;
+  info.supportedBufferSizes = endpoint.supported_buffer_sizes.empty()
+                                  ? std::vector<uint32_t>{128, 256, 512, 1024, 2048}
+                                  : endpoint.supported_buffer_sizes;
+  info.isDefaultDevice = endpoint.is_default_output;
+  return info;
+}
+
 } // namespace orpheus::detail

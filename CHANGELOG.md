@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Build option spelling.** `TREEFALL_ENABLE_LTO` now enables link-time
   optimisation like the other `TREEFALL_` spellings; before, only `ENABLE_LTO`
   did.
+- **CoreAudio buffer sizes.** `enumerateDevices()` and `getDeviceInfo()` list
+  the buffer sizes a CoreAudio device really supports, from 32 up to 4096
+  frames within its reported range, where they listed a fixed 128 to 2048. A
+  device without a readable name is now listed under its UID.
 
 ## [0.9.6] - 2026-12-07
 
