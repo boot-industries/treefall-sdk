@@ -644,8 +644,7 @@ cmake -S . -B build -DTREEFALL_ENABLE_REALTIME=OFF
 
 - `scripts/check-determinism.sh` – verify bit-identical render output
 - `scripts/generate-coverage.sh` – lcov coverage report
-- `scripts/lint-cpp.sh` – clang-format dry run over `src` and `include`
-- `scripts/validate-performance.js` – check `budgets.json` against the CTest deadline gate
+- `python3 tools/validate_performance.py --build-dir=build-sdk-release --config=Release` – check `budgets.json` against the CTest deadline gate
 
 ---
 

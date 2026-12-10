@@ -191,7 +191,7 @@ if(TARGET orpheus_audio_io)
     )
     # GTEST_SKIP exits 0, so a skipped measurement is detected structurally from
     # gtest's own "[  SKIPPED ]" line rather than from message text. CTest then
-    # reports it as Skipped, which the performance validator treats as a failure.
+    # reports it as Skipped, which tools/validate_performance.py treats as a failure.
     set_tests_properties(realtime_render_deadline_distribution PROPERTIES
         LABELS "extended;perf"
         ENVIRONMENT "ORPHEUS_RUN_WORST_CASE_BENCHMARK=1;ORPHEUS_DEADLINE_OBSERVATIONS=500;ORPHEUS_DEADLINE_WARMUPS=20;ORPHEUS_DEADLINE_RATES=48000;ORPHEUS_DEADLINE_P99_RATIO=${_orp_p99}"

@@ -125,10 +125,10 @@ machine:
 cmake --preset sdk-release
 cmake --build --preset sdk-release
 ctest --test-dir build-sdk-release --output-on-failure -R '^realtime_render_deadline_distribution$'
-node scripts/validate-performance.js --build-dir=build-sdk-release --config=Release
+python3 tools/validate_performance.py --build-dir=build-sdk-release --config=Release
 ```
 
-`validate-performance.js` accepts only the `--option=value` form. A
+`validate_performance.py` accepts only the `--option=value` form. A
 space-separated value is ignored, and the script falls back to its defaults
 (`build`, `Release`).
 
