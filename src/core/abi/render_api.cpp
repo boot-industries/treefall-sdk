@@ -19,6 +19,7 @@
 #include <string>
 
 using orpheus::abi_internal::GuardAbiCall;
+using orpheus::core::detail::RequireFinite;
 
 namespace {
 
@@ -47,12 +48,6 @@ struct RenderClickPlan {
   std::uint64_t interleaved_samples;
   std::uint64_t data_bytes;
 };
-
-void RequireFinite(double value, const char* name) {
-  if (!std::isfinite(value)) {
-    throw std::invalid_argument(std::string(name) + " must be finite");
-  }
-}
 
 std::uint64_t CheckedMultiply(std::uint64_t lhs, std::uint64_t rhs, const char* name) {
   if (lhs != 0 && rhs > std::numeric_limits<std::uint64_t>::max() / lhs) {
@@ -163,19 +158,11 @@ orpheus_status RenderTracks(orpheus_session_handle session, const char* out_path
   if (session == nullptr || out_path == nullptr) {
     return ORPHEUS_STATUS_INVALID_ARGUMENT;
   }
-
-  return GuardAbiCall([&]() -> orpheus_status {
-    orpheus::core::SessionGraph* session_graph = nullptr;
-    const orpheus_status status =
-        orpheus::abi_internal::ResolveSessionHandle(session, session_graph);
-    if (status != ORPHEUS_STATUS_OK) {
-      return status;
-    }
-
-    orpheus::core::render::render_session_tracks(*session_graph, std::filesystem::path(out_path));
-
-    return ORPHEUS_STATUS_OK;
-  });
+  return orpheus::abi_internal::WithSession(
+      session, [&](orpheus::core::SessionGraph& graph) -> orpheus_status {
+        orpheus::core::render::render_session_tracks(graph, std::filesystem::path(out_path));
+        return ORPHEUS_STATUS_OK;
+      });
 }
 
 const orpheus_render_api_v1 kRenderApiV1{ORPHEUS_RENDER_CAP_V1_CORE, &RenderClick, &RenderTracks};
@@ -184,16 +171,7 @@ const orpheus_render_api_v1 kRenderApiV1{ORPHEUS_RENDER_CAP_V1_CORE, &RenderClic
 
 extern "C" ORPHEUS_API const orpheus_render_api_v1*
 orpheus_render_abi_v1(uint32_t want_major, uint32_t* got_major, uint32_t* got_minor) {
-  if (got_major != nullptr) {
-    *got_major = ORPHEUS_ABI_MAJOR;
-  }
-  if (got_minor != nullptr) {
-    *got_minor = ORPHEUS_ABI_MINOR;
-  }
-  if (want_major != ORPHEUS_ABI_MAJOR) {
-    return nullptr;
-  }
-  return &kRenderApiV1;
+  return orpheus::abi_internal::NegotiateAbi(kRenderApiV1, want_major, got_major, got_minor);
 }
 
 extern "C" TREEFALL_API const treefall_render_api_v1*

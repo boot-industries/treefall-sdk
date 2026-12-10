@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "orpheus/session_graph.h"
+#include "common/checked_numeric.h"
 
 #include <algorithm>
 #include <cmath>
@@ -18,12 +19,7 @@ namespace {
 constexpr double kMinimumLengthBeats = 1e-6;
 constexpr double kClipOrderingTolerance = 1e-9;
 
-double RequireFinite(double value, const char* name) {
-  if (!std::isfinite(value)) {
-    throw std::invalid_argument(std::string(name) + " must be finite");
-  }
-  return value;
-}
+using detail::RequireFinite;
 
 TimeRange RangeFromBeats(double start_beats, double length_beats, double tempo_bpm,
                          std::uint32_t sample_rate) {

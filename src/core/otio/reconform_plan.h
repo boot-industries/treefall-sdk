@@ -3,7 +3,6 @@
 
 #include <cstdint>
 #include <string>
-#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -60,11 +59,5 @@ ORPHEUS_API std::string SerializeReconformPlan(const ReconformPlan& plan);
 
 ORPHEUS_API ReconformPlan LoadReconformPlanFromFile(const std::string& path);
 ORPHEUS_API void SaveReconformPlanToFile(const ReconformPlan& plan, const std::string& path);
-
-// Placeholder entry points for future OTIO integration. These currently return
-// empty plans and will be fleshed out in later milestones.
-ORPHEUS_API ReconformPlan ImportTimelineReconformPlan(std::string_view otio_json_text);
-ORPHEUS_API ReconformPlan DiffReconformTimelines(std::string_view reference_otio,
-                                                 std::string_view revised_otio);
 
 } // namespace orpheus::core::otio

@@ -12,7 +12,9 @@ configure_file(
   "${ORPHEUS_GENERATED_INCLUDE_DIR}/orpheus/version.h"
   @ONLY)
 
-# Generate only SDK-owned forwarding headers; imported ShmUI headers are not mirrored.
+# Generate a <treefall/...> forwarding header for every header under include/orpheus except the
+# ones with their own treefall spelling. The hand-written treefall headers are
+# include/treefall/{abi,abi_version,errors,export,namespace}.h and the generated version.h.
 set(TREEFALL_GENERATED_INCLUDE_DIR "${ORPHEUS_GENERATED_INCLUDE_DIR}/treefall")
 file(REMOVE_RECURSE "${TREEFALL_GENERATED_INCLUDE_DIR}")
 file(MAKE_DIRECTORY "${TREEFALL_GENERATED_INCLUDE_DIR}")
