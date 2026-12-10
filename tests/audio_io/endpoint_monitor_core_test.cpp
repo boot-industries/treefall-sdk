@@ -94,9 +94,12 @@ private:
 };
 
 /// A clock that moves only when advance() is called. The worker's timed wait
-/// blocks on the worker's own condition variable, so advance() takes the
-/// worker's mutex before it notifies: the worker is then either waiting and
-/// woken, or has not yet checked the time and will see the new value.
+/// blocks on the worker's own condition variable, so advance() notifies with the
+/// worker's mutex held: the worker is then either waiting and woken, or has not
+/// yet checked the time and will see the new value. Notifying under the mutex
+/// also keeps the condition variable alive for the call: the worker cannot
+/// return from its wait, and so cannot release the state that owns it, until
+/// the mutex is released.
 class ManualClock final : public EndpointMonitorClock {
 public:
   TimePoint now() override {
@@ -125,8 +128,7 @@ public:
       worker_mutex = worker_mutex_;
     }
     if (changed != nullptr) {
-      worker_mutex->lock();
-      worker_mutex->unlock();
+      std::lock_guard<std::mutex> worker_lock(*worker_mutex);
       changed->notify_all();
     }
   }
