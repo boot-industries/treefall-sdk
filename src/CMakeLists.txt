@@ -173,7 +173,7 @@ foreach(abi_target orpheus_session orpheus_clipgrid orpheus_render)
   target_link_libraries(${abi_target} PRIVATE orpheus_abi_runtime)
 endforeach()
 
-# M2: Real-time infrastructure modules
+# Real-time infrastructure modules
 
 if(ORPHEUS_ENABLE_REALTIME)
   add_subdirectory(core/transport)

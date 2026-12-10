@@ -122,7 +122,7 @@ if(TARGET Orpheus::audio_utils)
   add_test(NAME verify_audio_utils_standalone COMMAND verify_audio_utils_standalone)
 endif()
 
-# M2: Real-time infrastructure tests
+# Real-time infrastructure tests
 if(ORPHEUS_ENABLE_REALTIME)
   add_subdirectory(common)
   add_subdirectory(transport)

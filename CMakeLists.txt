@@ -78,7 +78,7 @@ option(ENABLE_LTO "Enable interprocedural optimization" OFF)
 option(ORP_BUILD_SHARED_CORE "Build the C ABI libraries as shared" OFF)
 option(ORP_BUILD_ABI_DYNAMIC "Build shared core libs for abi_link test" ON)
 
-# M2: Real-time infrastructure options
+# Real-time infrastructure options
 option(ORPHEUS_ENABLE_REALTIME "Build real-time playback engine (M2)" ON)
 option(ORPHEUS_ENABLE_AUDIO_CALLBACK_TIMING
   "Collect bounded device-callback timing diagnostics" OFF)
@@ -211,98 +211,45 @@ install(FILES
 install(DIRECTORY include/treefall DESTINATION include)
 install(DIRECTORY "${TREEFALL_GENERATED_INCLUDE_DIR}/" DESTINATION include/treefall)
 
-install(TARGETS orpheus_abi_runtime orpheus_session orpheus_clipgrid orpheus_render
-  EXPORT OrpheusSDKTargets
-  ARCHIVE DESTINATION lib
-  LIBRARY DESTINATION lib
-  RUNTIME DESTINATION bin)
+set(_orpheus_install_targets
+  orpheus_abi_runtime orpheus_session orpheus_clipgrid orpheus_render orpheus_diagnostics)
 
-# M2: Real-time infrastructure targets
+# Real-time infrastructure targets
 if(ORPHEUS_ENABLE_REALTIME)
-  install(TARGETS orpheus_transport orpheus_routing
-    EXPORT OrpheusSDKTargets
-    ARCHIVE DESTINATION lib
-    LIBRARY DESTINATION lib
-    RUNTIME DESTINATION bin)
-
-  if(TARGET orpheus_audio_io)
-    install(TARGETS orpheus_audio_io
-      EXPORT OrpheusSDKTargets
-      ARCHIVE DESTINATION lib
-      LIBRARY DESTINATION lib
-      RUNTIME DESTINATION bin)
-  endif()
-
-  if(TARGET orpheus_audio_utils)
-    install(TARGETS orpheus_audio_utils
-      EXPORT OrpheusSDKTargets
-      ARCHIVE DESTINATION lib
-      LIBRARY DESTINATION lib
-      RUNTIME DESTINATION bin)
-  endif()
-
-  if(TARGET orpheus_audio_driver_manager)
-    install(TARGETS orpheus_audio_driver_manager
-      EXPORT OrpheusSDKTargets
-      ARCHIVE DESTINATION lib
-      LIBRARY DESTINATION lib
-      RUNTIME DESTINATION bin)
-  endif()
-
-  # Platform audio drivers
-  if(TARGET orpheus_audio_driver_coreaudio)
-    install(TARGETS orpheus_audio_driver_coreaudio
-      EXPORT OrpheusSDKTargets
-      ARCHIVE DESTINATION lib
-      LIBRARY DESTINATION lib
-      RUNTIME DESTINATION bin)
-  endif()
-
-  if(TARGET orpheus_audio_driver_wasapi)
-    install(TARGETS orpheus_audio_driver_wasapi
-      EXPORT OrpheusSDKTargets
-      ARCHIVE DESTINATION lib
-      LIBRARY DESTINATION lib
-      RUNTIME DESTINATION bin)
-  endif()
-
+  list(APPEND _orpheus_install_targets orpheus_transport orpheus_routing)
+  foreach(_orpheus_optional_target
+      orpheus_audio_io
+      orpheus_audio_utils
+      orpheus_audio_driver_manager
+      orpheus_audio_driver_coreaudio
+      orpheus_audio_driver_wasapi)
+    if(TARGET ${_orpheus_optional_target})
+      list(APPEND _orpheus_install_targets ${_orpheus_optional_target})
+    endif()
+  endforeach()
 endif()
-
-install(TARGETS orpheus_core
-  EXPORT OrpheusSDKTargets)
-
-install(TARGETS orpheus_diagnostics
-  EXPORT OrpheusSDKTargets
-  ARCHIVE DESTINATION lib
-  LIBRARY DESTINATION lib
-  RUNTIME DESTINATION bin)
-
-install(TARGETS orpheus_sanitizers
-  EXPORT OrpheusSDKTargets)
 
 if(ORPHEUS_ENABLE_ADAPTER_MINHOST)
-  install(TARGETS orpheus_minhost
-    EXPORT OrpheusSDKTargets
-    RUNTIME DESTINATION bin)
+  list(APPEND _orpheus_install_targets orpheus_minhost)
 endif()
 
 if(ORPHEUS_ENABLE_ADAPTER_REAPER)
-  install(TARGETS reaper_orpheus
-    EXPORT OrpheusSDKTargets
-    ARCHIVE DESTINATION lib
-    LIBRARY DESTINATION lib
-    RUNTIME DESTINATION bin)
-endif()
-
-if(ORPHEUS_ENABLE_ADAPTER_REAPER)
+  list(APPEND _orpheus_install_targets reaper_orpheus)
   install(DIRECTORY adapters/reaper/include/ DESTINATION include)
 endif()
 
 if(TARGET orpheus_perf_render_click)
-  install(TARGETS orpheus_perf_render_click
-    EXPORT OrpheusSDKTargets
-    RUNTIME DESTINATION bin)
+  list(APPEND _orpheus_install_targets orpheus_perf_render_click)
 endif()
+
+install(TARGETS ${_orpheus_install_targets}
+  EXPORT OrpheusSDKTargets
+  ARCHIVE DESTINATION lib
+  LIBRARY DESTINATION lib
+  RUNTIME DESTINATION bin)
+
+install(TARGETS orpheus_core orpheus_sanitizers
+  EXPORT OrpheusSDKTargets)
 
 install(FILES README.md LICENSE DESTINATION .)
 install(FILES
