@@ -31,6 +31,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   library, so the same session renders the same samples on macOS, Linux and
   Windows.
 
+### Removed
+
+- **`inspect_session`.** The installed `bin/inspect_session` tool is gone. It
+  read an older session layout and printed empty fields for, and rejected,
+  every session the SDK now writes.
+
 ## [0.9.6] - 2026-12-07
 
 Treefall SDK release for the Windows audio backends; stable C ABI 1.0 is

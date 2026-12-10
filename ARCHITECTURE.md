@@ -484,7 +484,6 @@ Comprehensive test suite ensures correctness across platforms.
 #### 3. Conformance Tools
 
 - **JSON Round-Trip** (`tools/conformance/json_roundtrip.cpp`) – Full-file comparison
-- **Session Inspector** (`tools/cli/inspect_session`) – Human-readable session summary
 
 ### Test Infrastructure
 
