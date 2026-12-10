@@ -1800,10 +1800,13 @@ void RoutingMatrix::updatePanLaw(RoutingChannelIndex channel_index, float pan) {
   // Hard left: 1.0 L, 0.0 R
   // Hard right: 0.0 L, 1.0 R
 
-  float pan_radians = (pan + 1.0f) * 0.25f * 3.14159265359f; // Map [-1, 1] to [0, π/2]
+  // Map [-1, 1] to [0, pi/2]; callers clamp pan, which keeps the angle inside pinned::cos/sin.
+  const double angle = (static_cast<double>(pan) + 1.0) * pinned::kPiOver4;
 
-  float gain_left = std::cos(pan_radians);
-  float gain_right = std::sin(pan_radians);
+  // The far channel at a hard pan is exactly silent, as the law above states; the series
+  // evaluation would leave a residue near 6e-17 there.
+  const float gain_left = pan >= 1.0f ? 0.0f : static_cast<float>(pinned::cos(angle));
+  const float gain_right = pan <= -1.0f ? 0.0f : static_cast<float>(pinned::sin(angle));
 
   m_channels[channel_index].pan_left->setTarget(gain_left);
   m_channels[channel_index].pan_right->setTarget(gain_right);
@@ -1933,7 +1936,7 @@ float RoutingMatrix::dbToLinear(float db) const {
   if (!std::isfinite(db) || db <= -100.0f) {
     return 0.0f;
   }
-  const float linear = std::pow(10.0f, db / 20.0f);
+  const float linear = pinned::pow10(db / 20.0f);
   return std::isfinite(linear) ? linear : 0.0f;
 }
 

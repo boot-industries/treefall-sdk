@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is initialized again, `getAudioIoRouteState()` and the telemetry keep the
   first failure instead of the last, so the reported cause is the one that
   ended playback.
+- **Routing gain and pan are identical on every platform.** Channel pan and
+  dB-to-linear gain in the routing matrix no longer depend on the host's math
+  library, so the same session renders the same samples on macOS, Linux and
+  Windows.
 
 ## [0.9.6] - 2026-12-07
 
