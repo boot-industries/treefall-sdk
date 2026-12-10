@@ -71,7 +71,7 @@ This adapter is marked **experimental** because:
 
 ## Legacy Code
 
-Previous REAPER plugins using WDL/SWELL/WALTER frameworks have been quarantined to `backup/non_orpheus_20250926/` and are no longer maintained. The current adapter:
+Previous REAPER plugins using WDL/SWELL/WALTER frameworks were removed from the tree and are no longer maintained. The current adapter:
 
 - Does **not** use WDL/SWELL/WALTER
 - Uses public session-I/O declarations instead of the retired private `json_io.h`
@@ -90,7 +90,7 @@ Potential enhancements (not currently planned):
 
 ## Contributing
 
-Due to experimental status, contributions should be coordinated with maintainers before significant work. See `CONTRIBUTING.md` in the repository root.
+Due to experimental status, contributions should be coordinated with maintainers before significant work.
 
 ## License
 
