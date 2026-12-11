@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.7] - 2026-12-11
+
 Audio files are read and written without libsndfile, and the reader gains MP3
 and AAC. Rebuild all C++ consumers against matching headers and libraries:
 `AudioFileMetadata` and `AudioFileFormat` gain appended members. The C ABI and

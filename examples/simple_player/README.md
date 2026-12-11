@@ -184,4 +184,4 @@ For deterministic non-real-time composition, see `../offline_renderer/README.md`
 
 ---
 
-**SDK Version:** 0.9.6
+**SDK Version:** 0.9.7

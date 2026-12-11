@@ -7,10 +7,13 @@ carries no dates. Supported platforms and backends are defined by
 [`docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md); released changes are in
 [`CHANGELOG.md`](CHANGELOG.md).
 
-## Delivered (through 0.9.6)
+## Delivered (through 0.9.7)
 
 - Host-neutral core: session graph, transport, routing matrix, prepared and
   streaming clip sources, analysis, audio-file read and write.
+- Audio files without third-party libraries: WAV, AIFF and FLAC read and write
+  and MP3 decode in SDK code on every platform; AAC decode through the
+  operating system's decoder on macOS and Windows.
 - Device I/O: the Dummy driver on all platforms; CoreAudio on macOS, including
   directional endpoints, route-state telemetry and input capture.
 - Stable C ABI 1.0 for session, clip grid and offline render.
@@ -26,6 +29,9 @@ carries no dates. Supported platforms and backends are defined by
   that needs a separately supplied vendor SDK; it has fake-driver tests only and no
   real-device evidence, so it is not release-supported.
 - **Linux device I/O.** ALSA, JACK and PipeWire backends are not implemented.
+- **AAC on Windows desktops and Linux.** Windows AAC decode is not
+  release-supported until a desktop PC passes decode acceptance; Linux has no
+  AAC decoder.
 - **Clock-domain correlation.** The transport carries device sample position,
   host time and discontinuity into telemetry. Correlating device and host
   clocks with latency and presentation time is not delivered.
