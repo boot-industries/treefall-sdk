@@ -187,4 +187,18 @@ if(ORPHEUS_ENABLE_COREAUDIO)
     )
 endif()
 
+# Test-support helpers (WAV/AIFF writers, signal generators, analysis helpers, fixture loader).
+# Header-only, so the test links nothing.
+orpheus_add_gtest(audio_test_support_test
+    INCLUDES ${CMAKE_SOURCE_DIR}/tests
+    LABELS "fast;unit")
+target_compile_definitions(audio_test_support_test PRIVATE
+    ORPHEUS_AUDIO_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/audio")
+orpheus_enable_warnings(audio_test_support_test)
+
+# Developer tool, never run by ctest: writes the source WAVs the committed fixtures were encoded
+# from. tools/make_audio_fixtures.py builds and runs it.
+add_executable(make_audio_fixture_sources make_audio_fixture_sources.cpp)
+orpheus_enable_warnings(make_audio_fixture_sources)
+
 orpheus_stage_runtime_dlls_in_directory()

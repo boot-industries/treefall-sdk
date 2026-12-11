@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -215,6 +218,242 @@ inline std::vector<float> GenerateImpulse(std::size_t frames, std::size_t tap_in
 
 inline std::vector<float> GenerateDc(std::size_t frames, float amplitude) {
   return std::vector<float>(frames, amplitude);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Integer-exact pattern for lossless twins (FLAC, WAV, AIFF fixtures and writer round trips).
+//
+// IntegerPatternSample is a pure function of (bits, seed, frame, channel): no libm, no state, so
+// a test regenerates exactly the source a fixture was encoded from, at any frame, in any order.
+// Frames are cut into 256-frame segments that repeat every 2 048 frames:
+//   0 full-range noise        4 low-level noise (about 2^-10 of full scale)
+//   1 full-scale triangle     5 silence with one full-scale impulse
+//   2 full-scale sawtooth     6 half-scale noise
+//   3 boundary values         7 per-channel DC
+// Segments 1 to 3 reach the two's-complement minimum and maximum of `bits` exactly.
+// ---------------------------------------------------------------------------------------------
+namespace synth_detail {
+
+// splitmix64 finaliser: a counter-based integer hash.
+inline std::uint64_t Mix64(std::uint64_t x) {
+  x += 0x9e3779b97f4a7c15ull;
+  x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+  x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+  return x ^ (x >> 31);
+}
+
+inline std::uint64_t FrameHash(std::uint64_t seed, std::uint64_t frame, std::uint64_t channel) {
+  return Mix64(seed * 0xd6e8feb86659fd93ull + frame * 0x9e3779b97f4a7c15ull + channel + 1u);
+}
+
+} // namespace synth_detail
+
+inline constexpr std::uint64_t kIntegerPatternSegment = 256;
+inline constexpr std::uint64_t kIntegerPatternPeriod = 8 * kIntegerPatternSegment;
+
+// Signed value in [-2^(bits-1), 2^(bits-1) - 1]; bits is 8 to 32.
+inline std::int32_t IntegerPatternSample(int bits, std::uint64_t frame, std::uint16_t channel,
+                                         std::uint64_t seed = 1) {
+  const std::int64_t max_value = (std::int64_t{1} << (bits - 1)) - 1;
+  const std::int64_t min_value = -max_value - 1;
+  const std::int64_t span = max_value - min_value;
+  const std::uint64_t segment = (frame / kIntegerPatternSegment) % 8;
+  const std::uint64_t pos = frame % kIntegerPatternSegment;
+  const std::uint64_t hash = synth_detail::FrameHash(seed, frame, channel);
+  // Top `bits` bits of the hash, as a two's-complement value.
+  const std::int64_t noise = static_cast<std::int64_t>(hash >> (64 - bits)) + min_value;
+  std::int64_t value = 0;
+  switch (segment) {
+  case 0:
+    value = noise;
+    break;
+  case 1: {
+    const std::uint64_t period = 128u + 16u * (channel % 8u);
+    const std::uint64_t half = period / 2u;
+    const std::uint64_t t = pos % period;
+    const std::int64_t rise = static_cast<std::int64_t>(t <= half ? t : period - t);
+    value = min_value + span * rise / static_cast<std::int64_t>(half);
+    break;
+  }
+  case 2: {
+    const std::uint64_t step = (channel % 2u) == 0u ? pos : kIntegerPatternSegment - 1u - pos;
+    value = min_value + span * static_cast<std::int64_t>(step) /
+                            static_cast<std::int64_t>(kIntegerPatternSegment - 1u);
+    break;
+  }
+  case 3: {
+    const std::int64_t table[8] = {min_value, max_value, 0, -1, 1, min_value + 1, max_value - 1, 0};
+    value = table[(pos + channel) % 8u];
+    break;
+  }
+  case 4: {
+    const int shift = bits > 10 ? bits - 10 : 0;
+    const std::int64_t amplitude = std::int64_t{1} << shift;
+    value =
+        static_cast<std::int64_t>(hash % static_cast<std::uint64_t>(2 * amplitude + 1)) - amplitude;
+    break;
+  }
+  case 5:
+    value = pos == 100u ? max_value : 0;
+    break;
+  case 6:
+    value = noise / 2;
+    break;
+  default:
+    value = (channel % 2u) == 0u ? max_value / 3 : min_value / 3;
+    break;
+  }
+  return static_cast<std::int32_t>(value);
+}
+
+// Interleaved frames x channels.
+inline std::vector<std::int32_t> GenerateIntegerPattern(int bits, std::uint16_t channels,
+                                                        std::uint64_t frames,
+                                                        std::uint64_t seed = 1) {
+  std::vector<std::int32_t> output;
+  output.reserve(static_cast<std::size_t>(frames) * channels);
+  for (std::uint64_t frame = 0; frame < frames; ++frame) {
+    for (std::uint16_t channel = 0; channel < channels; ++channel) {
+      output.push_back(IntegerPatternSample(bits, frame, channel, seed));
+    }
+  }
+  return output;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Float building blocks and the tonal signal used for lossy fixtures.
+// ---------------------------------------------------------------------------------------------
+
+inline constexpr double kSynthPi = 3.14159265358979323846;
+
+// Uniform noise in [-amplitude, amplitude), a pure function of (seed, frame).
+inline std::vector<float> GenerateNoiseBurst(std::size_t frames, std::uint64_t seed,
+                                             float amplitude = 0.5f) {
+  std::vector<float> output(frames);
+  for (std::size_t i = 0; i < frames; ++i) {
+    const std::uint64_t hash = synth_detail::FrameHash(seed, i, 0);
+    const double unit = static_cast<double>(hash >> 40) / 8388608.0 - 1.0; // 24 bits -> [-1, 1)
+    output[i] = static_cast<float>(unit * static_cast<double>(amplitude));
+  }
+  return output;
+}
+
+// Linear chirp from f0_hz to f1_hz over frames, Hann-windowed (zero outside), mono.
+inline std::vector<float> GenerateChirp(std::size_t frames, std::uint32_t sample_rate, double f0_hz,
+                                        double f1_hz, float amplitude = 0.25f) {
+  std::vector<float> output(frames, 0.0f);
+  if (frames < 2 || sample_rate == 0) {
+    return output;
+  }
+  const double duration = static_cast<double>(frames) / static_cast<double>(sample_rate);
+  const double rate_of_change = (f1_hz - f0_hz) / duration;
+  for (std::size_t i = 0; i < frames; ++i) {
+    const double t = static_cast<double>(i) / static_cast<double>(sample_rate);
+    const double phase = 2.0 * kSynthPi * (f0_hz * t + 0.5 * rate_of_change * t * t);
+    const double window = std::sin(kSynthPi * static_cast<double>(i) / static_cast<double>(frames));
+    output[i] =
+        static_cast<float>(static_cast<double>(amplitude) * window * window * std::sin(phase));
+  }
+  return output;
+}
+
+// Sine burst inside `frames` of silence: cosine phase so the first burst sample is at full
+// amplitude (a sharp onset at exactly burst_start), 64-frame raised-cosine fade at the end.
+inline std::vector<float> GenerateToneBurst(std::size_t frames, std::uint32_t sample_rate,
+                                            double frequency_hz, std::size_t burst_start,
+                                            std::size_t burst_length, float amplitude = 0.5f) {
+  std::vector<float> output(frames, 0.0f);
+  constexpr std::size_t kFade = 64;
+  for (std::size_t i = 0; i < burst_length && burst_start + i < frames; ++i) {
+    double gain = 1.0;
+    if (burst_length > kFade && i >= burst_length - kFade) {
+      const double u = static_cast<double>(i - (burst_length - kFade)) / static_cast<double>(kFade);
+      gain = 0.5 * (1.0 + std::cos(kSynthPi * u));
+    }
+    const double phase =
+        2.0 * kSynthPi * frequency_hz * static_cast<double>(i) / static_cast<double>(sample_rate);
+    output[burst_start + i] =
+        static_cast<float>(static_cast<double>(amplitude) * gain * std::cos(phase));
+  }
+  return output;
+}
+
+// Where the parts of GenerateTonalTestSignal sit. Valid for frames >= kTonalMinFrames; the
+// marker is always past 2 048 frames and at least 512 frames before the end.
+inline constexpr std::uint64_t kTonalMinFrames = 6000;
+
+struct TonalSignalLayout {
+  std::uint64_t chirp_start = 0;
+  std::uint64_t chirp_length = 0;
+  std::uint64_t marker_frame = 0; // first frame of the tone burst on every channel
+  std::uint64_t burst_length = 0;
+};
+
+inline TonalSignalLayout TonalLayout(std::uint64_t frames) {
+  TonalSignalLayout layout;
+  layout.chirp_start = frames / 8;
+  layout.chirp_length = frames / 4;
+  layout.marker_frame = std::max<std::uint64_t>(frames * 11 / 20, 3072);
+  const std::uint64_t room =
+      frames > layout.marker_frame + 512 ? frames - layout.marker_frame - 512 : 0;
+  layout.burst_length = std::min<std::uint64_t>(frames / 8, room);
+  return layout;
+}
+
+// Per-channel steady sine frequency (distinct on every channel, so a channel swap is
+// detectable) and the burst's per-channel frequency.
+inline double TonalSteadyHz(std::uint16_t channel) {
+  return 300.0 + 90.0 * channel;
+}
+inline double TonalBurstHz(std::uint16_t channel) {
+  return 1000.0 + 250.0 * channel;
+}
+
+inline constexpr float kTonalSteadyAmplitude = 0.05f;
+inline constexpr float kTonalChirpAmplitude = 0.12f;
+inline constexpr float kTonalBurstAmplitude = 0.5f;
+
+// One channel of the tonal test signal: a quiet steady sine, a short windowed chirp in the first
+// half and, at TonalLayout(frames).marker_frame, a loud tone burst. Peak 0.55 (no clipping).
+inline std::vector<float> GenerateTonalChannel(std::uint32_t sample_rate, std::uint16_t channel,
+                                               std::uint64_t frames) {
+  const std::size_t count = static_cast<std::size_t>(frames);
+  const TonalSignalLayout layout = TonalLayout(frames);
+  std::vector<float> output(count);
+  const double steady_hz = TonalSteadyHz(channel);
+  for (std::size_t i = 0; i < count; ++i) {
+    const double phase =
+        2.0 * kSynthPi * steady_hz * static_cast<double>(i) / static_cast<double>(sample_rate);
+    output[i] = static_cast<float>(static_cast<double>(kTonalSteadyAmplitude) * std::sin(phase));
+  }
+  const double chirp_end_hz = std::min(4000.0, static_cast<double>(sample_rate) / 5.0);
+  const std::vector<float> chirp =
+      GenerateChirp(static_cast<std::size_t>(layout.chirp_length), sample_rate, 200.0, chirp_end_hz,
+                    kTonalChirpAmplitude);
+  for (std::size_t i = 0; i < chirp.size(); ++i) {
+    output[static_cast<std::size_t>(layout.chirp_start) + i] += chirp[i];
+  }
+  const std::vector<float> burst = GenerateToneBurst(
+      count, sample_rate, TonalBurstHz(channel), static_cast<std::size_t>(layout.marker_frame),
+      static_cast<std::size_t>(layout.burst_length), kTonalBurstAmplitude);
+  for (std::size_t i = 0; i < count; ++i) {
+    output[i] += burst[i];
+  }
+  return output;
+}
+
+// Interleaved frames x channels.
+inline std::vector<float> GenerateTonalTestSignal(std::uint32_t sample_rate, std::uint16_t channels,
+                                                  std::uint64_t frames) {
+  const std::size_t count = static_cast<std::size_t>(frames);
+  std::vector<float> output(count * channels);
+  for (std::uint16_t channel = 0; channel < channels; ++channel) {
+    const std::vector<float> one = GenerateTonalChannel(sample_rate, channel, frames);
+    for (std::size_t i = 0; i < count; ++i) {
+      output[i * channels + channel] = one[i];
+    }
+  }
+  return output;
 }
 
 } // namespace orpheus::tests::support
