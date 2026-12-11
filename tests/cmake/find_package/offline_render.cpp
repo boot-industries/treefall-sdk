@@ -62,7 +62,6 @@ std::string writeSource(const std::filesystem::path& path) {
   require(orpheus::preflightAudioFileWrite(config) == orpheus::SessionGraphError::OK,
           "WAV/Int16 preflight failed");
   auto writer = orpheus::createAudioFileWriter();
-  require(writer != nullptr, "real audio writer provider is required");
   require(writer->open(path.string(), config) == orpheus::SessionGraphError::OK,
           "source writer open failed");
   std::vector<float> samples(kSourceFrames * kChannels);
@@ -129,7 +128,7 @@ std::string render(const std::filesystem::path& source, const std::filesystem::p
           "source probe mismatch");
   auto reader = orpheus::createAudioFileReader();
   auto writer = orpheus::createAudioFileWriter();
-  require(reader && writer, "reader/writer provider is required");
+  require(reader != nullptr, "audio file reader is required");
   auto opened = reader->open(source.string());
   require(opened.isOk() && opened.value.sample_rate == kRate &&
               opened.value.num_channels == kChannels,

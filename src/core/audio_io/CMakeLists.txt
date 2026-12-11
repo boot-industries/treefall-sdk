@@ -94,14 +94,12 @@ list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES
     resampling_audio_file_reader.cpp
     waveform_processor.cpp)
 
+# First-party WAV/AIFF/FLAC writer (no third-party dependency). Always built, so
+# createAudioFileWriter() never returns null.
+list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES audio_file_writer.cpp flac_encoder.cpp)
+
 if(NOT ORPHEUS_SNDFILE_PROVIDER_RESOLVED STREQUAL "None")
     list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES decoders/sndfile_decoder.cpp)
-    list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES audio_file_writer_libsndfile.cpp) # ORP134 G5 / FTR007
-    message(STATUS "✓ libsndfile FOUND - audio file reading/writing enabled (with waveform processing)")
-else()
-    # The writer factory symbol must exist for linking.
-    list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES create_audio_file_writer_stub.cpp)
-    message(STATUS "✗ libsndfile NOT FOUND - using stub implementation (audio file I/O disabled)")
 endif()
 
 # Vendored dr_libs (third_party/dr_libs, MIT-0): one implementation unit in its

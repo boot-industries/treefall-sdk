@@ -70,16 +70,17 @@ if(NOT ORPHEUS_SNDFILE_PROVIDER_RESOLVED STREQUAL "None")
         ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)
 endif()
 
+# ORP134 G5 / FTR007: IAudioFileWriter tests. The writer is SDK-owned, so this runs on
+# every build; only the reader-backed round-trip tests skip when no reader exists.
+orpheus_add_gtest(audio_file_writer_test
+    LIBS orpheus_audio_io orpheus_session
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core
+             ${CMAKE_SOURCE_DIR}/tests)
+
 if(NOT ORPHEUS_SNDFILE_PROVIDER_RESOLVED STREQUAL "None")
     orpheus_add_gtest(audio_file_reader_test
         LIBS orpheus_audio_io orpheus_session
         INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core)
-
-    # ORP134 G5 / FTR007: IAudioFileWriter round-trip tests (requires libsndfile)
-    orpheus_add_gtest(audio_file_writer_test
-        LIBS orpheus_audio_io orpheus_session
-        INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core
-                 ${CMAKE_SOURCE_DIR}/tests)
 
     # Waveform processor tests (requires libsndfile)
     orpheus_add_gtest(waveform_processor_test

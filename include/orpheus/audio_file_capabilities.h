@@ -45,14 +45,15 @@ ORPHEUS_API AudioDecoderAvailability queryAudioFileDecoder(AudioFileFormat forma
 
 /// Validate a proposed writer tuple before creating a writer or destination.
 /// No file I/O, media-object allocation, or fixed sample-rate menu. Positive
-/// rates up to INT_MAX and positive channel counts are checked as an exact
-/// backend tuple. Error precedence: invalid rate/channels -> InvalidParameter;
-/// unsupported container -> NotSupported; invalid encoding (including float
-/// FLAC) -> InvalidParameter; absent provider -> NotReady; backend refusal ->
-/// InvalidParameter; acceptance -> OK. Opening a destination may still fail
-/// with InternalError independently of successful preflight.
-/// With libsndfile present, FLAC rates above its encoder limit of 655350 Hz
-/// are refused before destination creation; WAV/AIFF retain backend validation.
+/// rates up to INT_MAX and positive channel counts are checked against the
+/// writer's own limits and answered identically on every build. Error precedence:
+/// invalid rate/channels -> InvalidParameter; unsupported container ->
+/// NotSupported; invalid encoding (including float FLAC) -> InvalidParameter;
+/// a tuple beyond the writer's limits -> InvalidParameter; acceptance -> OK.
+/// Opening a destination may still fail with InternalError independently of
+/// successful preflight.
+/// Limits: WAV and AIFF accept up to 1024 channels; FLAC accepts up to 8
+/// channels and rates up to 655350 Hz, refused before destination creation.
 ORPHEUS_API SessionGraphError preflightAudioFileWrite(const AudioFileWriterConfig& config) noexcept;
 /// Background/control-only header probe; does not decode, hash, or create media.
 /// Successful metadata has an empty file_hash_sha256; unknown bit depth is zero.
