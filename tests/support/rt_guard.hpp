@@ -36,6 +36,18 @@
 
 namespace orpheus::tests::support {
 
+/// True where the standard library allocates for every std::string it constructs:
+/// MSVC's debug library gives each one a container proxy, so even the empty
+/// errorMessage of a returned Result<T> allocates. Allocation-free assertions on
+/// calls that return a Result hold only where this is false (the MSVC Release
+/// leg keeps checking them).
+inline constexpr bool kStlDebugAllocatesProxies =
+#if defined(_MSC_VER) && defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
+    true;
+#else
+    false;
+#endif
+
 struct RtGuardState {
   // Depth of nested RtSections on this thread (0 == not in a callback).
   static thread_local int t_sectionDepth;

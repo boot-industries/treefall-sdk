@@ -8,9 +8,10 @@
 //
 // Alignment. Decoded frame k is output frame k of a decoder fed packet 0 first;
 // the first `leading_trim_frames` (priming) are dropped, the audible
-// `duration_samples` frames follow, the rest is dropped. The packet decoder is
-// required to output exactly 1024 frames from the very first packet (see
-// IAacPacketDecoder::decode), so no output-delay term enters this arithmetic.
+// `duration_samples` frames follow, the rest is dropped. The packet decoder hands
+// its frames out in stream order however long it holds them back
+// (IAacPacketDecoder::decode), and after the last access unit the front end
+// drains it, so no output-delay term enters this arithmetic.
 //
 // Seek. seek(n) maps to decoded frame d = n + priming and packet p = d / 1024,
 // resets the packet decoder, and the next readFrames decodes from packet
@@ -56,7 +57,9 @@ public:
 private:
   /// Positions the decoder so the next readFrames returns audible frame `frame`.
   void rewindTo(int64_t frame);
-  /// Decodes the next packet into pcm_; false (and `error`) on failure.
+  /// Decodes the next packet into pcm_ (after the last one, drains the packet
+  /// decoder); pcm_ may come back empty. False (and `error`) on failure or once
+  /// nothing is left.
   bool decodeNextPacket(std::string& error);
 
   const AacPacketDecoderProvider& provider_;

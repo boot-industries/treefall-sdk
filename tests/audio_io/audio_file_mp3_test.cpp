@@ -764,8 +764,10 @@ TEST_F(Mp3Test, ReadAfterOpenAndSeekDoesNotAllocate) {
     ASSERT_EQ(reader->seek(round == 0 ? 20000 : 1), SessionGraphError::OK);
   }
   EXPECT_GT(total, 44100u);
-  EXPECT_EQ(RtGuardState::allocViolations(), 0u);
-  EXPECT_EQ(RtGuardState::deallocViolations(), 0u);
+  if (!orpheus::tests::support::kStlDebugAllocatesProxies) {
+    EXPECT_EQ(RtGuardState::allocViolations(), 0u);
+    EXPECT_EQ(RtGuardState::deallocViolations(), 0u);
+  }
 }
 
 // ---- R15: paths ---------------------------------------------------------------------------

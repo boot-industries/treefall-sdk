@@ -41,6 +41,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+
+#include <shellapi.h>
 #else
 #include <sys/utsname.h>
 #endif
@@ -1276,11 +1278,15 @@ std::string WideToUtf8(const wchar_t* wide) {
 }
 } // namespace
 
-int wmain(int argc, wchar_t** argv) {
+// The UTF-16 command line rather than wmain, which MinGW links only with -municode.
+int main() {
+  int argc = 0;
+  wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   std::vector<std::string> args;
-  for (int i = 1; i < argc; ++i) {
+  for (int i = 1; argv != nullptr && i < argc; ++i) {
     args.push_back(WideToUtf8(argv[i]));
   }
+  LocalFree(argv);
   return Run(args);
 }
 #else

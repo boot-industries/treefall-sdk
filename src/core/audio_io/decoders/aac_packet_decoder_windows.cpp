@@ -13,16 +13,19 @@
 //   output the MFAudioFormat_Float type the transform offers for that input
 //          (32-bit, interleaved, same rate and channel count).
 //
-// Output size: a raw AAC-LC access unit decodes to exactly 1024 frames, and the
+// Output timing: a raw AAC-LC access unit decodes to 1024 frames, and the
 // documented input contract is one complete access unit per input sample. Wine's
-// implementation of this transform answers each such input with exactly one
-// output of 1024 frames, the first one included (measured, no priming delay);
-// Windows' own transform is not measured here. The implementation does not
-// buffer or pad: decode() requires exactly kAacFramesPerPacket frames from each
-// access unit and reports an error naming the count otherwise, because a
-// transform that delayed its output, or an SBR stream the demuxer failed to
-// refuse (2048 frames), would otherwise shift every sample silently. The first
-// access unit after configure() or reset() is not special.
+// implementation of this transform answers each input with its 1024 frames at
+// once; Windows' own transform (measured on the hosted Windows Server 2022 CI
+// image) answers the first access unit with no output and hands it out after
+// the next one. The implementation therefore keeps what ProcessOutput returns
+// in a bounded queue (kMaxHeldPackets access units), decode() hands out at most
+// 1024 frames per call in stream order, and drain() sends
+// MFT_MESSAGE_COMMAND_DRAIN after the last access unit and hands out the rest
+// (IAacPacketDecoder). Every output must be whole frames; a queue that would
+// overflow (a transform holding more than kMaxHeldPackets access units, or an
+// SBR stream the demuxer failed to refuse, at 2048 frames per access unit) is a
+// read error, never a silent shift.
 //
 // reset() drops the transform and decode() recreates it, rather than sending
 // MFT_MESSAGE_COMMAND_FLUSH: a flush is documented to discard queued samples, not
@@ -104,6 +107,14 @@ constexpr GUID kClsidAacDecoderMft = {
 constexpr uint8_t kProfileLevelUnspecified = 0xFE;
 constexpr size_t kHeaacWaveInfoTailBytes = 12;
 constexpr UINT32 kBytesPerFloat = 4;
+/// Access units of decoded PCM the transform may hold back or emit at once.
+constexpr size_t kMaxHeldPackets = 8;
+
+/// GetProcAddress result as the entry point's type, through void (*)(void): the
+/// one function type GCC's -Wcast-function-type accepts as matching every other.
+template <class Function> Function procAddress(HMODULE module, const char* name) noexcept {
+  return reinterpret_cast<Function>(reinterpret_cast<void (*)()>(GetProcAddress(module, name)));
+}
 
 /// The five mfplat.dll entry points used, resolved once. Never unloaded.
 struct MfPlatform {
@@ -121,14 +132,12 @@ MfPlatform loadMfPlatform() noexcept {
   if (module == nullptr) {
     return api;
   }
-  api.startup = reinterpret_cast<decltype(api.startup)>(GetProcAddress(module, "MFStartup"));
-  api.shutdown = reinterpret_cast<decltype(api.shutdown)>(GetProcAddress(module, "MFShutdown"));
-  api.createMediaType =
-      reinterpret_cast<decltype(api.createMediaType)>(GetProcAddress(module, "MFCreateMediaType"));
-  api.createSample =
-      reinterpret_cast<decltype(api.createSample)>(GetProcAddress(module, "MFCreateSample"));
-  api.createMemoryBuffer = reinterpret_cast<decltype(api.createMemoryBuffer)>(
-      GetProcAddress(module, "MFCreateMemoryBuffer"));
+  api.startup = procAddress<decltype(api.startup)>(module, "MFStartup");
+  api.shutdown = procAddress<decltype(api.shutdown)>(module, "MFShutdown");
+  api.createMediaType = procAddress<decltype(api.createMediaType)>(module, "MFCreateMediaType");
+  api.createSample = procAddress<decltype(api.createSample)>(module, "MFCreateSample");
+  api.createMemoryBuffer =
+      procAddress<decltype(api.createMemoryBuffer)>(module, "MFCreateMemoryBuffer");
   api.loaded = api.startup != nullptr && api.shutdown != nullptr &&
                api.createMediaType != nullptr && api.createSample != nullptr &&
                api.createMemoryBuffer != nullptr;
@@ -173,6 +182,8 @@ public:
     ComScope com;
     teardown();
     config_ = config;
+    held_.assign(kMaxHeldPackets * kAacFramesPerPacket * config.channels, 0.0f);
+    held_frames_ = 0;
 
     if (!mfPlatform().loaded) {
       error_text = "Media Foundation (mfplat.dll) is not installed on this system";
@@ -228,25 +239,39 @@ public:
       }
     }
     used_ = true;
-    if (const std::string text = feed(packet, size); !text.empty()) {
+    std::string text = drained_ ? std::string("Media Foundation AAC decoder was given an access "
+                                              "unit after the end of the stream")
+                                : feed(packet, size);
+    if (text.empty()) {
+      text = collect();
+    }
+    if (!text.empty()) {
       result.error = SessionGraphError::InternalError;
       result.errorMessage = text;
       return result;
     }
-    size_t frames = 0;
-    if (const std::string text = collect(out, frames); !text.empty()) {
-      result.error = SessionGraphError::InternalError;
-      result.errorMessage = text;
-      return result;
+    result.value = takeHeld(out);
+    return result;
+  }
+
+  Result<size_t> drain(float* out) override {
+    Result<size_t> result;
+    result.value = 0;
+    ComScope com;
+    if (transform_ && used_ && !drained_) {
+      drained_ = true;
+      HRESULT hr = transform_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+      if (SUCCEEDED(hr)) {
+        hr = transform_->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+      }
+      std::string text = FAILED(hr) ? hresultText("Draining the AAC decoder", hr) : collect();
+      if (!text.empty()) {
+        result.error = SessionGraphError::InternalError;
+        result.errorMessage = text;
+        return result;
+      }
     }
-    if (frames != kAacFramesPerPacket) {
-      result.error = SessionGraphError::InternalError;
-      result.errorMessage = "Media Foundation AAC decoder returned " + std::to_string(frames) +
-                            " frames for one access unit (expected " +
-                            std::to_string(kAacFramesPerPacket) + ")";
-      return result;
-    }
-    result.value = frames;
+    result.value = takeHeld(out);
     return result;
   }
 
@@ -312,8 +337,8 @@ private:
     if (provides_samples_) {
       return S_OK;
     }
-    const DWORD wanted =
-        static_cast<DWORD>(kAacFramesPerPacket) * config_.channels * kBytesPerFloat;
+    const DWORD wanted = static_cast<DWORD>(kMaxHeldPackets * kAacFramesPerPacket) *
+                         config_.channels * kBytesPerFloat;
     if (FAILED(hr = mfPlatform().createSample(&out_sample_)) ||
         FAILED(hr = mfPlatform().createMemoryBuffer(info.cbSize > wanted ? info.cbSize : wanted,
                                                     &out_buffer_)) ||
@@ -368,6 +393,8 @@ private:
     out_buffer_.Reset();
     transform_.Reset();
     used_ = false;
+    drained_ = false;
+    held_frames_ = 0;
   }
 
   /// Releases everything configure() took, in reverse order.
@@ -408,17 +435,37 @@ private:
     }
     std::memcpy(data, packet, size);
     in_buffer_->Unlock();
-    if (FAILED(hr = in_buffer_->SetCurrentLength(static_cast<DWORD>(size))) ||
-        FAILED(hr = transform_->ProcessInput(0, in_sample_.Get(), 0))) {
+    if (FAILED(hr = in_buffer_->SetCurrentLength(static_cast<DWORD>(size)))) {
+      return hresultText("Setting the input length", hr);
+    }
+    hr = transform_->ProcessInput(0, in_sample_.Get(), 0);
+    if (hr == MF_E_NOTACCEPTING) {
+      // The transform wants its output taken first.
+      if (std::string text = collect(); !text.empty()) {
+        return text;
+      }
+      hr = transform_->ProcessInput(0, in_sample_.Get(), 0);
+    }
+    if (FAILED(hr)) {
       return hresultText("ProcessInput", hr);
     }
     return {};
   }
 
-  /// Pulls every output the transform has into `out`, which holds
-  /// kAacFramesPerPacket frames; `frames` counts what arrived. Empty string on
+  /// Hands out up to kAacFramesPerPacket held frames, oldest first.
+  size_t takeHeld(float* out) noexcept {
+    const size_t channels = config_.channels;
+    const size_t count = held_frames_ < kAacFramesPerPacket ? held_frames_ : kAacFramesPerPacket;
+    std::memcpy(out, held_.data(), count * channels * sizeof(float));
+    std::memmove(held_.data(), held_.data() + count * channels,
+                 (held_frames_ - count) * channels * sizeof(float));
+    held_frames_ -= count;
+    return count;
+  }
+
+  /// Moves every output the transform has into the held queue. Empty string on
   /// success.
-  std::string collect(float* out, size_t& frames) {
+  std::string collect() {
     const size_t frame_bytes = static_cast<size_t>(config_.channels) * kBytesPerFloat;
     for (;;) {
       MFT_OUTPUT_DATA_BUFFER output{};
@@ -468,11 +515,14 @@ private:
         return "Media Foundation AAC decoder returned a partial frame";
       }
       const size_t produced = length / frame_bytes;
-      if (frames + produced <= kAacFramesPerPacket) { // else decode() reports the count
-        std::memcpy(out + frames * config_.channels, data, produced * frame_bytes);
+      if (held_frames_ + produced > kMaxHeldPackets * kAacFramesPerPacket) {
+        buffer->Unlock();
+        return "Media Foundation AAC decoder held more than " + std::to_string(kMaxHeldPackets) +
+               " access units of output";
       }
+      std::memcpy(held_.data() + held_frames_ * config_.channels, data, produced * frame_bytes);
       buffer->Unlock();
-      frames += produced;
+      held_frames_ += produced;
     }
   }
 
@@ -487,7 +537,10 @@ private:
   bool mf_started_ = false;
   bool mta_held_ = false;
   CO_MTA_USAGE_COOKIE mta_cookie_ = nullptr;
-  bool used_ = false; ///< Something was decoded since the transform was created
+  bool used_ = false;       ///< Something was decoded since the transform was created
+  bool drained_ = false;    ///< End of stream sent to this transform
+  std::vector<float> held_; ///< Decoded frames not handed out yet, interleaved
+  size_t held_frames_ = 0;
 };
 
 std::unique_ptr<IAacPacketDecoder> createWindows() {

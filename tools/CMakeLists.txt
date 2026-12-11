@@ -30,4 +30,7 @@ target_compile_features(orpheus_decode_acceptance PRIVATE cxx_std_20)
 target_compile_definitions(orpheus_decode_acceptance PRIVATE
   TREEFALL_ACCEPTANCE_SDK_VERSION="${PROJECT_VERSION}")
 target_link_libraries(orpheus_decode_acceptance PRIVATE orpheus_audio_utils)
+if(WIN32)
+  target_link_libraries(orpheus_decode_acceptance PRIVATE shell32) # CommandLineToArgvW
+endif()
 orpheus_enable_warnings(orpheus_decode_acceptance)

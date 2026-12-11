@@ -104,25 +104,33 @@ void AacDecoder::rewindTo(int64_t frame) {
 }
 
 bool AacDecoder::decodeNextPacket(std::string& error) {
-  if (next_packet_ >= track_.packets.size()) {
-    error = "ran out of access units";
-    return false;
+  Result<size_t> decoded;
+  const bool packet_left = next_packet_ < track_.packets.size();
+  if (packet_left) {
+    const Mp4Packet& packet = track_.packets[next_packet_];
+    if (stream_->readAt(packet.offset, packet_.data(), packet.size) != packet.size) {
+      error = "short read of an access unit";
+      return false;
+    }
+    decoded = decoder_->decode(packet_.data(), packet.size, pcm_.data());
+  } else {
+    decoded = decoder_->drain(pcm_.data()); // frames the decoder still holds
   }
-  const Mp4Packet& packet = track_.packets[next_packet_];
-  if (stream_->readAt(packet.offset, packet_.data(), packet.size) != packet.size) {
-    error = "short read of an access unit";
-    return false;
-  }
-  const Result<size_t> decoded = decoder_->decode(packet_.data(), packet.size, pcm_.data());
   if (!decoded.isOk()) {
     error = decoded.errorMessage;
     return false;
   }
-  if (decoded.value != kAacFramesPerPacket) {
+  if (decoded.value > kAacFramesPerPacket) {
     error = "decoder returned " + std::to_string(decoded.value) + " frames for an access unit";
     return false;
   }
-  ++next_packet_;
+  if (!packet_left && decoded.value == 0) {
+    error = "ran out of access units";
+    return false;
+  }
+  if (packet_left) {
+    ++next_packet_;
+  }
   pcm_frames_ = decoded.value;
   pcm_pos_ =
       static_cast<size_t>(std::min<int64_t>(skip_frames_, static_cast<int64_t>(pcm_frames_)));

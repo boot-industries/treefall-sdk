@@ -3,9 +3,9 @@
 
 // Packets-to-PCM seam for AAC. The SDK demuxes the file itself (mp4_demuxer.h),
 // trims by its own gapless numbers and seeks by its own packet table; the
-// operating system only turns one raw AAC-LC access unit into PCM. One
-// implementation per platform (AudioToolbox on Apple; none elsewhere until the
-// Media Foundation one lands), plus fakes in tests.
+// operating system only turns raw AAC-LC access units into PCM. One
+// implementation per platform (AudioToolbox on Apple, Media Foundation on
+// Windows, none elsewhere), plus fakes in tests.
 
 #include "mp4_demuxer.h"
 
@@ -38,13 +38,26 @@ public:
   /// restore all of that recreate the system decoder instead.
   virtual void reset() noexcept = 0;
 
-  /// Decodes one access unit into `out`, which holds at least
-  /// kAacFramesPerPacket * channels floats. Contract: exactly
-  /// kAacFramesPerPacket frames per access unit, including the first one after
-  /// configure() or reset() (a system decoder that delays its output
-  /// compensates inside the implementation). Returns the frame count; any other
-  /// count is treated as a read failure by the caller.
+  /// Decodes one access unit and writes the PCM the system decoder has ready
+  /// into `out`, which holds kAacFramesPerPacket * channels floats; returns the
+  /// frame count, at most kAacFramesPerPacket. Frames come out in stream order:
+  /// output frame k is always frame k of the stream decoded from the first
+  /// access unit fed after configure() or reset(). A system decoder that holds
+  /// its output back (Windows holds the first access unit's PCM until the second
+  /// arrives) returns fewer frames, even 0, and hands the held frames out on
+  /// later calls and from drain(); one that emits exactly kAacFramesPerPacket
+  /// per access unit (AudioToolbox) never holds any.
   virtual Result<size_t> decode(const uint8_t* packet, size_t size, float* out) = 0;
+
+  /// After the last access unit of the stream: writes up to kAacFramesPerPacket
+  /// frames the decoder still holds into `out` and returns their count; 0 once
+  /// nothing is left. Called repeatedly until it returns 0. The default holds
+  /// nothing.
+  virtual Result<size_t> drain(float* /*out*/) {
+    Result<size_t> result;
+    result.value = 0;
+    return result;
+  }
 };
 
 /// The platform's packet decoder.

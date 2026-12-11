@@ -27,6 +27,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <fstream>
 #include <limits>
 #include <memory>
@@ -52,7 +53,9 @@ constexpr int64_t kFrames = static_cast<int64_t>(audio_io::kAacFramesPerPacket);
 // Fake packet decoder: PCM is a function of the packet index (first four bytes
 // of the access unit) and, for the first 256 frames of a packet, of the packet
 // decoded before it, like the overlap of a real transform codec. A decoder
-// that skips the pre-roll therefore returns different samples.
+// that skips the pre-roll therefore returns different samples. With
+// `hold_packets` set it holds that many access units of output back, as the
+// Windows transform holds the first one, and hands them out from drain().
 
 float fakeSample(int64_t packet, int64_t previous, int64_t frame_in_packet, uint16_t channel) {
   const int64_t k = packet * kFrames + frame_in_packet;
@@ -67,6 +70,7 @@ struct FakeStats {
   std::atomic<int> configures{0};
   std::atomic<int> resets{0};
   std::atomic<int64_t> fail_packet{-1};
+  std::atomic<int> hold_packets{0};
 };
 
 FakeStats& stats() {
@@ -79,12 +83,19 @@ public:
   SessionGraphError configure(const AacConfig& config, std::string&) override {
     channels_ = config.channels;
     previous_ = -1;
+    held_.clear();
     ++stats().configures;
     return SessionGraphError::OK;
   }
   void reset() noexcept override {
     previous_ = -1;
+    held_.clear();
     ++stats().resets;
+  }
+  Result<size_t> drain(float* out) override {
+    Result<size_t> result;
+    result.value = handOut(out);
+    return result;
   }
   Result<size_t> decode(const uint8_t* packet, size_t size, float* out) override {
     Result<size_t> result;
@@ -99,19 +110,33 @@ public:
       result.errorMessage = "fake decode failure";
       return result;
     }
+    std::vector<float> pcm(static_cast<size_t>(kFrames) * channels_);
     for (int64_t j = 0; j < kFrames; ++j) {
       for (uint16_t c = 0; c < channels_; ++c) {
-        out[static_cast<size_t>(j) * channels_ + c] = fakeSample(index, previous_, j, c);
+        pcm[static_cast<size_t>(j) * channels_ + c] = fakeSample(index, previous_, j, c);
       }
     }
     previous_ = index;
-    result.value = static_cast<size_t>(kFrames);
+    held_.push_back(std::move(pcm));
+    if (held_.size() > static_cast<size_t>(stats().hold_packets.load())) {
+      result.value = handOut(out);
+    }
     return result;
   }
 
 private:
+  size_t handOut(float* out) {
+    if (held_.empty()) {
+      return 0;
+    }
+    std::copy(held_.front().begin(), held_.front().end(), out);
+    held_.pop_front();
+    return static_cast<size_t>(kFrames);
+  }
+
   uint16_t channels_ = 0;
   int64_t previous_ = -1;
+  std::deque<std::vector<float>> held_;
 };
 
 std::unique_ptr<IAacPacketDecoder> createFakePacketDecoder() {
@@ -161,6 +186,7 @@ protected:
     audio_io::setAudioDecoderOverrideForTesting(&kFakeEntry);
     stats().decodes = 0;
     stats().fail_packet = -1;
+    stats().hold_packets = 0;
   }
   void TearDown() override {
     audio_io::setAudioDecoderOverrideForTesting(nullptr);
@@ -375,6 +401,30 @@ TEST_F(AacFakeTest, SeekMatchesAnUninterruptedDecodeAtPacketBoundariesAndTheMidd
     EXPECT_EQ(reader_->getCurrentPosition(), duration);
     ASSERT_EQ(reader_->seek(-17), SessionGraphError::OK);
     EXPECT_EQ(reader_->getCurrentPosition(), 0);
+  }
+}
+
+TEST_F(AacFakeTest, ADecoderThatHoldsOutputBackReadsAndSeeksTheSameFrames) {
+  // The Windows transform answers the first access unit with nothing and hands
+  // its PCM out after the next one; the last access unit's PCM then comes only
+  // from drain(). The audible frames, length and seeks must not change.
+  for (const int hold : {1, 2}) {
+    SCOPED_TRACE("hold " + std::to_string(hold));
+    stats().hold_packets = hold;
+    Mp4Spec spec;
+    spec.packets = 40;
+    spec.smpb = SmpbSpec{2112, 0, static_cast<uint64_t>(40 * 1024 - 2112 - 100)};
+    const AudioFileMetadata m = open(spec);
+    const int64_t duration = m.duration_samples;
+    ASSERT_EQ(duration, 40 * 1024 - 2112 - 100);
+    expectFrames(2112, 2, 0, static_cast<size_t>(duration)); // to the end, through drain()
+    float sample[2];
+    EXPECT_EQ(reader_->readSamples(sample, 1).value, 0u);
+    for (const int64_t position :
+         {int64_t{1}, int64_t{1023}, int64_t{2048}, duration / 2, duration - 1100, duration - 1}) {
+      expectFrames(2112, 2, position,
+                   static_cast<size_t>(std::min<int64_t>(1500, duration - position)));
+    }
   }
 }
 

@@ -47,8 +47,10 @@ protected:
         frames += read.value;
       }
     }
-    EXPECT_EQ(RtGuardState::allocViolations(), 0u);
-    EXPECT_EQ(RtGuardState::deallocViolations(), 0u);
+    if (!kStlDebugAllocatesProxies) {
+      EXPECT_EQ(RtGuardState::allocViolations(), 0u);
+      EXPECT_EQ(RtGuardState::deallocViolations(), 0u);
+    }
     EXPECT_EQ(frames, static_cast<std::uint64_t>(opened.value.duration_samples));
   }
 };
