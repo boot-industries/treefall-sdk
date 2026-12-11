@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "audio_decoder.h"
 #include "lossless_decoders.h"
+#include "mp3_decoder.h"
+
+#include "aac_decoder.h"
 
 #include <atomic>
 
@@ -14,6 +17,8 @@ AudioDecoderAvailability alwaysAvailable() noexcept {
 }
 
 constexpr AudioDecoderEntry kEntries[] = {
+    // Lossless formats and refused containers first: their magic is exact, and PCM data
+    // that happens to hold MPEG frame sync bytes must never be sniffed as MP3.
     {AudioFileFormat::WAV, "WAV", sniffWav, createWavAiffDecoder, alwaysAvailable},
     {AudioFileFormat::AIFF, "AIFF", sniffAiff, createWavAiffDecoder, alwaysAvailable},
     {AudioFileFormat::FLAC, "FLAC", sniffFlac, createFlacDecoder, alwaysAvailable},
@@ -23,6 +28,11 @@ constexpr AudioDecoderEntry kEntries[] = {
     {AudioFileFormat::Unknown, "Sun AU", sniffSunAu, nullptr, alwaysAvailable},
     {AudioFileFormat::Unknown, "CAF", sniffCaf, nullptr, alwaysAvailable},
     {AudioFileFormat::OGG, "Ogg", sniffOgg, nullptr, alwaysAvailable},
+    // AAC-LC in MP4/M4A; raw ADTS AAC is recognised and refused (NotSupported).
+    {AudioFileFormat::AAC, "AAC", sniffAacInMp4, createAacDecoder, aacDecoderAvailability},
+    {AudioFileFormat::AAC, "raw ADTS AAC (only AAC in MP4 is decoded)", sniffAdtsAac, nullptr,
+     alwaysAvailable},
+    {AudioFileFormat::MP3, "MPEG audio", sniffMp3, createMp3Decoder, mp3Availability},
     // Sentinel that matches nothing, so the table is never empty.
     {AudioFileFormat::Unknown, "none", [](const uint8_t*, size_t) noexcept { return false; },
      nullptr, alwaysAvailable},

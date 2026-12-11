@@ -203,8 +203,9 @@ TEST(AudioInputStreamTest, StreamWrapsRingContract) {
 
 TEST(AudioInputStreamTest, CaptureToDiskPairsWithAudioFileWriter) {
   auto writer = createAudioFileWriter();
-  if (!writer) {
-    GTEST_SKIP() << "libsndfile not available";
+  auto reader = createAudioFileReader();
+  if (!reader) {
+    GTEST_SKIP() << "no audio file reader on this build";
   }
 
   const auto dir = orpheus::tests::support::UniqueTempPath("orp134_capture");
@@ -253,7 +254,6 @@ TEST(AudioInputStreamTest, CaptureToDiskPairsWithAudioFileWriter) {
   ASSERT_EQ(writer->close(), SessionGraphError::OK);
 
   // Read back and verify the captured ramp survived intact.
-  auto reader = createAudioFileReader();
   auto opened = reader->open(path);
   ASSERT_TRUE(opened.isOk());
   EXPECT_EQ(opened.value.duration_samples, static_cast<int64_t>(kTotal));

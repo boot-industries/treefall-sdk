@@ -26,7 +26,6 @@ constexpr double kPi = 3.14159265358979323846;
 
 void writeWav(const std::string& path, uint16_t channels, size_t frames, double frequency) {
   auto writer = createAudioFileWriter();
-  ASSERT_NE(writer, nullptr);
   AudioFileWriterConfig config;
   config.format = AudioFileFormat::WAV;
   config.sample_rate = kRate;
@@ -342,7 +341,6 @@ TEST(TransportClippingProtectionTest, SwitchFollowsConfigAndSurvivesOutputWidthC
   const std::string path = (dir.path() / "loud.wav").string();
   {
     auto writer = createAudioFileWriter();
-    ASSERT_NE(writer, nullptr);
     AudioFileWriterConfig writerConfig;
     writerConfig.format = AudioFileFormat::WAV;
     writerConfig.sample_rate = kRate;

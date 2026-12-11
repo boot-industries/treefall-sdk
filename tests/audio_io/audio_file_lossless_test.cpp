@@ -533,6 +533,18 @@ TEST_F(EdgeTest, AiffCFloatCompressionTypesInEitherCaseDecode) {
   }
 }
 
+TEST_F(EdgeTest, AiffSampleRatesRoundTripIncludingTheSmallestAndLargest) {
+  for (const std::uint32_t rate : {1u, 2u, 3u, 8000u, 11025u, 44100u, 192000u, 705600u, 1000000u}) {
+    SCOPED_TRACE(rate);
+    const std::vector<std::uint8_t> bytes =
+        MakeAiffBytes(AiffFormat::Aiff, rate, kEdgeChannels, 50, EdgeSample);
+    const auto probe = probeAudioFile(Store("rate.aif", bytes));
+    ASSERT_TRUE(probe.isOk()) << probe.errorMessage;
+    EXPECT_EQ(probe.value.sample_rate, rate);
+    EXPECT_EQ(probe.value.duration_samples, 50);
+  }
+}
+
 TEST_F(EdgeTest, PcmThatLooksLikeMpegFramesStillOpensAsWav) {
   // Every frame's bytes are FF FB 90 44, an MPEG-1 Layer III frame header.
   const auto sample_at = [](std::uint64_t, std::uint16_t channel) {

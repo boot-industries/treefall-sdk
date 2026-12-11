@@ -30,6 +30,7 @@ struct AiffChunks {
   uint64_t sound_position = 0;       ///< First sample byte, relative to the stream base
   uint64_t sound_bytes = 0;          ///< Bytes the SSND chunk declares for samples
   uint64_t compression_position = 0; ///< AIFF-C compression type in COMM (0: none)
+  uint64_t rate_position = 0;        ///< The COMM sample rate (0: no COMM seen)
   bool has_sound = false;
 };
 
@@ -45,8 +46,9 @@ AiffChunks scanAiffChunks(AudioFileStream& stream) noexcept {
       break;
     }
     const uint64_t size = readBigEndian32(header + 4);
-    if (fourccAt(header, 0, "COMM") && size >= 24 && found.compression_position == 0) {
-      found.compression_position = position + 8 + 18;
+    if (fourccAt(header, 0, "COMM") && found.rate_position == 0 && size >= 18) {
+      found.rate_position = position + 8 + 8;
+      found.compression_position = size >= 24 ? position + 8 + 18 : 0;
     } else if (fourccAt(header, 0, "SSND")) {
       uint8_t prefix[8];
       if (stream.readAt(position + 8, prefix, sizeof(prefix)) != sizeof(prefix)) {
@@ -67,10 +69,13 @@ AiffChunks scanAiffChunks(AudioFileStream& stream) noexcept {
 // stricter about than the files in circulation are presented in a form it
 // accepts: a BW64 magic reads as RF64, an RF64 size is -1, an AIFF form size
 // below its minimum is the maximum, and the QuickTime/Mac PCM compression
-// types `twos`, `in24` and `in32` read as `NONE` (big-endian PCM).
+// types `twos`, `in24` and `in32` read as `NONE` (big-endian PCM). A sample rate of
+// exactly 1 Hz reads as 2 Hz, which dr_wav can represent, and is restored afterwards.
 struct HeaderIo {
   AudioFileStream* stream = nullptr;
   uint64_t compression_position = 0;
+  uint64_t rate_position = 0;
+  bool rate_is_one = false;
   bool rf64 = false;
   bool aiff = false;
 };
@@ -104,6 +109,16 @@ size_t onRead(void* user, void* destination, size_t bytes) {
           std::memcmp(type, "in32", 4) == 0) {
         std::memcpy(type, "NONE", 4);
       }
+    }
+  }
+  if (io->rate_position != 0 && io->rate_position >= start &&
+      io->rate_position - start + 10 <= count) {
+    uint8_t* rate = data + (io->rate_position - start);
+    static constexpr uint8_t kOneHertz[10] = {0x3F, 0xFF, 0x80, 0, 0, 0, 0, 0, 0, 0};
+    if (std::memcmp(rate, kOneHertz, sizeof(kOneHertz)) == 0) {
+      rate[0] = 0x40;
+      rate[1] = 0x00;
+      io->rate_is_one = true;
     }
   }
   return count;
@@ -145,7 +160,9 @@ public:
     uint8_t magic[4] = {};
     if (stream_->readAt(0, magic, sizeof(magic)) == sizeof(magic) &&
         std::memcmp(magic, "FORM", 4) == 0) {
-      io_.compression_position = scanAiffChunks(*stream_).compression_position;
+      const AiffChunks chunks = scanAiffChunks(*stream_);
+      io_.compression_position = chunks.compression_position;
+      io_.rate_position = chunks.rate_position;
     }
     if (drwav_init_ex(&wav_, onRead, onSeek, onTell, nullptr, &io_, nullptr, 0, nullptr) ==
         DRWAV_FALSE) {
@@ -155,6 +172,10 @@ public:
     initialised_ = true;
 
     const bool aiff = wav_.container == drwav_container_aiff;
+    if (io_.rate_is_one) {
+      wav_.sampleRate = 1;
+      wav_.fmt.sampleRate = 1;
+    }
     const char* refusal = layoutRefusal();
     if (refusal != nullptr) {
       close();

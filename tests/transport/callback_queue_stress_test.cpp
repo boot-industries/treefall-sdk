@@ -550,7 +550,6 @@ TEST_F(CallbackQueueStressTest, CacheMissCallbacksRequireControlPump) {
   std::filesystem::create_directories(m_mediaDirectory);
   const auto path = m_mediaDirectory / "cache-miss.wav";
   auto writer = createAudioFileWriter();
-  ASSERT_NE(writer, nullptr);
   ASSERT_EQ(
       writer->open(path.string(), {AudioFileFormat::WAV, SAMPLE_RATE, 2, AudioSampleFormat::Int16}),
       SessionGraphError::OK);

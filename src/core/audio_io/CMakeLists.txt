@@ -93,19 +93,29 @@ list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES
     decoders/wav_aiff_decoder.cpp
     decoders/flac_decoder.cpp
     decoders/refused_audio_formats.cpp
+    decoders/mp4_demuxer.cpp
+    decoders/aac_decoder.cpp
     decoding_audio_file_reader.cpp
     resampling_audio_file_reader.cpp
     waveform_processor.cpp)
 
-# libsndfile now serves the writer only; reading never uses it.
-if(NOT ORPHEUS_SNDFILE_PROVIDER_RESOLVED STREQUAL "None")
-    list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES audio_file_writer_libsndfile.cpp) # ORP134 G5 / FTR007
-    message(STATUS "✓ libsndfile FOUND - audio file writing enabled; reading is built in")
+# First-party WAV/AIFF/FLAC writer (no third-party dependency). Always built, so
+# createAudioFileWriter() never returns null.
+list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES audio_file_writer.cpp flac_encoder.cpp)
+
+# AAC packets-to-PCM: AudioToolbox on Apple; no operating-system decoder elsewhere
+# (the Windows Media Foundation decoder replaces the stub for WIN32 when added).
+if(APPLE)
+    list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES decoders/aac_packet_decoder_apple.cpp)
 else()
-    # The writer factory symbol must exist for linking.
-    list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES create_audio_file_writer_stub.cpp)
-    message(STATUS "✗ libsndfile NOT FOUND - no audio file writer (reading is built in)")
+    list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES decoders/aac_packet_decoder_none.cpp)
 endif()
+
+# MP3 decoder: frame layout and tags (first-party) and the Layer III decoder
+# over the vendored core.
+list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES
+    decoders/mp3_format.cpp
+    decoders/mp3_decoder.cpp)
 
 # Vendored dr_libs (third_party/dr_libs, MIT-0): one implementation unit in its
 # own object library, so the SDK's warning flags stay on for first-party code
@@ -143,7 +153,11 @@ endif()
 
 if(WIN32)
     target_link_libraries(orpheus_audio_utils PUBLIC bcrypt)
-elseif(NOT APPLE)
+elseif(APPLE)
+    target_link_libraries(orpheus_audio_utils PUBLIC
+        "-framework AudioToolbox"
+        "-framework CoreFoundation")
+else()
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     target_link_libraries(orpheus_audio_utils PUBLIC OpenSSL::Crypto)
 endif()

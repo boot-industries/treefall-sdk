@@ -59,10 +59,6 @@ orpheus_add_gtest(reverse_read_test
 orpheus_add_gtest(audio_file_capabilities_test
     LIBS orpheus_audio_utils
     INCLUDES ${CMAKE_SOURCE_DIR}/include)
-if(NOT ORPHEUS_SNDFILE_PROVIDER_RESOLVED STREQUAL "None")
-    target_compile_definitions(audio_file_capabilities_test PRIVATE
-        ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)
-endif()
 target_compile_definitions(audio_file_capabilities_test PRIVATE
     ORPHEUS_AUDIO_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/audio")
 
@@ -78,13 +74,12 @@ orpheus_add_gtest(waveform_processor_test
     LIBS orpheus_audio_io orpheus_session
     INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core)
 
-if(NOT ORPHEUS_SNDFILE_PROVIDER_RESOLVED STREQUAL "None")
-    # ORP134 G5 / FTR007: IAudioFileWriter round-trip tests (requires libsndfile)
-    orpheus_add_gtest(audio_file_writer_test
-        LIBS orpheus_audio_io orpheus_session
-        INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core
-                 ${CMAKE_SOURCE_DIR}/tests)
-endif()
+# ORP134 G5 / FTR007: IAudioFileWriter tests. The writer is SDK-owned, so this runs on
+# every build; only the reader-backed round-trip tests skip when no reader exists.
+orpheus_add_gtest(audio_file_writer_test
+    LIBS orpheus_audio_io orpheus_session
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core
+             ${CMAKE_SOURCE_DIR}/tests)
 
 # Lossless reader (WAV, AIFF, FLAC): sample values, metadata, malformed edges, refusals, seek.
 orpheus_add_gtest(audio_file_lossless_test
@@ -129,6 +124,27 @@ orpheus_add_gtest(audio_decoder_seam_test
     LIBS orpheus_transport orpheus_audio_io orpheus_session
     INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core
     LABELS "fast;unit")
+
+# AAC-LC in MP4/M4A: the first-party demuxer, gapless and seek arithmetic with a fake
+# packet decoder (every platform), and the operating-system decoder against the corpus.
+orpheus_add_gtest(audio_file_aac_test
+    LIBS orpheus_audio_io orpheus_session
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core ${CMAKE_SOURCE_DIR}/tests
+    LABELS "fast;unit")
+target_compile_definitions(audio_file_aac_test PRIVATE
+    ORPHEUS_AUDIO_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/audio")
+orpheus_enable_warnings(audio_file_aac_test)
+
+# MP3 decode: exact length and alignment, bit-identical seek, refusals, malformed inputs and the
+# allocation-free read path, over the committed corpus.
+orpheus_add_gtest(audio_file_mp3_test
+    LIBS orpheus_audio_utils
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core ${CMAKE_SOURCE_DIR}/tests
+    LABELS "unit"
+    RT_GUARD)
+target_compile_definitions(audio_file_mp3_test PRIVATE
+    ORPHEUS_AUDIO_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/audio")
+orpheus_enable_warnings(audio_file_mp3_test)
 
 # Dummy driver tests
 orpheus_add_gtest(dummy_driver_test

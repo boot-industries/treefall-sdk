@@ -15,7 +15,8 @@ int main() {
   const bool has_sndfile = sizeof(ORPHEUS_EXPECT_PROVIDER) > 1 && ORPHEUS_EXPECT_PROVIDER[0] != 'N';
   auto writer = orpheus::createAudioFileWriter();
   auto reader = orpheus::createAudioFileReader();
-  if ((writer != nullptr) != has_sndfile || (reader != nullptr) != has_sndfile) {
+  // The writer is SDK-owned and exists on every build; only the reader follows the provider.
+  if (writer == nullptr || (reader != nullptr) != has_sndfile) {
     return 1;
   }
   const auto capabilities = orpheus::getAudioFileCapabilities();
@@ -28,8 +29,7 @@ int main() {
   valid_config.num_channels = 2;
   valid_config.sample_format = orpheus::AudioSampleFormat::Int16;
   const auto preflight = orpheus::preflightAudioFileWrite(valid_config);
-  if (preflight !=
-      (has_sndfile ? orpheus::SessionGraphError::OK : orpheus::SessionGraphError::NotReady)) {
+  if (preflight != orpheus::SessionGraphError::OK) {
     return 7;
   }
   const auto missing = orpheus::probeAudioFile("provider-matrix-definitely-missing-input.wav");

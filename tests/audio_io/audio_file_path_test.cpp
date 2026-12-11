@@ -44,8 +44,23 @@ fs::path FixtureCopyInto(const std::string& fixture, const fs::path& scratch,
   return destination;
 }
 
-// The kinds of file every decoder family has to open by an arbitrary path. The lossy decoders
-// add their own fixtures here.
+// A committed fixture as a source; `frames` is the length a correct decoder reports.
+Source FixtureSource(const std::string& name, std::u8string extension, AudioFileFormat format,
+                     const fs::path& scratch) {
+  const AudioFixtureEntry& entry = FindAudioFixture(name);
+  return Source{name,
+                std::move(extension),
+                format,
+                entry.sample_rate,
+                entry.channels,
+                static_cast<std::int64_t>(entry.frames),
+                [name, scratch](const fs::path& destination) {
+                  FixtureCopyInto(name, scratch, destination);
+                }};
+}
+
+// The kinds of file every decoder family has to open by an arbitrary path. A new decoder adds
+// a row here (and nothing else).
 std::vector<Source> Sources(const fs::path& scratch) {
   std::vector<Source> sources;
   sources.push_back(Source{
@@ -58,6 +73,12 @@ std::vector<Source> Sources(const fs::path& scratch) {
                            [scratch](const fs::path& destination) {
                              FixtureCopyInto("flac_16bit_mono_44100.flac", scratch, destination);
                            }});
+  sources.push_back(
+      FixtureSource("mp3_cbr128_stereo_44100.mp3", u8"mp3", AudioFileFormat::MP3, scratch));
+  if (queryAudioFileDecoder(AudioFileFormat::AAC) == AudioDecoderAvailability::Available) {
+    sources.push_back(FixtureSource("m4a_afconvert_aac_stereo_48000.m4a", u8"m4a",
+                                    AudioFileFormat::AAC, scratch));
+  }
   return sources;
 }
 

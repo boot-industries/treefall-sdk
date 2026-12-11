@@ -27,7 +27,6 @@ constexpr int kFileFrames = 4096;
 
 void writeStereoFixture(const std::string& path) {
   auto writer = createAudioFileWriter();
-  ASSERT_NE(writer, nullptr);
 
   AudioFileWriterConfig config;
   config.format = AudioFileFormat::WAV;
@@ -48,7 +47,6 @@ void writeStereoFixture(const std::string& path) {
 }
 void writeMonoFixture(const std::string& path) {
   auto writer = createAudioFileWriter();
-  ASSERT_NE(writer, nullptr);
 
   AudioFileWriterConfig config;
   config.format = AudioFileFormat::WAV;
@@ -795,7 +793,6 @@ protected:
   void SetUp() override {
     path = orpheus::tests::support::UniqueTempPath("orpheus_transport_compaction", ".wav").string();
     auto writer = createAudioFileWriter();
-    ASSERT_NE(writer, nullptr);
     AudioFileWriterConfig config;
     config.format = AudioFileFormat::WAV;
     config.sample_rate = kSampleRate;

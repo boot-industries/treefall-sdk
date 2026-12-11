@@ -59,7 +59,6 @@ std::vector<float> programSource(uint32_t sampleRate, size_t frames) {
 
 void writeMonoWav(const std::string& path, const std::vector<float>& samples, uint32_t sampleRate) {
   auto writer = createAudioFileWriter();
-  ASSERT_NE(writer, nullptr);
   AudioFileWriterConfig config;
   config.format = AudioFileFormat::WAV;
   config.sample_rate = sampleRate;
