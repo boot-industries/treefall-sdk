@@ -189,7 +189,9 @@ This is **sample-accurate** and **instant** - no fade-outs or delays.
 **Problem: "Failed to load <file>"**
 
 - Check file exists and path is correct
-- Verify file format is WAV/AIFF/FLAC
+- Verify the file format is WAV, AIFF, FLAC, MP3 or AAC-LC in MP4/M4A (AAC needs
+  the macOS decoder or the Windows Media Foundation AAC decoder; Linux reads no
+  AAC)
 - Check file isn't corrupted (try opening in audio editor)
 
 **Problem: Clips play at wrong speed**

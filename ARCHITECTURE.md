@@ -225,7 +225,7 @@ graph TD
     A[Applications] --> B[Adapters: REAPER, minhost]
     A --> D
     B --> D[Core SDK: Transport, Session, Audio I/O]
-    D --> E[Platform: CoreAudio, WASAPI, libsndfile]
+    D --> E[Platform: CoreAudio, WASAPI, AudioToolbox and Media Foundation AAC decoders]
 
     style A fill:#4a9eff
     style B fill:#ffa94a
@@ -289,11 +289,12 @@ snapshot readers.
 
 Decodes audio files for playback:
 
-- **Supported Formats** – WAV, AIFF, FLAC via libsndfile
+- **Supported Formats** – WAV, AIFF, FLAC and MP3 on every platform, decoded in the SDK (vendored MIT-0 dr_wav, dr_flac and the dr_mp3 frame decoder); AAC-LC in MP4/M4A through the operating system (AudioToolbox on macOS, the Media Foundation AAC decoder on Windows where present, none on Linux). Per-platform detail, errors, gapless and seek rules: the "Audio File Formats" section of `README.md`
+- **Decoder seam** – One reader (`DecodingAudioFileReader`) picks an internal `IAudioDecoder` by file content from a registry in `src/core/audio_io/decoders/`; `probeAudioFile()`, `ResamplingAudioFileReader` and the waveform processor use the same front end, so a new format is one decoder plus one registry row. `queryAudioFileDecoder()` reports whether a decoder works on this system
 - **Memory Management** – Decoded off the audio thread; the callback reads an `IClipSource` view (whole file prepared in memory, or paged streaming), never an `IAudioFileReader`
 - **Sample Rate** – Engine rate 48 kHz; sources at other rates are resampled off the audio thread by `ResamplingAudioFileReader` (polyphase)
 
-**File:** `include/orpheus/audio_file_reader.h`, `src/core/audio_io/audio_file_reader.cpp`
+**File:** `include/orpheus/audio_file_reader.h`, `src/core/audio_io/decoding_audio_file_reader.cpp`, `src/core/audio_io/decoders/`
 
 #### 4. Audio Driver Interface (`treefall::IAudioDriver`)
 
@@ -337,7 +338,7 @@ and support matrix are the active contract.
   stable IDs, sample-canonical time, media/launcher aggregates
 - **Graph seam** (`audio_graph.h`) – neutral routing vocabulary + soundboard
   facade over the existing matrix
-- **File writer** (`audio_file_writer.h`) – WAV/AIFF/FLAC encoding
+- **File writer** (`audio_file_writer.h`) – first-party WAV/AIFF/FLAC encoding, identical on every platform
 - **Analysis facade** (`audio_analysis.h`) – FFT/STFT + LUFS/waveform wrappers
 - **Capture plumbing** (`audio_input.h`) – lock-free input ring + stream contract
 

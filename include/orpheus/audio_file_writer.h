@@ -43,14 +43,16 @@ struct AudioFileWriterConfig {
 /// Format support (SDK-owned encoders; no third-party library, so identical on
 /// every build and platform):
 /// - WAV:  Int16 / Int24 / Float32 (1 to 1024 channels)
-/// - AIFF: Int16 / Int24 / Float32 (AIFF-C `fl32`; 1 to 1024 channels)
+/// - AIFF: Int16 / Int24 / Float32 (AIFF-C `FL32`; 1 to 1024 channels)
 /// - FLAC: Int16 / Int24, 1 to 8 channels, up to 655350 Hz (Float32 is rejected —
 ///   FLAC is integer-only)
 /// - Other formats (MP3/OGG) are not supported and are rejected at open.
 ///
 /// Output is deterministic: the same input produces the same bytes on every
 /// run (no timestamps). WAV and AIFF keep the layout and quantization that
-/// earlier SDK releases wrote. FLAC uses 4096-frame blocks and fixed polynomial
+/// earlier SDK releases wrote, except for two cases the previous encoder wrote
+/// damaged (AIFF-C float files shorter than 16 + 8 * channels bytes, and AIFF
+/// rates of 2^30 Hz or more). FLAC uses 4096-frame blocks and fixed polynomial
 /// prediction only: its bytes differ from the reference encoder's, it decodes to
 /// the same samples, and it carries the MD5 of the audio.
 ///
