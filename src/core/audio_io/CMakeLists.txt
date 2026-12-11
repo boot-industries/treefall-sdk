@@ -94,6 +94,12 @@ list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES
     resampling_audio_file_reader.cpp
     waveform_processor.cpp)
 
+# MP3 decoder: frame layout and tags (first-party) and the Layer III decoder
+# over the vendored core.
+list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES
+    decoders/mp3_format.cpp
+    decoders/mp3_decoder.cpp)
+
 if(NOT ORPHEUS_SNDFILE_PROVIDER_RESOLVED STREQUAL "None")
     list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES decoders/sndfile_decoder.cpp)
     list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES audio_file_writer_libsndfile.cpp) # ORP134 G5 / FTR007

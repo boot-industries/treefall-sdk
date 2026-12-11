@@ -14,7 +14,7 @@ constexpr AudioSampleFormat flacFormats[] = {AudioSampleFormat::Int16, AudioSamp
 constexpr AudioFileCodecCapabilities codecs[] = {
     {AudioFileFormat::Unknown, false, {}},     {AudioFileFormat::WAV, true, pcmFormats},
     {AudioFileFormat::AIFF, true, pcmFormats}, {AudioFileFormat::FLAC, true, flacFormats},
-    {AudioFileFormat::MP3, false, {}},         {AudioFileFormat::OGG, false, {}}};
+    {AudioFileFormat::MP3, true, {}},          {AudioFileFormat::OGG, false, {}}};
 } // namespace
 
 #if defined(ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)

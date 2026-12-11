@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "audio_decoder.h"
+#include "mp3_decoder.h"
 
 #include <atomic>
 
@@ -24,6 +25,7 @@ bool sniffAnything(const uint8_t*, size_t) noexcept {
 #endif
 
 constexpr AudioDecoderEntry kEntries[] = {
+    {AudioFileFormat::MP3, "MPEG audio", sniffMp3, createMp3Decoder, mp3Availability},
 #if defined(ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)
     {AudioFileFormat::Unknown, "libsndfile", sniffAnything, createSndfileDecoder, alwaysAvailable},
 #endif
