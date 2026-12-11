@@ -5,12 +5,12 @@
 
 #include "../support/sanitizer_guard.hpp"
 #include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
 
 #include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
-#include <sndfile.h>
 #include <thread>
 
 // MSVC's <cmath> does not define M_PI without _USE_MATH_DEFINES; guard it so the
@@ -31,60 +31,24 @@ namespace {
 /// @param frequency Sine wave frequency in Hz (0 = silence)
 void generateTestWav(const std::string& filepath, double durationSeconds, uint32_t sampleRate,
                      uint16_t numChannels, double frequency) {
-  SF_INFO info;
-  info.samplerate = static_cast<int>(sampleRate);
-  info.channels = static_cast<int>(numChannels);
-  info.format = SF_FORMAT_WAV | SF_FORMAT_PCM_16;
-
-  SNDFILE* file = sf_open(filepath.c_str(), SFM_WRITE, &info);
-  ASSERT_NE(file, nullptr) << "Failed to create test WAV file";
-
-  int64_t numFrames = static_cast<int64_t>(durationSeconds * sampleRate);
-  std::vector<float> buffer(numFrames * numChannels);
-
-  // Generate sine wave
-  for (int64_t i = 0; i < numFrames; ++i) {
-    float sample = 0.0f;
-    if (frequency > 0.0) {
-      sample = static_cast<float>(std::sin(2.0 * M_PI * frequency * i / sampleRate));
-    }
-
-    // Write same sample to all channels
-    for (int ch = 0; ch < numChannels; ++ch) {
-      buffer[i * numChannels + ch] = sample;
-    }
-  }
-
-  sf_count_t written = sf_writef_float(file, buffer.data(), numFrames);
-  ASSERT_EQ(written, numFrames) << "Failed to write test WAV data";
-
-  sf_close(file);
+  const auto numFrames = static_cast<uint64_t>(durationSeconds * sampleRate);
+  orpheus::tests::support::WritePcm16Wav(
+      filepath, sampleRate, numChannels, numFrames, [&](uint64_t frame, uint16_t) {
+        return frequency > 0.0
+                   ? static_cast<float>(
+                         std::sin(2.0 * M_PI * frequency * static_cast<double>(frame) / sampleRate))
+                   : 0.0f;
+      });
 }
 
 /// Helper: Generate a test WAV with amplitude ramp (for peak testing)
 void generateTestWavWithRamp(const std::string& filepath, double durationSeconds,
                              uint32_t sampleRate, uint16_t numChannels) {
-  SF_INFO info;
-  info.samplerate = static_cast<int>(sampleRate);
-  info.channels = static_cast<int>(numChannels);
-  info.format = SF_FORMAT_WAV | SF_FORMAT_PCM_16;
-
-  SNDFILE* file = sf_open(filepath.c_str(), SFM_WRITE, &info);
-  ASSERT_NE(file, nullptr);
-
-  int64_t numFrames = static_cast<int64_t>(durationSeconds * sampleRate);
-  std::vector<float> buffer(numFrames * numChannels);
-
-  // Generate amplitude ramp from 0.0 to 1.0
-  for (int64_t i = 0; i < numFrames; ++i) {
-    float amplitude = static_cast<float>(i) / static_cast<float>(numFrames - 1);
-    for (int ch = 0; ch < numChannels; ++ch) {
-      buffer[i * numChannels + ch] = amplitude;
-    }
-  }
-
-  sf_writef_float(file, buffer.data(), numFrames);
-  sf_close(file);
+  const auto numFrames = static_cast<uint64_t>(durationSeconds * sampleRate);
+  orpheus::tests::support::WritePcm16Wav(
+      filepath, sampleRate, numChannels, numFrames, [&](uint64_t frame, uint16_t) {
+        return static_cast<float>(frame) / static_cast<float>(numFrames - 1);
+      });
 }
 
 } // anonymous namespace
@@ -298,23 +262,11 @@ TEST_F(WaveformProcessorTest, DownsamplingAccuracy) {
   auto filepath = testDir / "accuracy.wav";
 
   // Generate file with known min/max values
-  SF_INFO info;
-  info.samplerate = 48000;
-  info.channels = 1;
-  info.format = SF_FORMAT_WAV | SF_FORMAT_PCM_16;
-
-  SNDFILE* file = sf_open(filepath.string().c_str(), SFM_WRITE, &info);
-  ASSERT_NE(file, nullptr);
-
-  // Create pattern: [0.5, -0.5, 0.0, 0.0] repeated 12000 times (1 second)
-  std::vector<float> pattern = {0.5f, -0.5f, 0.0f, 0.0f};
-  std::vector<float> buffer(48000);
-  for (size_t i = 0; i < 48000; ++i) {
-    buffer[i] = pattern[i % 4];
-  }
-
-  sf_writef_float(file, buffer.data(), 48000);
-  sf_close(file);
+  // Pattern: [0.5, -0.5, 0.0, 0.0] repeated 12000 times (1 second)
+  const float pattern[4] = {0.5f, -0.5f, 0.0f, 0.0f};
+  orpheus::tests::support::WritePcm16Wav(
+      filepath.string(), 48000, 1, 48000,
+      [&](uint64_t frame, uint16_t) { return pattern[frame % 4]; });
 
   auto reader = createAudioFileReaderExtended();
   auto openResult = reader->open(filepath.string());
@@ -384,28 +336,10 @@ TEST_F(WaveformProcessorTest, PerformanceTest10MinuteWav) {
 TEST_F(WaveformProcessorTest, MultiChannelSupport) {
   auto filepath = testDir / "quad.wav";
 
-  // Generate 4-channel file
-  SF_INFO info;
-  info.samplerate = 48000;
-  info.channels = 4;
-  info.format = SF_FORMAT_WAV | SF_FORMAT_PCM_16;
-
-  SNDFILE* file = sf_open(filepath.string().c_str(), SFM_WRITE, &info);
-  ASSERT_NE(file, nullptr);
-
-  int64_t numFrames = 48000; // 1 second
-  std::vector<float> buffer(numFrames * 4);
-
-  // Fill each channel with different amplitude
-  for (int64_t i = 0; i < numFrames; ++i) {
-    buffer[i * 4 + 0] = 0.25f; // Channel 0: 0.25
-    buffer[i * 4 + 1] = 0.50f; // Channel 1: 0.50
-    buffer[i * 4 + 2] = 0.75f; // Channel 2: 0.75
-    buffer[i * 4 + 3] = 1.00f; // Channel 3: 1.00
-  }
-
-  sf_writef_float(file, buffer.data(), numFrames);
-  sf_close(file);
+  // 4-channel file, each channel at a different level
+  orpheus::tests::support::WritePcm16Wav(
+      filepath.string(), 48000, 4, 48000,
+      [](uint64_t, uint16_t channel) { return 0.25f * static_cast<float>(channel + 1); });
 
   auto reader = createAudioFileReaderExtended();
   auto openResult = reader->open(filepath.string());
