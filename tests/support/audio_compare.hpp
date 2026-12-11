@@ -96,12 +96,17 @@ inline CorrelationPeak CrossCorrelationPeak(std::span<const float> decoded,
 inline double WindowedErrorRatioDb(std::span<const float> decoded, std::span<const float> source,
                                    std::size_t start, std::size_t length) {
   const std::size_t limit = std::min(decoded.size(), source.size());
-  const std::size_t end = std::min(limit, start + length);
+  if (start >= limit) {
+    return std::numeric_limits<double>::infinity(); // an empty window has no error
+  }
+  const std::span<const float> source_window =
+      source.subspan(start, std::min(limit - start, length));
   double signal = 0.0;
   double error = 0.0;
-  for (std::size_t i = start; i < end; ++i) {
-    const double s = static_cast<double>(source[i]);
-    const double e = static_cast<double>(decoded[i]) - s;
+  const float* decoded_sample = decoded.data() + start;
+  for (const float source_sample : source_window) {
+    const double s = static_cast<double>(source_sample);
+    const double e = static_cast<double>(*decoded_sample++) - s;
     signal += s * s;
     error += e * e;
   }

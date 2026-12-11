@@ -637,8 +637,10 @@ TEST_F(Mp3Test, ExtraFramesAfterTheTaggedCountAreDecodedWithoutTheTrailingTrim) 
 
 TEST_F(Mp3Test, ID3v2TagPrependedToAFileLeavesTheDecodeUnchanged) {
   const Bytes bytes = fixtureBytes("mp3_cbr128_stereo_44100.mp3");
-  Bytes tagged = {'I', 'D', '3', 3, 0, 0, 0, 0, 0x02, 0x00}; // 256 bytes of tag body
-  tagged.resize(10 + 256, 0x41);
+  // A 10-byte ID3v2.3 header stating 256 bytes of tag body (synchsafe 0x02 0x00), then the body.
+  const uint8_t header[] = {'I', 'D', '3', 3, 0, 0, 0, 0, 0x02, 0x00};
+  Bytes tagged(10 + 256, 0x41);
+  std::copy(std::begin(header), std::end(header), tagged.begin());
   append(tagged, bytes);
   Decoded plain;
   Decoded with_tag;
