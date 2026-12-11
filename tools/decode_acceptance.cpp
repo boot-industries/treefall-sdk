@@ -935,6 +935,7 @@ public:
   Runner(const Options& options, Sink& sink) : options_(options), sink_(sink) {}
 
   void Process(const std::string& file) {
+    detail_.clear();
     JsonObject record;
     record.Str("record", "file");
     record.Str("file", file);
@@ -998,9 +999,11 @@ public:
       }
       record.Num("peak", peak);
       if (static_cast<int64_t>(pcm.Frames()) != meta.duration_samples) {
-        status = "failed";
-        record.Str("error", "decoded " + std::to_string(pcm.Frames()) + " frames, metadata says " +
-                                std::to_string(meta.duration_samples));
+        const std::string message = "decoded " + std::to_string(pcm.Frames()) +
+                                    " frames, metadata says " +
+                                    std::to_string(meta.duration_samples);
+        Fail(status, message);
+        record.Str("error", message);
       }
     }
 
@@ -1013,7 +1016,7 @@ public:
         if (failure.empty()) {
           record.Str("sdk_wav", wav_path);
         } else {
-          status = "failed";
+          Fail(status, failure);
           record.Str("error", failure);
         }
         out_name_ = name;
@@ -1035,8 +1038,9 @@ public:
     } else {
       ++tally_.failed;
     }
-    std::fprintf(stderr, "%-11s %s%s%s\n", status.c_str(), file.c_str(), error.empty() ? "" : "  ",
-                 error.c_str());
+    const std::string& detail = error.empty() ? detail_ : error;
+    std::fprintf(stderr, "%-11s %s%s%s\n", status.c_str(), file.c_str(), detail.empty() ? "" : "  ",
+                 detail.c_str());
   }
 
   const Tally& Totals() const {
@@ -1044,6 +1048,11 @@ public:
   }
 
 private:
+  void Fail(std::string& status, const std::string& message) {
+    status = "failed";
+    detail_ = message;
+  }
+
   std::string OutputName(const std::string& file) {
     const std::string stem = Utf8FromPath(PathFromUtf8(file).stem());
     std::string name = stem;
@@ -1068,7 +1077,7 @@ private:
       }
     }
     if (!reference_error_.empty()) {
-      status = "failed";
+      Fail(status, reference_error_);
       report.Str("error", reference_error_);
       return report;
     }
@@ -1110,7 +1119,7 @@ private:
       outcome.error = std::string("exception: ") + e.what();
     }
     if (!outcome.error.empty()) {
-      status = "failed";
+      Fail(status, outcome.error);
       report.Str("error", outcome.error);
       return report;
     }
@@ -1121,7 +1130,7 @@ private:
       if (failure.empty()) {
         record.Str("seeks_wav", seeks_path);
       } else {
-        status = "failed";
+        Fail(status, failure);
         record.Str("error", failure);
       }
     }
@@ -1133,6 +1142,7 @@ private:
   Tally tally_;
   std::set<std::string> used_names_;
   std::string out_name_;
+  std::string detail_;
   bool reference_loaded_ = false;
   AudioFileMetadata reference_meta_;
   Pcm reference_;
