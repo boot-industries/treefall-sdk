@@ -95,6 +95,16 @@ orpheus_add_gtest(audio_decoder_seam_test
     INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core
     LABELS "fast;unit")
 
+# AAC-LC in MP4/M4A: the first-party demuxer, gapless and seek arithmetic with a fake
+# packet decoder (every platform), and the operating-system decoder against the corpus.
+orpheus_add_gtest(audio_file_aac_test
+    LIBS orpheus_audio_io orpheus_session
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core ${CMAKE_SOURCE_DIR}/tests
+    LABELS "fast;unit")
+target_compile_definitions(audio_file_aac_test PRIVATE
+    ORPHEUS_AUDIO_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/audio")
+orpheus_enable_warnings(audio_file_aac_test)
+
 # Dummy driver tests
 orpheus_add_gtest(dummy_driver_test
     LIBS orpheus_audio_io orpheus_session

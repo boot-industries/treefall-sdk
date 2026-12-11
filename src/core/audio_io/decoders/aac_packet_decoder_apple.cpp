@@ -53,7 +53,53 @@ public:
   }
 
   SessionGraphError configure(const AacConfig& config, std::string& error_text) override {
+    config_ = config;
+    return createConverter(error_text);
+  }
+
+  /// AudioConverterReset leaves part of the decoder state behind (measured: the
+  /// first packet after a reset differs from a fresh decoder's), so a reset
+  /// makes a new converter.
+  void reset() noexcept override {
+    std::string unused;
+    createConverter(unused);
+  }
+
+  Result<size_t> decode(const uint8_t* packet, size_t size, float* out) override {
+    Result<size_t> result;
+    result.value = 0;
+    if (converter_ == nullptr) {
+      result.error = SessionGraphError::NotReady;
+      result.errorMessage = "AAC decoder not configured";
+      return result;
+    }
+    InputState state;
+    state.data = packet;
+    state.size = static_cast<UInt32>(size);
+    state.channels = channels_;
+
+    AudioBufferList output{};
+    output.mNumberBuffers = 1;
+    output.mBuffers[0].mNumberChannels = channels_;
+    output.mBuffers[0].mDataByteSize = kAacFramesPerPacket * channels_ * sizeof(float);
+    output.mBuffers[0].mData = out;
+
+    UInt32 frames = kAacFramesPerPacket;
+    const OSStatus status = AudioConverterFillComplexBuffer(converter_, supplyPacket, &state,
+                                                            &frames, &output, nullptr);
+    if (status != noErr && !(status == kNoMoreInput && frames > 0)) {
+      result.error = SessionGraphError::InternalError;
+      result.errorMessage = "AudioConverter decode failed (" + std::to_string(status) + ")";
+      return result;
+    }
+    result.value = frames;
+    return result;
+  }
+
+private:
+  SessionGraphError createConverter(std::string& error_text) {
     dispose();
+    const AacConfig& config = config_;
     AudioStreamBasicDescription input{};
     input.mSampleRate = static_cast<Float64>(config.sample_rate);
     input.mFormatID = kAudioFormatMPEG4AAC;
@@ -91,44 +137,6 @@ public:
     return SessionGraphError::OK;
   }
 
-  void reset() noexcept override {
-    if (converter_ != nullptr) {
-      AudioConverterReset(converter_);
-    }
-  }
-
-  Result<size_t> decode(const uint8_t* packet, size_t size, float* out) override {
-    Result<size_t> result;
-    result.value = 0;
-    if (converter_ == nullptr) {
-      result.error = SessionGraphError::NotReady;
-      result.errorMessage = "AAC decoder not configured";
-      return result;
-    }
-    InputState state;
-    state.data = packet;
-    state.size = static_cast<UInt32>(size);
-    state.channels = channels_;
-
-    AudioBufferList output{};
-    output.mNumberBuffers = 1;
-    output.mBuffers[0].mNumberChannels = channels_;
-    output.mBuffers[0].mDataByteSize = kAacFramesPerPacket * channels_ * sizeof(float);
-    output.mBuffers[0].mData = out;
-
-    UInt32 frames = kAacFramesPerPacket;
-    const OSStatus status =
-        AudioConverterFillComplexBuffer(converter_, supplyPacket, &state, &frames, &output, nullptr);
-    if (status != noErr && !(status == kNoMoreInput && frames > 0)) {
-      result.error = SessionGraphError::InternalError;
-      result.errorMessage = "AudioConverter decode failed (" + std::to_string(status) + ")";
-      return result;
-    }
-    result.value = frames;
-    return result;
-  }
-
-private:
   void dispose() noexcept {
     if (converter_ != nullptr) {
       AudioConverterDispose(converter_);
@@ -136,6 +144,7 @@ private:
     }
   }
 
+  AacConfig config_;
   AudioConverterRef converter_ = nullptr;
   UInt32 channels_ = 0;
 };
@@ -153,9 +162,9 @@ AudioDecoderAvailability probeApple() noexcept {
   reference.channels = 2;
   reference.audio_specific_config = {0x12, 0x10};
   // ES_Descriptor: ES_ID 0, DecoderConfig (MPEG-4 audio, 4 bytes ASC), SLConfig.
-  reference.es_descriptor = {0x03, 0x19, 0x00, 0x00, 0x00, 0x04, 0x11, 0x40, 0x15, 0x00,
-                             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                             0x05, 0x02, 0x12, 0x10, 0x06, 0x01, 0x02};
+  reference.es_descriptor = {0x03, 0x19, 0x00, 0x00, 0x00, 0x04, 0x11, 0x40, 0x15,
+                             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                             0x00, 0x00, 0x05, 0x02, 0x12, 0x10, 0x06, 0x01, 0x02};
   AppleAacPacketDecoder decoder;
   std::string unused;
   return decoder.configure(reference, unused) == SessionGraphError::OK
