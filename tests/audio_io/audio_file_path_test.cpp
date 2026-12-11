@@ -82,15 +82,6 @@ std::vector<Source> Sources(const fs::path& scratch) {
   return sources;
 }
 
-std::string Utf8(const fs::path& path) {
-  const std::u8string text = path.u8string();
-  std::string result;
-  result.reserve(text.size());
-  std::transform(text.begin(), text.end(), std::back_inserter(result),
-                 [](char8_t unit) { return static_cast<char>(unit); });
-  return result;
-}
-
 // Windows needs the extended-length prefix to create or write below MAX_PATH-deep paths; the
 // reader under test is given the plain path and must add it itself.
 fs::path ForFileSystem(const fs::path& path) {
@@ -108,8 +99,8 @@ protected:
 
   // Probe, open and read `path`, which holds a copy of `source`.
   void ExpectReadable(const Source& source, const fs::path& path) {
-    SCOPED_TRACE(source.name + " at " + Utf8(path));
-    const std::string utf8 = Utf8(path);
+    SCOPED_TRACE(source.name + " at " + Utf8Path(path));
+    const std::string utf8 = Utf8Path(path);
     const auto probe = probeAudioFile(utf8);
     ASSERT_TRUE(probe.isOk()) << probe.errorMessage;
     EXPECT_EQ(probe.value.format, source.format);
@@ -178,7 +169,7 @@ TEST_F(PathTest, ComposedAndDecomposedSpellingsOpenTheSameFile) {
 
 TEST_F(PathTest, InvalidUtf8AndMissingPathsFailWithTheOpenError) {
   const std::string invalid = (dir.path() / "caf").string() + "\xc3\x28.wav";
-  const std::string missing = Utf8(dir.path() / fs::path(u8"\u043d\u0435\u0442.wav"));
+  const std::string missing = Utf8Path(dir.path() / fs::path(u8"\u043d\u0435\u0442.wav"));
   for (const std::string& path : {invalid, missing}) {
     SCOPED_TRACE(path);
     const auto opened = createAudioFileReader()->open(path);

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "utf8_path.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -61,13 +63,13 @@ inline void PutHeader(std::vector<std::uint8_t>& out, std::uint16_t format_tag,
 inline void Flush(const std::filesystem::path& path, const std::vector<std::uint8_t>& bytes) {
   std::ofstream file(path, std::ios::binary);
   if (!file) {
-    throw std::runtime_error("Unable to open WAV for writing: " + path.string());
+    throw std::runtime_error("Unable to open WAV for writing: " + Utf8Path(path));
   }
   file.write(reinterpret_cast<const char*>(bytes.data()),
              static_cast<std::streamsize>(bytes.size()));
   file.close();
   if (!file) {
-    throw std::runtime_error("Unable to write WAV: " + path.string());
+    throw std::runtime_error("Unable to write WAV: " + Utf8Path(path));
   }
 }
 
@@ -97,7 +99,7 @@ std::string WritePcm16Wav(const std::filesystem::path& path, std::uint32_t sampl
     }
   }
   wav_write_detail::Flush(path, bytes);
-  return path.string();
+  return Utf8Path(path);
 }
 
 // IEEE float32 WAV (format tag 3); sample_at returns float, stored verbatim.
@@ -118,7 +120,7 @@ std::string WriteFloat32Wav(const std::filesystem::path& path, std::uint32_t sam
     }
   }
   wav_write_detail::Flush(path, bytes);
-  return path.string();
+  return Utf8Path(path);
 }
 
 inline std::string WriteSilentPcm16Wav(const std::filesystem::path& path, std::uint32_t sample_rate,
@@ -448,7 +450,7 @@ std::string WriteWav(const std::filesystem::path& path, WavSampleFormat format,
                      SampleAt&& sample_at, const WavOptions& options = {}) {
   wav_write_detail::Flush(path, MakeWavBytes(format, sample_rate, channels, frames,
                                              std::forward<SampleAt>(sample_at), options));
-  return path.string();
+  return Utf8Path(path);
 }
 
 // Unsigned 8-bit: integral sample_at is the stored byte (0..255, 128 is silence).

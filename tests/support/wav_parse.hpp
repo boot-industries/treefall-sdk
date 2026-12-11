@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "utf8_path.hpp"
+
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -21,20 +23,20 @@ struct ParsedWav {
 inline ParsedWav ReadWav(const std::filesystem::path& path) {
   std::ifstream stream(path, std::ios::binary);
   if (!stream) {
-    throw std::runtime_error("Unable to open WAV: " + path.string());
+    throw std::runtime_error("Unable to open WAV: " + Utf8Path(path));
   }
 
   auto ReadBytes = [&](char* buffer, std::size_t count) {
     stream.read(buffer, static_cast<std::streamsize>(count));
     if (!stream) {
-      throw std::runtime_error("Failed to read WAV: " + path.string());
+      throw std::runtime_error("Failed to read WAV: " + Utf8Path(path));
     }
   };
 
   char riff[4];
   ReadBytes(riff, sizeof(riff));
   if (std::string(riff, sizeof(riff)) != "RIFF") {
-    throw std::runtime_error("Not a RIFF WAV file: " + path.string());
+    throw std::runtime_error("Not a RIFF WAV file: " + Utf8Path(path));
   }
 
   std::uint32_t riff_size = 0;
@@ -44,7 +46,7 @@ inline ParsedWav ReadWav(const std::filesystem::path& path) {
   char wave[4];
   ReadBytes(wave, sizeof(wave));
   if (std::string(wave, sizeof(wave)) != "WAVE") {
-    throw std::runtime_error("Invalid WAV header: " + path.string());
+    throw std::runtime_error("Invalid WAV header: " + Utf8Path(path));
   }
 
   ParsedWav result;
@@ -54,7 +56,7 @@ inline ParsedWav ReadWav(const std::filesystem::path& path) {
   while (!have_fmt || !have_data) {
     char chunk_id[4];
     if (!stream.read(chunk_id, sizeof(chunk_id))) {
-      throw std::runtime_error("Unexpected EOF in WAV: " + path.string());
+      throw std::runtime_error("Unexpected EOF in WAV: " + Utf8Path(path));
     }
     std::uint32_t chunk_size = 0;
     ReadBytes(reinterpret_cast<char*>(&chunk_size), sizeof(chunk_size));

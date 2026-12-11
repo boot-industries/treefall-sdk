@@ -259,7 +259,7 @@ std::string WriteAiff(const std::filesystem::path& path, AiffFormat format,
                       SampleAt&& sample_at, const AiffOptions& options = {}) {
   wav_write_detail::Flush(path, MakeAiffBytes(format, sample_rate, channels, frames,
                                               std::forward<SampleAt>(sample_at), options));
-  return path.string();
+  return Utf8Path(path);
 }
 
 } // namespace orpheus::tests::support

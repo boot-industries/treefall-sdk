@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "utf8_path.hpp"
+
 // Access to the committed audio fixtures under tests/fixtures/audio/.
 //
 // Binary fixtures are committed as base64 text (<name>.b64) and a MANIFEST.json that records,
@@ -35,7 +37,7 @@ namespace orpheus::tests::support {
 inline std::vector<std::uint8_t> ReadFileBytes(const std::filesystem::path& path) {
   std::ifstream file(path, std::ios::binary);
   if (!file) {
-    throw std::runtime_error("Unable to open for reading: " + path.string());
+    throw std::runtime_error("Unable to open for reading: " + Utf8Path(path));
   }
   return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(file)),
                                    std::istreambuf_iterator<char>());
@@ -45,13 +47,13 @@ inline void WriteFileBytes(const std::filesystem::path& path,
                            const std::vector<std::uint8_t>& bytes) {
   std::ofstream file(path, std::ios::binary);
   if (!file) {
-    throw std::runtime_error("Unable to open for writing: " + path.string());
+    throw std::runtime_error("Unable to open for writing: " + Utf8Path(path));
   }
   file.write(reinterpret_cast<const char*>(bytes.data()),
              static_cast<std::streamsize>(bytes.size()));
   file.close();
   if (!file) {
-    throw std::runtime_error("Unable to write: " + path.string());
+    throw std::runtime_error("Unable to write: " + Utf8Path(path));
   }
 }
 
@@ -109,7 +111,7 @@ inline std::filesystem::path MaterializeAudioFixture(const std::string& name,
   const std::filesystem::path source = AudioFixtureDirectory() / (name + ".b64");
   std::ifstream file(source, std::ios::binary);
   if (!file) {
-    throw std::runtime_error("Unable to open fixture: " + source.string());
+    throw std::runtime_error("Unable to open fixture: " + Utf8Path(source));
   }
   const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
   const std::filesystem::path target = dir / name;
@@ -408,7 +410,7 @@ inline const std::vector<AudioFixtureEntry>& AudioFixtureManifest() {
     std::ifstream file(AudioFixtureDirectory() / "MANIFEST.json", std::ios::binary);
     if (!file) {
       throw std::runtime_error("Unable to open MANIFEST.json in " +
-                               AudioFixtureDirectory().string());
+                               Utf8Path(AudioFixtureDirectory()));
     }
     const std::string text((std::istreambuf_iterator<char>(file)),
                            std::istreambuf_iterator<char>());
