@@ -135,41 +135,4 @@ SessionGraphError preflightAudioFileWrite(const AudioFileWriterConfig& config) n
   return SessionGraphError::NotReady;
 #endif
 }
-
-Result<AudioFileMetadata> probeAudioFile(const std::string& path) {
-  Result<AudioFileMetadata> result{};
-  if (path.empty()) {
-    result.error = SessionGraphError::InvalidParameter;
-    result.errorMessage = "Audio file path must not be empty";
-    return result;
-  }
-#if defined(ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)
-  SF_INFO info{};
-  SNDFILE* file = sf_open(path.c_str(), SFM_READ, &info);
-  if (!file) {
-    result.error = SessionGraphError::InternalError;
-    result.errorMessage = "Failed to open audio file: " + std::string(sf_strerror(nullptr));
-    return result;
-  }
-  // No decoded sample buffers or media hashing: release the header handle before metadata strings.
-  const int closeResult = sf_close(file);
-  if (info.frames <= 0 || info.samplerate <= 0 || info.channels <= 0 ||
-      info.channels > UINT16_MAX) {
-    result.error = SessionGraphError::InvalidParameter;
-    result.errorMessage = "Invalid audio file format";
-    return result;
-  }
-  if (closeResult != 0) {
-    result.error = SessionGraphError::InternalError;
-    result.errorMessage = "Failed to close audio file after probing";
-    return result;
-  }
-  result.value = audioFileMetadataFromSndfile(info);
-  result.error = SessionGraphError::OK;
-#else
-  result.error = SessionGraphError::NotReady;
-  result.errorMessage = "Audio file provider is unavailable";
-#endif
-  return result;
-}
 } // namespace orpheus

@@ -87,6 +87,14 @@ if(NOT ORPHEUS_SNDFILE_PROVIDER_RESOLVED STREQUAL "None")
         INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core)
 endif()
 
+# R19: a format added through the internal decoder seam reaches every reader
+# consumer (front end, probe, resampler, waveform, prepared and streaming
+# sources) with no format-specific code.
+orpheus_add_gtest(audio_decoder_seam_test
+    LIBS orpheus_transport orpheus_audio_io orpheus_session
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core
+    LABELS "fast;unit")
+
 # Dummy driver tests
 orpheus_add_gtest(dummy_driver_test
     LIBS orpheus_audio_io orpheus_session

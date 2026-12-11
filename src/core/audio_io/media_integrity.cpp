@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include <orpheus/media_integrity.h>
 
+#include "decoders/audio_file_stream.h"
+
 #include <array>
 #include <cctype>
 #include <filesystem>
-#include <fstream>
 #include <system_error>
 
 #if defined(__APPLE__)
@@ -142,14 +143,16 @@ private:
 
 FileHashResult sha256File(const std::string& filePath) noexcept {
   try {
-    std::ifstream file(filePath, std::ios::binary);
-    if (!file.is_open()) {
-      std::error_code error;
-      const bool exists = std::filesystem::exists(filePath, error);
-      return {exists ? FileHashStatus::ReadError : FileHashStatus::NotFound,
-              {},
-              0,
-              exists ? "Unable to open media for hashing" : "Media file not found"};
+    // UTF-8 path, opened through wide-character calls on Windows (long paths too).
+    audio_io::AudioFileStream file;
+    switch (file.open(filePath)) {
+    case audio_io::FileOpenStatus::OK:
+      break;
+    case audio_io::FileOpenStatus::NotFound:
+    case audio_io::FileOpenStatus::InvalidPath:
+      return {FileHashStatus::NotFound, {}, 0, "Media file not found"};
+    case audio_io::FileOpenStatus::OpenError:
+      return {FileHashStatus::ReadError, {}, 0, "Unable to open media for hashing"};
     }
 
     Sha256Provider provider;
@@ -159,21 +162,18 @@ FileHashResult sha256File(const std::string& filePath) noexcept {
 
     std::array<char, kReadBufferBytes> buffer{};
     uint64_t bytesRead = 0;
-    while (file) {
-      file.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-      const std::streamsize count = file.gcount();
-      if (count > 0) {
-        if (!provider.update(reinterpret_cast<const unsigned char*>(buffer.data()),
-                             static_cast<size_t>(count))) {
-          return {FileHashStatus::ProviderError,
-                  {},
-                  bytesRead,
-                  "SHA-256 provider rejected media bytes"};
-        }
-        bytesRead += static_cast<uint64_t>(count);
+    for (;;) {
+      const size_t count = file.read(buffer.data(), buffer.size());
+      if (count == 0) {
+        break;
       }
+      if (!provider.update(reinterpret_cast<const unsigned char*>(buffer.data()), count)) {
+        return {
+            FileHashStatus::ProviderError, {}, bytesRead, "SHA-256 provider rejected media bytes"};
+      }
+      bytesRead += static_cast<uint64_t>(count);
     }
-    if (!file.eof()) {
+    if (file.hadReadError()) {
       return {FileHashStatus::ReadError, {}, bytesRead, "Failed while reading media"};
     }
 

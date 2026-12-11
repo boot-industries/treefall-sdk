@@ -10,25 +10,33 @@
 
 namespace orpheus {
 
-/// Audio file format types
+/// Audio file format types. Values are stable; new formats are appended.
 enum class AudioFileFormat : uint8_t {
   Unknown = 0,
   WAV = 1,
   AIFF = 2,
   FLAC = 3,
-  MP3 = 4, // Future
-  OGG = 5  // Future
+  MP3 = 4, ///< MPEG-1, MPEG-2 and MPEG-2.5 Layer III
+  OGG = 5, ///< Recognised, not decoded
+  AAC = 6  ///< AAC-LC in an MP4 or M4A container
 };
 
-/// Audio file metadata
+/// Audio file metadata. Fields after `file_hash_sha256` were appended in 0.9.7
+/// and have default member initialisers, so aggregate initialisation written
+/// against earlier headers still compiles.
 struct AudioFileMetadata {
   AudioFileFormat format;       ///< File format type
-  uint32_t sample_rate;         ///< Sample rate in Hz (e.g., 48000)
+  uint32_t sample_rate;         ///< Sample rate in Hz of the PCM the reader returns
   uint16_t num_channels;        ///< Number of audio channels (1=mono, 2=stereo, etc.)
-  int64_t duration_samples;     ///< Total duration in sample frames
+  int64_t duration_samples;     ///< Frames the reader returns (after any gapless trim)
   uint16_t bit_depth;           ///< Represented bit depth (16, 24, 32), or 0 for other subtypes
-  std::string codec;            ///< Codec name (e.g., "PCM", "FLAC")
+  std::string codec;            ///< Codec name (e.g. "PCM_16", "FLOAT", "MP3", "AAC")
   std::string file_hash_sha256; ///< SHA-256 on reader open; empty for header-only probeAudioFile
+  bool is_lossy = false;        ///< True for MP3 and AAC sources
+  uint32_t bit_rate_bps = 0;    ///< Bit rate the file states, or 0 when it states none
+  uint32_t leading_trim_frames = 0;  ///< Frames removed before frame 0 (encoder and decoder delay)
+  uint32_t trailing_trim_frames = 0; ///< Frames removed after the last frame (encoder padding)
+  bool gapless_info_present = false; ///< True when the trims come from the file, not a default
 
   /// Derived: Duration in seconds
   double durationSeconds() const {
@@ -149,7 +157,9 @@ public:
 
 /// Create an audio file reader instance
 ///
-/// Uses libsndfile for decoding (supports WAV, AIFF, FLAC).
+/// The reader selects a decoder from the file's content, not its extension.
+/// It never returns null; whether a format decodes on this system is reported
+/// by `queryAudioFileDecoder()` (audio_file_capabilities.h) and by `open()`.
 ///
 /// @return Unique pointer to audio file reader
 ORPHEUS_API std::unique_ptr<IAudioFileReader> createAudioFileReader();

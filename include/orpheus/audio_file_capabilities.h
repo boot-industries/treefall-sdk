@@ -25,10 +25,24 @@ struct AudioFileCapabilities {
 };
 
 /// Return codec policy and provider availability without allocating or probing.
-/// Rows describe SDK policy, independently of provider availability. Only WAV,
-/// AIFF and FLAC have documented decoding coverage; the backend may decode
-/// other files successfully. Use probeAudioFile for actual-file acceptance.
+/// Rows describe SDK policy, independently of what this system can decode: WAV,
+/// AIFF, FLAC, MP3 and AAC have documented decoding coverage. Whether a decoder
+/// works on this machine is `queryAudioFileDecoder`; actual-file acceptance is
+/// `probeAudioFile`.
 ORPHEUS_API AudioFileCapabilities getAudioFileCapabilities() noexcept;
+
+/// Whether a format's decoder works in this build on this system.
+enum class AudioDecoderAvailability : uint8_t {
+  Available = 0,               ///< Files of this format decode here
+  UnavailableOnThisSystem = 1, ///< Built, but the operating-system decoder is missing
+  NotBuilt = 2                 ///< This build does not decode the format
+};
+
+/// Runtime decoder query for control threads (not the audio thread). The first
+/// call for an operating-system decoder (AAC) may probe the system; the answer
+/// is cached for the life of the process. No file is opened.
+ORPHEUS_API AudioDecoderAvailability queryAudioFileDecoder(AudioFileFormat format) noexcept;
+
 /// Validate a proposed writer tuple before creating a writer or destination.
 /// No file I/O, media-object allocation, or fixed sample-rate menu. Positive
 /// rates up to INT_MAX and positive channel counts are checked as an exact
@@ -42,10 +56,14 @@ ORPHEUS_API AudioFileCapabilities getAudioFileCapabilities() noexcept;
 ORPHEUS_API SessionGraphError preflightAudioFileWrite(const AudioFileWriterConfig& config) noexcept;
 /// Background/control-only header probe; does not decode, hash, or create media.
 /// Successful metadata has an empty file_hash_sha256; unknown bit depth is zero.
-/// This probe opens/closes a file and may allocate backend header state; it is
-/// not allocation-free or realtime-safe. Empty path -> InvalidParameter;
-/// absent provider -> NotReady; unreadable/missing/corrupt input -> InternalError
-/// with a backend explanation; invalid header fields -> InvalidParameter.
+/// This probe opens/closes a file and may allocate header state; it is not
+/// allocation-free or realtime-safe. It reports the same `duration_samples`,
+/// `sample_rate` and `num_channels` as `IAudioFileReader::open`, and works for a
+/// format whose decoder is unavailable on this system when its container can be
+/// parsed. Empty path -> InvalidParameter; unreadable/missing/corrupt input or
+/// unrecognised content -> InternalError ("Failed to open audio file: ...");
+/// recognised content the SDK does not decode -> NotSupported; invalid header
+/// fields -> InvalidParameter.
 ORPHEUS_API Result<AudioFileMetadata> probeAudioFile(const std::string& file_path);
 
 } // namespace orpheus

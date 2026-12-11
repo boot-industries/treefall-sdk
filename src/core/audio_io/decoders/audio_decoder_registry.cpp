@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: MIT
+#include "audio_decoder.h"
+
+#include <atomic>
+
+namespace orpheus::audio_io {
+
+#if defined(ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)
+std::unique_ptr<IAudioDecoder> createSndfileDecoder();
+#endif
+
+namespace {
+
+std::atomic<const AudioDecoderEntry*> g_override{nullptr};
+
+AudioDecoderAvailability alwaysAvailable() noexcept {
+  return AudioDecoderAvailability::Available;
+}
+
+#if defined(ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)
+bool sniffAnything(const uint8_t*, size_t) noexcept {
+  return true;
+}
+#endif
+
+constexpr AudioDecoderEntry kEntries[] = {
+#if defined(ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)
+    {AudioFileFormat::Unknown, "libsndfile", sniffAnything, createSndfileDecoder, alwaysAvailable},
+#endif
+    // Sentinel that matches nothing, so the table is never empty.
+    {AudioFileFormat::Unknown, "none", [](const uint8_t*, size_t) noexcept { return false; },
+     nullptr, alwaysAvailable},
+};
+
+} // namespace
+
+std::span<const AudioDecoderEntry> builtInAudioDecoders() noexcept {
+  return kEntries;
+}
+
+const AudioDecoderEntry* findAudioDecoder(const uint8_t* head, size_t size) noexcept {
+  const AudioDecoderEntry* test_entry = g_override.load(std::memory_order_acquire);
+  if (test_entry != nullptr && test_entry->sniff(head, size)) {
+    return test_entry;
+  }
+  for (const AudioDecoderEntry& entry : kEntries) {
+    if (entry.sniff(head, size)) {
+      return &entry;
+    }
+  }
+  return nullptr;
+}
+
+void setAudioDecoderOverrideForTesting(const AudioDecoderEntry* entry) noexcept {
+  g_override.store(entry, std::memory_order_release);
+}
+
+uint64_t id3v2TagsSize(AudioFileStream& stream) noexcept {
+  constexpr int kMaxTags = 16;
+  uint64_t offset = 0;
+  for (int tag = 0; tag < kMaxTags; ++tag) {
+    uint8_t header[10] = {};
+    if (stream.readAt(offset, header, sizeof(header)) != sizeof(header)) {
+      break;
+    }
+    const bool valid = header[0] == 'I' && header[1] == 'D' && header[2] == '3' &&
+                       header[3] != 0xFF && header[4] != 0xFF && header[6] < 0x80 &&
+                       header[7] < 0x80 && header[8] < 0x80 && header[9] < 0x80;
+    if (!valid) {
+      break;
+    }
+    uint64_t size = (static_cast<uint64_t>(header[6]) << 21) |
+                    (static_cast<uint64_t>(header[7]) << 14) |
+                    (static_cast<uint64_t>(header[8]) << 7) | static_cast<uint64_t>(header[9]);
+    size += 10;
+    if (header[3] >= 4 && (header[5] & 0x10) != 0) {
+      size += 10; // footer
+    }
+    offset += size;
+    if (offset >= stream.size()) {
+      return stream.size();
+    }
+  }
+  return offset;
+}
+
+} // namespace orpheus::audio_io
+
+namespace orpheus {
+
+AudioDecoderAvailability queryAudioFileDecoder(AudioFileFormat format) noexcept {
+  for (const audio_io::AudioDecoderEntry& entry : audio_io::builtInAudioDecoders()) {
+    if (entry.format == format && entry.create != nullptr) {
+      return entry.availability();
+    }
+  }
+  return AudioDecoderAvailability::NotBuilt;
+}
+
+} // namespace orpheus

@@ -85,23 +85,38 @@ list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES audio_analysis.cpp)
 # R2: versioned media fingerprints and deterministic resolution.
 list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES media_integrity.cpp)
 
+# Audio file reading: one reader front end over the internal decoder seam
+# (decoders/audio_decoder.h). Always built.
+list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES
+    decoders/audio_file_stream.cpp
+    decoders/audio_decoder_registry.cpp
+    decoding_audio_file_reader.cpp
+    resampling_audio_file_reader.cpp
+    waveform_processor.cpp)
+
 if(NOT ORPHEUS_SNDFILE_PROVIDER_RESOLVED STREQUAL "None")
-    list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES audio_file_reader_libsndfile.cpp)
+    list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES decoders/sndfile_decoder.cpp)
     list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES audio_file_writer_libsndfile.cpp) # ORP134 G5 / FTR007
-    list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES resampling_audio_file_reader.cpp)
-    list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES waveform_processor.cpp)
     message(STATUS "✓ libsndfile FOUND - audio file reading/writing enabled (with waveform processing)")
 else()
-    # Provide stub implementations when libsndfile is not available
-    # This ensures the factory symbols exist for linking
-    list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES create_audio_file_reader_stub.cpp)
+    # The writer factory symbol must exist for linking.
     list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES create_audio_file_writer_stub.cpp)
     message(STATUS "✗ libsndfile NOT FOUND - using stub implementation (audio file I/O disabled)")
 endif()
 
+# Vendored dr_libs (third_party/dr_libs, MIT-0): one implementation unit in its
+# own object library, so the SDK's warning flags stay on for first-party code
+# and off for the unmodified upstream text. Sanitizers stay on.
+set(ORPHEUS_DR_LIBS_DIR ${ORPHEUS_ROOT_SOURCE_DIR}/third_party/dr_libs)
+add_library(orpheus_dr_libs_objects OBJECT decoders/dr_libs_impl.cpp)
+target_compile_features(orpheus_dr_libs_objects PRIVATE cxx_std_20)
+target_include_directories(orpheus_dr_libs_objects SYSTEM PRIVATE ${ORPHEUS_DR_LIBS_DIR})
+set_target_properties(orpheus_dr_libs_objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 add_library(orpheus_audio_utils STATIC
     ${ORPHEUS_AUDIO_UTILS_SOURCES}
     $<TARGET_OBJECTS:orpheus_channel_format_objects>
+    $<TARGET_OBJECTS:orpheus_dr_libs_objects>
 )
 
 target_compile_features(orpheus_audio_utils PUBLIC cxx_std_20)
@@ -113,6 +128,7 @@ target_include_directories(orpheus_audio_utils
     PRIVATE
         ${ORPHEUS_ROOT_SOURCE_DIR}/src/core
 )
+target_include_directories(orpheus_audio_utils SYSTEM PRIVATE ${ORPHEUS_DR_LIBS_DIR})
 if(NOT ORPHEUS_SNDFILE_PROVIDER_RESOLVED STREQUAL "None")
     target_compile_definitions(orpheus_audio_utils PRIVATE
         ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)
@@ -166,3 +182,4 @@ orpheus_enable_warnings(orpheus_audio_utils)
 orpheus_enable_warnings(orpheus_audio_io)
 orpheus_enable_sanitizers(orpheus_audio_utils)
 orpheus_enable_sanitizers(orpheus_audio_io)
+orpheus_enable_sanitizers(orpheus_dr_libs_objects)
