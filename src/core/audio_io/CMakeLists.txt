@@ -108,6 +108,12 @@ else()
     list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES decoders/aac_packet_decoder_none.cpp)
 endif()
 
+# MP3 decoder: frame layout and tags (first-party) and the Layer III decoder
+# over the vendored core.
+list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES
+    decoders/mp3_format.cpp
+    decoders/mp3_decoder.cpp)
+
 if(NOT ORPHEUS_SNDFILE_PROVIDER_RESOLVED STREQUAL "None")
     list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES decoders/sndfile_decoder.cpp)
 endif()
