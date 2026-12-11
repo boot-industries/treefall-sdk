@@ -90,6 +90,8 @@ list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES media_integrity.cpp)
 list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES
     decoders/audio_file_stream.cpp
     decoders/audio_decoder_registry.cpp
+    decoders/mp4_demuxer.cpp
+    decoders/aac_decoder.cpp
     decoding_audio_file_reader.cpp
     resampling_audio_file_reader.cpp
     waveform_processor.cpp)
@@ -97,6 +99,14 @@ list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES
 # First-party WAV/AIFF/FLAC writer (no third-party dependency). Always built, so
 # createAudioFileWriter() never returns null.
 list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES audio_file_writer.cpp flac_encoder.cpp)
+
+# AAC packets-to-PCM: AudioToolbox on Apple; no operating-system decoder elsewhere
+# (the Windows Media Foundation decoder replaces the stub for WIN32 when added).
+if(APPLE)
+    list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES decoders/aac_packet_decoder_apple.cpp)
+else()
+    list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES decoders/aac_packet_decoder_none.cpp)
+endif()
 
 if(NOT ORPHEUS_SNDFILE_PROVIDER_RESOLVED STREQUAL "None")
     list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES decoders/sndfile_decoder.cpp)
@@ -138,7 +148,11 @@ endif()
 
 if(WIN32)
     target_link_libraries(orpheus_audio_utils PUBLIC bcrypt)
-elseif(NOT APPLE)
+elseif(APPLE)
+    target_link_libraries(orpheus_audio_utils PUBLIC
+        "-framework AudioToolbox"
+        "-framework CoreFoundation")
+else()
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     target_link_libraries(orpheus_audio_utils PUBLIC OpenSSL::Crypto)
 endif()
