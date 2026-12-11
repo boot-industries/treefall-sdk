@@ -241,6 +241,9 @@ bool AudioFileStream::seek(int64_t offset, Origin origin) noexcept {
     anchor = static_cast<int64_t>(size());
     break;
   }
+  if (offset > 0 && anchor > std::numeric_limits<int64_t>::max() - offset) {
+    return false;
+  }
   const int64_t target = anchor + offset;
   if (target < 0) {
     return false;

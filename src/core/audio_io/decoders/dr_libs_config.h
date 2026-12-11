@@ -27,6 +27,9 @@ void drLibsFree(void* block) noexcept;
 #define DR_MP3_ONLY_MP3
 // drmp3dec_decode_frame writes float PCM.
 #define DR_MP3_FLOAT_OUTPUT
+// dr_wav caps the sample rate at 384 kHz by default; the reader has always
+// accepted any positive 32-bit rate (176.4 kHz and 768 kHz files exist).
+#define DRWAV_MAX_SAMPLE_RATE 0x7FFFFFFF
 
 #define DRWAV_MALLOC(sz) ::orpheus::audio_io::drLibsMalloc(sz)
 #define DRWAV_REALLOC(p, sz) ::orpheus::audio_io::drLibsRealloc((p), (sz))

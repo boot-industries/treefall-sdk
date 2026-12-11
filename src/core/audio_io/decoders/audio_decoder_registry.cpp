@@ -1,14 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "audio_decoder.h"
+#include "lossless_decoders.h"
 
 #include <atomic>
 
 namespace orpheus::audio_io {
-
-#if defined(ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)
-std::unique_ptr<IAudioDecoder> createSndfileDecoder();
-#endif
-
 namespace {
 
 std::atomic<const AudioDecoderEntry*> g_override{nullptr};
@@ -17,16 +13,16 @@ AudioDecoderAvailability alwaysAvailable() noexcept {
   return AudioDecoderAvailability::Available;
 }
 
-#if defined(ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)
-bool sniffAnything(const uint8_t*, size_t) noexcept {
-  return true;
-}
-#endif
-
 constexpr AudioDecoderEntry kEntries[] = {
-#if defined(ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)
-    {AudioFileFormat::Unknown, "libsndfile", sniffAnything, createSndfileDecoder, alwaysAvailable},
-#endif
+    {AudioFileFormat::WAV, "WAV", sniffWav, createWavAiffDecoder, alwaysAvailable},
+    {AudioFileFormat::AIFF, "AIFF", sniffAiff, createWavAiffDecoder, alwaysAvailable},
+    {AudioFileFormat::FLAC, "FLAC", sniffFlac, createFlacDecoder, alwaysAvailable},
+    // Recognised and refused (NotSupported).
+    {AudioFileFormat::WAV, "RIFX", sniffRifx, nullptr, alwaysAvailable},
+    {AudioFileFormat::WAV, "Wave64", sniffWave64, nullptr, alwaysAvailable},
+    {AudioFileFormat::Unknown, "Sun AU", sniffSunAu, nullptr, alwaysAvailable},
+    {AudioFileFormat::Unknown, "CAF", sniffCaf, nullptr, alwaysAvailable},
+    {AudioFileFormat::OGG, "Ogg", sniffOgg, nullptr, alwaysAvailable},
     // Sentinel that matches nothing, so the table is never empty.
     {AudioFileFormat::Unknown, "none", [](const uint8_t*, size_t) noexcept { return false; },
      nullptr, alwaysAvailable},

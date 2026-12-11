@@ -90,18 +90,21 @@ list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES media_integrity.cpp)
 list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES
     decoders/audio_file_stream.cpp
     decoders/audio_decoder_registry.cpp
+    decoders/wav_aiff_decoder.cpp
+    decoders/flac_decoder.cpp
+    decoders/refused_audio_formats.cpp
     decoding_audio_file_reader.cpp
     resampling_audio_file_reader.cpp
     waveform_processor.cpp)
 
+# libsndfile now serves the writer only; reading never uses it.
 if(NOT ORPHEUS_SNDFILE_PROVIDER_RESOLVED STREQUAL "None")
-    list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES decoders/sndfile_decoder.cpp)
     list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES audio_file_writer_libsndfile.cpp) # ORP134 G5 / FTR007
-    message(STATUS "✓ libsndfile FOUND - audio file reading/writing enabled (with waveform processing)")
+    message(STATUS "✓ libsndfile FOUND - audio file writing enabled; reading is built in")
 else()
     # The writer factory symbol must exist for linking.
     list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES create_audio_file_writer_stub.cpp)
-    message(STATUS "✗ libsndfile NOT FOUND - using stub implementation (audio file I/O disabled)")
+    message(STATUS "✗ libsndfile NOT FOUND - no audio file writer (reading is built in)")
 endif()
 
 # Vendored dr_libs (third_party/dr_libs, MIT-0): one implementation unit in its
