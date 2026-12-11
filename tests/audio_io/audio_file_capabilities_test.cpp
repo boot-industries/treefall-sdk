@@ -6,8 +6,10 @@
 #include "../support/unique_temp_dir.hpp"
 
 #include <array>
+#include <climits>
 #include <filesystem>
 #include <fstream>
+#include <string>
 
 namespace {
 using namespace orpheus;
@@ -45,16 +47,13 @@ TEST_F(AudioFileCapabilitiesTest, RegistrySeparatesPolicyFromProviderAvailabilit
       EXPECT_TRUE(codec.write_sample_formats.empty());
     }
   }
-  AudioFileWriterConfig valid{AudioFileFormat::WAV, 48000, 2, AudioSampleFormat::Int16};
+  const AudioFileWriterConfig valid{AudioFileFormat::WAV, 48000, 2, AudioSampleFormat::Int16};
+  EXPECT_EQ(preflightAudioFileWrite(valid), SessionGraphError::OK)
+      << "the writer is first-party, so preflight answers the same on every build";
 #if defined(ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)
   EXPECT_TRUE(capabilities.file_io_available);
-  EXPECT_EQ(preflightAudioFileWrite(valid), SessionGraphError::OK);
 #else
   EXPECT_FALSE(capabilities.file_io_available);
-  EXPECT_EQ(preflightAudioFileWrite(valid), SessionGraphError::NotReady);
-  valid.format = AudioFileFormat::FLAC;
-  valid.sample_rate = 655351;
-  EXPECT_EQ(preflightAudioFileWrite(valid), SessionGraphError::NotReady);
   EXPECT_EQ(probeAudioFile((directory / "missing.wav").string()).error,
             SessionGraphError::NotReady);
 #endif
@@ -65,8 +64,7 @@ TEST_F(AudioFileCapabilitiesTest, RefusedConfigurationsNeverCreateDestination) {
   const auto destination = directory / "refused.wav";
   const auto check = [&](AudioFileWriterConfig config, SessionGraphError expected) {
     EXPECT_EQ(preflightAudioFileWrite(config), expected);
-    if (writer)
-      EXPECT_EQ(writer->open(destination.string(), config), expected);
+    EXPECT_EQ(writer->open(destination.string(), config), expected);
     EXPECT_FALSE(std::filesystem::exists(destination));
   };
   AudioFileWriterConfig config{AudioFileFormat::MP3, 0, 2, AudioSampleFormat::Int16};
@@ -87,16 +85,82 @@ TEST_F(AudioFileCapabilitiesTest, RefusedConfigurationsNeverCreateDestination) {
   config.format = AudioFileFormat::FLAC;
   config.sample_format = AudioSampleFormat::Float32;
   check(config, SessionGraphError::InvalidParameter);
+  // Container precedes encoding, encoding precedes the channel/rate limits.
+  config.format = AudioFileFormat::FLAC;
+  config.num_channels = 9;
+  config.sample_rate = 655351;
+  check(config, SessionGraphError::InvalidParameter);
+  config.format = AudioFileFormat::MP3;
+  config.sample_format = static_cast<AudioSampleFormat>(255);
+  check(config, SessionGraphError::NotSupported);
+}
+
+TEST_F(AudioFileCapabilitiesTest, PreflightFollowsTheWriterLimits) {
+  // The tuples libsndfile's format check accepted (WAV and AIFF up to 1024
+  // channels, FLAC up to 8) with the 655350 Hz FLAC rate rule on top.
+  constexpr auto Int16 = AudioSampleFormat::Int16;
+  constexpr auto Int24 = AudioSampleFormat::Int24;
+  constexpr auto Float32 = AudioSampleFormat::Float32;
+  constexpr auto WAV = AudioFileFormat::WAV;
+  constexpr auto AIFF = AudioFileFormat::AIFF;
+  constexpr auto FLAC = AudioFileFormat::FLAC;
+  constexpr auto kOk = SessionGraphError::OK;
+  constexpr auto kRefused = SessionGraphError::InvalidParameter;
+  struct Row {
+    AudioFileFormat format;
+    AudioSampleFormat sample_format;
+    uint16_t channels;
+    uint32_t rate;
+    SessionGraphError expected;
+  };
+  const Row rows[] = {
+      {WAV, Int16, 1, 1, kOk},
+      {WAV, Int24, 2, 8000, kOk},
+      {WAV, Float32, 8, 655350, kOk},
+      {WAV, Float32, 9, 655351, kOk},
+      {WAV, Int16, 255, 1000000, kOk},
+      {WAV, Int24, 256, INT_MAX, kOk},
+      {WAV, Int16, 1024, INT_MAX, kOk},
+      {WAV, Int16, 1025, 48000, kRefused},
+      {WAV, Float32, 65535, 48000, kRefused},
+      {AIFF, Int16, 1, 1, kOk},
+      {AIFF, Int24, 9, 8000, kOk},
+      {AIFF, Float32, 1024, 655351, kOk},
+      {AIFF, Float32, 1025, 48000, kRefused},
+      {AIFF, Int16, 65535, INT_MAX, kRefused},
+      {FLAC, Int16, 1, 1, kOk},
+      {FLAC, Int24, 8, 655350, kOk},
+      {FLAC, Int16, 2, 655351, kRefused},
+      {FLAC, Int24, 1, 1000000, kRefused},
+      {FLAC, Int24, 1, INT_MAX, kRefused},
+      {FLAC, Int16, 9, 48000, kRefused},
+      {FLAC, Int24, 255, 8000, kRefused},
+      {FLAC, Int16, 1024, 48000, kRefused},
+      {FLAC, Int24, 65535, 48000, kRefused},
+      {FLAC, Float32, 1, 48000, kRefused},
+      {FLAC, Float32, 8, 8000, kRefused},
+  };
+  auto writer = createAudioFileWriter();
+  for (const Row& row : rows) {
+    SCOPED_TRACE("format=" + std::to_string(static_cast<int>(row.format)) +
+                 " sample=" + std::to_string(static_cast<int>(row.sample_format)) +
+                 " channels=" + std::to_string(row.channels) + " rate=" + std::to_string(row.rate));
+    const AudioFileWriterConfig config{row.format, row.rate, row.channels, row.sample_format};
+    EXPECT_EQ(preflightAudioFileWrite(config), row.expected);
+    // Every accepted tuple opens, and the writer agrees with preflight about refusals.
+    const auto destination = directory / "tuple.bin";
+    EXPECT_EQ(writer->open(destination.string(), config), row.expected);
+    EXPECT_EQ(writer->close(), SessionGraphError::OK);
+    std::filesystem::remove(destination);
+  }
 }
 
 TEST_F(AudioFileCapabilitiesTest, EmptyProbeIsInvalidEvenWithoutProvider) {
   EXPECT_EQ(probeAudioFile("").error, SessionGraphError::InvalidParameter);
 }
 
-#if defined(ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)
-TEST_F(AudioFileCapabilitiesTest, BackendRefusesFlacRateBeforeCreatingFile) {
+TEST_F(AudioFileCapabilitiesTest, WriterRefusesFlacRateBeforeCreatingFile) {
   auto writer = createAudioFileWriter();
-  ASSERT_NE(writer, nullptr);
   AudioFileWriterConfig config{AudioFileFormat::FLAC, 48000, 2, AudioSampleFormat::Int16};
   ASSERT_EQ(preflightAudioFileWrite(config), SessionGraphError::OK);
   ASSERT_EQ(writer->open((directory / "valid.flac").string(), config), SessionGraphError::OK);
@@ -109,16 +173,24 @@ TEST_F(AudioFileCapabilitiesTest, BackendRefusesFlacRateBeforeCreatingFile) {
   EXPECT_FALSE(std::filesystem::exists(destination));
 }
 
-TEST_F(AudioFileCapabilitiesTest, BackendRefusesNineChannelFlacBeforeCreatingFile) {
+TEST_F(AudioFileCapabilitiesTest, WriterRefusesNineChannelFlacBeforeCreatingFile) {
   AudioFileWriterConfig config{AudioFileFormat::FLAC, 48000, 9, AudioSampleFormat::Int16};
   EXPECT_EQ(preflightAudioFileWrite(config), SessionGraphError::InvalidParameter);
   auto writer = createAudioFileWriter();
-  ASSERT_NE(writer, nullptr);
   const auto destination = directory / "nine-channel.flac";
   EXPECT_EQ(writer->open(destination.string(), config), SessionGraphError::InvalidParameter);
   EXPECT_FALSE(std::filesystem::exists(destination));
 }
 
+TEST_F(AudioFileCapabilitiesTest, UncreatableDestinationIsNotACapabilityRefusal) {
+  AudioFileWriterConfig config{AudioFileFormat::WAV, 48000, 2, AudioSampleFormat::Int16};
+  ASSERT_EQ(preflightAudioFileWrite(config), SessionGraphError::OK);
+  auto writer = createAudioFileWriter();
+  EXPECT_EQ(writer->open((directory / "absent" / "output.wav").string(), config),
+            SessionGraphError::InternalError);
+}
+
+#if defined(ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)
 TEST_F(AudioFileCapabilitiesTest, RuntimeFileFailuresAreNotCapabilityRefusals) {
   const auto missing = probeAudioFile((directory / "missing.wav").string());
   EXPECT_EQ(missing.error, SessionGraphError::InternalError);
@@ -130,19 +202,12 @@ TEST_F(AudioFileCapabilitiesTest, RuntimeFileFailuresAreNotCapabilityRefusals) {
     ASSERT_TRUE(stream.good());
   }
   EXPECT_EQ(probeAudioFile(corrupt.string()).error, SessionGraphError::InternalError);
-  AudioFileWriterConfig config{AudioFileFormat::WAV, 48000, 2, AudioSampleFormat::Int16};
-  ASSERT_EQ(preflightAudioFileWrite(config), SessionGraphError::OK);
-  auto writer = createAudioFileWriter();
-  ASSERT_NE(writer, nullptr);
-  EXPECT_EQ(writer->open((directory / "absent" / "output.wav").string(), config),
-            SessionGraphError::InternalError);
 }
 
 TEST_F(AudioFileCapabilitiesTest, ProbeReportsHeaderWithoutHashingUnlikeReaderOpen) {
   const auto path = directory / "source.wav";
   AudioFileWriterConfig config{AudioFileFormat::WAV, 44100, 2, AudioSampleFormat::Int16};
   auto writer = createAudioFileWriter();
-  ASSERT_NE(writer, nullptr);
   ASSERT_EQ(writer->open(path.string(), config), SessionGraphError::OK);
   const std::array<float, 6> samples{0.25f, -0.25f, 0.5f, -0.5f, 0.0f, 0.0f};
   const auto written = writer->writeSamples(samples.data(), 3);
