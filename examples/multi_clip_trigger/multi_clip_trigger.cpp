@@ -68,10 +68,6 @@ int main(int argc, char** argv) {
   std::cout << "\nLoading audio files...\n";
   for (int i = 1; i < argc && i <= 9; ++i) {
     auto reader = treefall::createAudioFileReader();
-    if (!reader) {
-      std::cerr << "Error: Audio file reader is unavailable\n";
-      return 1;
-    }
     auto result = reader->open(argv[i]);
     if (!result.isOk()) {
       std::cerr << "Warning: Failed to load " << argv[i] << ": " << result.errorMessage << "\n";

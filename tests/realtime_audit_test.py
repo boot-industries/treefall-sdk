@@ -151,6 +151,23 @@ class RealtimeAuditFixturesTest(unittest.TestCase):
         self.assertEqual([finding.pattern for finding in findings], ["readSamples("])
         self.assertFalse(findings[0].hard_fail)
 
+    def test_decoder_read_entry_points_are_hard_failures_in_repository_callbacks(self):
+        source = """
+        void render() {
+          decoder->readFrames(out, 64);
+          drwav_read_pcm_frames_f32(&wav, 64, out);
+          drflac_read_pcm_frames_f32(flac, 64, out);
+          drmp3dec_decode_frame(&dec, data, size, out, &info);
+          AudioConverterFillComplexBuffer(converter, input, nullptr, &frames, &list, nullptr);
+          transform->ProcessOutput(0, 1, &buffer, &status);
+        }
+        """
+        findings = self.scan(source)
+        self.assertEqual(
+            {finding.pattern for finding in findings}, set(AUDIT.DECODER_READ_PATTERNS)
+        )
+        self.assertTrue(all(finding.hard_fail for finding in findings))
+
     def test_every_repository_target_resolves_on_the_real_tree(self):
         targets = AUDIT.default_targets(ROOT, False)
         self.assertGreater(len(targets), 100)

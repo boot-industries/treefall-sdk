@@ -26,10 +26,13 @@ jobs:
             platform: Linux-x86_64
             ctest_args: ''
             wall_clock_deadlines: '1'
+            platform_args: ''
           - os: macos-latest
             platform: Darwin-arm64
             ctest_args: '-LE perf'
             wall_clock_deadlines: '0'
+            # The packaged libraries declare macOS 14.0 as their minimum system.
+            platform_args: '-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0'
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4
         with:
@@ -39,11 +42,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsndfile1-dev
-
-      - name: Install build dependencies (macOS)
-        if: runner.os == 'macOS'
-        run: brew install libsndfile
+          sudo apt-get install -y libssl-dev
 
       - name: Install CMake
         uses: jwlawson/actions-setup-cmake@d06b37b47cfd043ec794ffa3e40e0b6b5858a7ec  # v1
@@ -58,6 +57,7 @@ jobs:
           -DORP_BUILD_ABI_DYNAMIC=ON
           -DORP_ENABLE_ASAN=OFF
           -DORP_ENABLE_UBSAN=OFF
+          ${{ matrix.platform_args }}
 
       - name: Build and verify
         env:
@@ -72,6 +72,26 @@ jobs:
       - name: Check package platform
         shell: bash
         run: ls build-release-artifact/treefall-sdk-*-${{ matrix.platform }}.zip
+
+      - name: Check the packaged minimum macOS version
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf package-check && mkdir package-check
+          unzip -q build-release-artifact/treefall-sdk-*-Darwin-arm64.zip -d package-check
+          found=0
+          while IFS= read -r -d '' library; do
+            versions=$(otool -l "$library" | grep -A3 LC_BUILD_VERSION | awk '/minos/ {print $2}' | sort -u)
+            for version in $versions; do
+              found=1
+              if [ "$(printf '%s\n14.0\n' "$version" | sort -V | tail -1)" != "14.0" ]; then
+                echo "$library declares minimum macOS $version (above 14.0)"; exit 1
+              fi
+            done
+          done < <(find package-check -type f \( -name '*.dylib' -o -name '*.a' \) -print0)
+          test "$found" = 1
+          echo "Every packaged library declares minimum macOS 14.0 or lower"
 
       - name: Generate checksums, SBOM, and provenance
         run: >-

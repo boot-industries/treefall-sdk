@@ -151,6 +151,10 @@ add_test(NAME realtime_static_audit_unit
   COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_SOURCE_DIR}/tests/realtime_audit_test.py)
 set_tests_properties(realtime_static_audit_unit PROPERTIES LABELS "fast;unit")
+add_test(NAME compare_decode_evidence_unit
+  COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_SOURCE_DIR}/tests/compare_decode_evidence_test.py)
+set_tests_properties(compare_decode_evidence_unit PROPERTIES LABELS "fast;unit")
 # ORP133 G6: docs-path validation (broken internal links, references to the
 # extracted apps/clip-composer subdir, removed CMake options).
 add_test(NAME docs_path_audit
@@ -190,12 +194,6 @@ function(treefall_add_package_test name)
     set_tests_properties(${name} PROPERTIES DISABLED ON)
   endif()
 endfunction()
-
-treefall_add_package_test(cmake_sndfile_provider_matrix
-  SCRIPT run_sndfile_provider_matrix.cmake
-  STEM sndfile_provider_matrix
-  ARGS -Dsdk_source_dir=${CMAKE_SOURCE_DIR}
-       -Dfixture_dir=${CMAKE_SOURCE_DIR}/tests/cmake/sndfile_provider_matrix)
 
 treefall_add_package_test(cmake_rejects_unsupported_audio_backends
   SCRIPT run_audio_backend_matrix.cmake

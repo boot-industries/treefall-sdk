@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include <orpheus/audio_file_capabilities.h>
 
-#include "audio_file_format.h"
 #include "audio_file_write_limits.h"
 
 #include <climits>
@@ -18,36 +17,6 @@ constexpr AudioFileCodecCapabilities codecs[] = {
     {AudioFileFormat::MP3, true, {}},          {AudioFileFormat::OGG, false, {}},
     {AudioFileFormat::AAC, true, {}}};
 } // namespace
-
-#if defined(ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)
-int sndfileFormatFor(AudioFileFormat format, AudioSampleFormat sampleFormat) noexcept {
-  int major = 0;
-  switch (format) {
-  case AudioFileFormat::WAV:
-    major = SF_FORMAT_WAV;
-    break;
-  case AudioFileFormat::AIFF:
-    major = SF_FORMAT_AIFF;
-    break;
-  case AudioFileFormat::FLAC:
-    major = SF_FORMAT_FLAC;
-    break;
-  default:
-    return 0;
-  }
-  switch (sampleFormat) {
-  case AudioSampleFormat::Int16:
-    return major | SF_FORMAT_PCM_16;
-  case AudioSampleFormat::Int24:
-    return major | SF_FORMAT_PCM_24;
-  case AudioSampleFormat::Float32:
-    return format == AudioFileFormat::FLAC ? 0 : major | SF_FORMAT_FLOAT;
-  default:
-    return 0;
-  }
-}
-
-#endif
 
 AudioFileCapabilities getAudioFileCapabilities() noexcept {
   return {true, codecs};

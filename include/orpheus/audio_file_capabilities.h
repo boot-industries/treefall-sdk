@@ -20,7 +20,7 @@ struct AudioFileCodecCapabilities {
 };
 
 struct AudioFileCapabilities {
-  bool file_io_available;
+  bool file_io_available; ///< Always true: every build reads and writes audio files.
   std::span<const AudioFileCodecCapabilities> codecs;
 };
 
