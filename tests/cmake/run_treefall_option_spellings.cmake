@@ -24,7 +24,6 @@ file(MAKE_DIRECTORY "${binary_dir}")
 set(_common_args
   -DCMAKE_BUILD_TYPE=Debug
   -DTREEFALL_ENABLE_ADAPTERS=OFF
-  -DTREEFALL_SNDFILE_PROVIDER=None
   -DTREEFALL_ENABLE_ASAN=OFF
   -DTREEFALL_ENABLE_UBSAN=OFF)
 
@@ -39,7 +38,6 @@ expect_cache_entries("${_treefall_only}"
   "ORPHEUS_ENABLE_ADAPTERS:BOOL=OFF"
   "ORPHEUS_ENABLE_AUDIO_CALLBACK_TIMING:BOOL=ON"
   "ENABLE_LTO:BOOL=ON"
-  "ORPHEUS_SNDFILE_PROVIDER:STRING=None"
   "ORP_ENABLE_ASAN:BOOL=OFF")
 
 set(_both_spellings "${binary_dir}/both_spellings")

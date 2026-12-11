@@ -19,6 +19,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+# Read entry points of the file decoders the SDK uses: the decoder seam, the
+# vendored dr_libs readers, and the operating-system AAC decoders.
+DECODER_READ_PATTERNS = (
+    "readFrames(",
+    "drwav_read_pcm_frames",
+    "drflac_read_pcm_frames",
+    "drmp3dec_decode_frame",
+    "AudioConverterFillComplexBuffer",
+    "ProcessOutput(",
+)
+
 FORBIDDEN_DRIVER_PATTERNS = {
     "std::chrono": "callback-local timing is opt-in diagnostics only",
     "sleep_for": "audio callbacks must never sleep",
@@ -66,13 +77,13 @@ FORBIDDEN_DRIVER_PATTERNS = {
     # reach it; adjacent app targets still carry these as tracked debt below.
     "readSamples(": "audio callbacks must not perform blocking file reads",
     "->seek(": "audio callbacks must not seek file readers",
-    "sf_readf_float": "audio callbacks must not call the blocking libsndfile decoder",
+    **{pattern: "audio callbacks must not call a file decoder" for pattern in DECODER_READ_PATTERNS},
 }
 
 KNOWN_DEBT_PATTERNS = {
     "readSamples(": "file-backed readers still run from transport render path",
     "->seek(": "reader seeks can still occur from transport render commands",
-    "sf_readf_float": "libsndfile is blocking decoder I/O",
+    **{pattern: "file decoders perform blocking I/O" for pattern in DECODER_READ_PATTERNS},
     "juce::AudioBuffer<float> tempBuffer": "Clip Composer wraps/analyzes output in callback",
     "AudioAnalyzer::processBlock": "app-level visualization analysis runs in callback",
 }
