@@ -764,3 +764,65 @@ TEST_F(Mp3Test, ReadAfterOpenAndSeekDoesNotAllocate) {
   EXPECT_EQ(RtGuardState::allocViolations(), 0u);
   EXPECT_EQ(RtGuardState::deallocViolations(), 0u);
 }
+
+// ---- R15: paths ---------------------------------------------------------------------------
+
+namespace {
+
+std::string utf8String(const std::filesystem::path& path) {
+  const std::u8string text = path.u8string();
+  return std::string(text.begin(), text.end());
+}
+
+// Windows needs the extended-length prefix to create files below MAX_PATH-deep paths; the reader
+// under test is given the plain path and must cope with it itself.
+std::filesystem::path forFileSystem(const std::filesystem::path& path) {
+#if defined(_WIN32)
+  const std::wstring text = std::filesystem::absolute(path).native();
+  return text.rfind(L"\\\\?\\", 0) == 0 ? std::filesystem::path(text)
+                                        : std::filesystem::path(L"\\\\?\\" + text);
+#else
+  return path;
+#endif
+}
+
+} // namespace
+
+TEST_F(Mp3Test, FilesBehindUnicodeAndVeryLongPathsProbeOpenAndRead) {
+  const Bytes bytes = fixtureBytes("mp3_cbr128_stereo_44100.mp3");
+  Decoded plain;
+  ASSERT_TRUE(decodeAll(fixture("mp3_cbr128_stereo_44100.mp3"), plain));
+
+  // Cyrillic, CJK and U+1F3B5 (a surrogate pair in UTF-16).
+  const std::filesystem::path unicode_dir =
+      dir_.path() /
+      std::filesystem::path(u8"\u0442\u0435\u0441\u0442-\u30c6\u30b9\u30c8-\U0001F3B5");
+  std::filesystem::path long_dir = dir_.path();
+  for (int level = 0; long_dir.native().size() < 300; ++level) {
+    long_dir /= std::string(40, static_cast<char>('a' + level % 26));
+  }
+  ASSERT_GT(long_dir.native().size(), 260u);
+
+  for (const std::filesystem::path& directory : {unicode_dir, long_dir}) {
+    ASSERT_TRUE(std::filesystem::create_directories(forFileSystem(directory)));
+    const std::filesystem::path file = directory / std::filesystem::path(u8"\u97f3\u58f0.mp3");
+    WriteFileBytes(forFileSystem(file), bytes);
+    const std::string path = utf8String(file);
+    SCOPED_TRACE(path);
+
+    const auto probed = probeAudioFile(path);
+    ASSERT_TRUE(probed.isOk()) << probed.errorMessage;
+    EXPECT_EQ(probed.value.duration_samples, 44100);
+    auto reader = createAudioFileReader();
+    const auto opened = reader->open(path);
+    ASSERT_TRUE(opened.isOk()) << opened.errorMessage;
+    EXPECT_EQ(opened.value.file_hash_sha256.size(), 64u);
+    std::vector<float> samples(4096 * 2);
+    ASSERT_TRUE(reader->seek(20000) == SessionGraphError::OK);
+    const auto read = reader->readSamples(samples.data(), 4096);
+    ASSERT_TRUE(read.isOk());
+    ASSERT_EQ(read.value, 4096u);
+    EXPECT_EQ(std::memcmp(samples.data(), plain.pcm.data() + 20000 * 2, 4096 * 2 * sizeof(float)),
+              0);
+  }
+}
