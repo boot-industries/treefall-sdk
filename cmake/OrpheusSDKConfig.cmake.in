@@ -12,19 +12,6 @@ if(UNIX AND NOT APPLE)
   find_dependency(OpenSSL COMPONENTS Crypto)
 endif()
 
-if("@ORPHEUS_SNDFILE_PROVIDER_RESOLVED@" STREQUAL "SndFile")
-  find_dependency(SndFile CONFIG)
-  if(NOT TARGET SndFile::sndfile)
-    message(FATAL_ERROR "OrpheusSDK requires SndFile::sndfile")
-  endif()
-elseif("@ORPHEUS_SNDFILE_PROVIDER_RESOLVED@" STREQUAL "PkgConfig")
-  find_dependency(PkgConfig)
-  pkg_check_modules(SNDFILE REQUIRED IMPORTED_TARGET sndfile)
-  if(NOT TARGET PkgConfig::SNDFILE)
-    message(FATAL_ERROR "OrpheusSDK requires PkgConfig::SNDFILE")
-  endif()
-endif()
-
 if(CMAKE_CONFIGURATION_TYPES)
   # A multi-config install contains the configuration selected by
   # `cmake --install --config`. Map the other Visual Studio configurations to

@@ -44,24 +44,17 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install libsndfile (Ubuntu)
+      - name: Install build prerequisites (Ubuntu)
         if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install -y libsndfile1-dev
-
-      - name: Install libsndfile (macOS)
-        if: matrix.os == 'macos-latest'
         run: |
-          echo "Installing libsndfile via Homebrew..."
-          brew install libsndfile
-
-          # Verify installation
-          if ! brew list libsndfile &>/dev/null; then
-            echo "ERROR: libsndfile installation failed"
-            exit 1
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev
+          # The Release leg installs libsndfile to prove a default configure
+          # never links it when it is present on the machine.
+          if [ "${{ matrix.build_type }}" == "Release" ]; then
+            sudo apt-get install -y libsndfile1-dev
           fi
-
-          echo "libsndfile installed successfully"
-          pkg-config --modversion sndfile || echo "Note: pkg-config not finding sndfile (may use find_library fallback)"
+        shell: bash
 
       - name: Install CMake
         uses: jwlawson/actions-setup-cmake@d06b37b47cfd043ec794ffa3e40e0b6b5858a7ec  # v1
@@ -83,47 +76,34 @@ jobs:
             2>&1 | tee cmake_output.log
         shell: bash
 
-      - name: Verify libsndfile detection
-        run: |
-          echo "Checking CMake output for libsndfile detection..."
-
-          if grep -q "✓ libsndfile FOUND" cmake_output.log; then
-            echo "✓ SUCCESS: libsndfile detected - audio file reading enabled"
-          elif grep -q "✗ libsndfile NOT FOUND" cmake_output.log; then
-            echo "❌ FAILURE: libsndfile NOT detected - using stub implementation"
-            echo ""
-            echo "This will cause 8 transport tests to fail with NotReady error:"
-            echo "  - fade_processing_test"
-            echo "  - out_point_enforcement_test"
-            echo "  - multi_clip_stress_test"
-            echo "  - clip_gain_test"
-            echo "  - clip_loop_test"
-            echo "  - clip_metadata_test"
-            echo "  - clip_restart_test"
-            echo "  - clip_seek_test"
-            echo ""
-            echo "Debug info:"
-            echo "Platform: ${{ matrix.os }}"
-            echo "CMake toolchain file: ${CMAKE_TOOLCHAIN_FILE:-not set}"
-            grep -i "sndfile" cmake_output.log || echo "No sndfile mentions in CMake output"
-            exit 1
-          else
-            echo "⚠ WARNING: Could not determine libsndfile detection status"
-            echo "Checking for warning messages..."
-            grep -i "libsndfile not found" cmake_output.log || echo "No explicit 'not found' message"
-            exit 1
-          fi
-        shell: bash
-
       - name: Build
         run: cmake --build build --config ${{ matrix.build_type }} --parallel 4
         timeout-minutes: 20
+
+      - name: Prove the build does not link libsndfile
+        run: |
+          set -euo pipefail
+          binaries=$(find build/tests -type f -perm -u+x -name '*_test')
+          test -n "$binaries"
+          for binary in $binaries; do
+            if [ "${{ matrix.os }}" == "macos-latest" ]; then
+              libraries=$(otool -L "$binary")
+            else
+              libraries=$(ldd "$binary")
+            fi
+            if printf '%s\n' "$libraries" | grep -qi sndfile; then
+              echo "$binary links libsndfile"; exit 1
+            fi
+          done
+          echo "No test binary links libsndfile"
+        shell: bash
 
       - name: Test
         run: |
           set +e
           set -o pipefail
           mkdir -p build/ci-evidence
+          export TREEFALL_DECODE_EVIDENCE_DIR="$PWD/build/ci-evidence/decode"
           if [ "${{ matrix.build_type }}" == "Debug" ]; then
             ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 ORP_SANITIZED_BUILD=1 \
               ctest --test-dir build --output-on-failure --build-config ${{ matrix.build_type }} \
@@ -144,7 +124,6 @@ jobs:
           cat > build/ci-evidence/identity.json <<EOF
           {"runner":"${{ matrix.os }}","buildType":"${{ matrix.build_type }}","commit":"${{ github.sha }}"}
           EOF
-          pkg-config --modversion sndfile > build/ci-evidence/libsndfile-version.txt
 
       - name: Upload offline render evidence and CTest logs
         if: always()
@@ -177,15 +156,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install libsndfile (core plus FLAC/Vorbis/Opus, no mp3)
-        run: |
-          vcpkg install "libsndfile[core,external-libs]:x64-windows"
-          if ! vcpkg list | grep -q libsndfile; then
-            echo "ERROR: libsndfile installation failed"; vcpkg list; exit 1
-          fi
-          echo "CMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake" >> $GITHUB_ENV
-        shell: bash
-
       - name: Install CMake
         uses: jwlawson/actions-setup-cmake@d06b37b47cfd043ec794ffa3e40e0b6b5858a7ec  # v1
         with:
@@ -197,7 +167,6 @@ jobs:
             -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
             -G "Visual Studio 17 2022" \
             -DORPHEUS_ENABLE_REALTIME=ON \
-            -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake \
             -DORP_ENABLE_ASAN=OFF -DORP_ENABLE_UBSAN=OFF
         shell: bash
 
@@ -208,6 +177,7 @@ jobs:
       - name: Test
         run: |
           set +e
+          export TREEFALL_DECODE_EVIDENCE_DIR="$PWD/build/ci-evidence/decode"
           ctest --test-dir build --output-on-failure --build-config ${{ matrix.build_type }}
           status=$?
           mkdir -p build/ci-evidence
@@ -223,7 +193,6 @@ jobs:
           cat > build/ci-evidence/identity.json <<EOF
           {"runner":"windows-2022","buildType":"${{ matrix.build_type }}","commit":"${{ github.sha }}"}
           EOF
-          vcpkg list > build/ci-evidence/provider-versions.txt
 
       - name: Upload offline render evidence and CTest logs
         if: always()
@@ -256,7 +225,7 @@ jobs:
         command_ingress_test voice_state_tsan_test callback_loss_telemetry_test
         realtime_harness_test streaming_seek_test performance_monitor_test
         performance_integration_test realtime_diagnostics_test callback_queue_stress_test
-        endpoint_monitor_core_test
+        endpoint_monitor_core_test streaming_lossy_test
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4
         with:
@@ -264,7 +233,7 @@ jobs:
       - name: Install prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsndfile1-dev
+          sudo apt-get install -y libssl-dev
       - name: Install CMake
         uses: jwlawson/actions-setup-cmake@d06b37b47cfd043ec794ffa3e40e0b6b5858a7ec  # v1
         with:
@@ -306,7 +275,6 @@ jobs:
           mkdir -p build-tsan/evidence
           git rev-parse HEAD > build-tsan/evidence/commit.txt
           cmake --system-information > build-tsan/evidence/cmake-system-information.txt
-          pkg-config --modversion sndfile > build-tsan/evidence/libsndfile-version.txt 2>&1 || true
       - name: Upload TSan evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
@@ -361,7 +329,7 @@ jobs:
       - name: Install prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsndfile1-dev strace
+          sudo apt-get install -y libssl-dev strace
       - name: Install CMake
         uses: jwlawson/actions-setup-cmake@d06b37b47cfd043ec794ffa3e40e0b6b5858a7ec  # v1
         with:
@@ -384,7 +352,6 @@ jobs:
           strace --version > build-io/evidence/strace-version.txt 2>&1 || true
           uname -a > build-io/evidence/kernel.txt
           cmake --system-information > build-io/evidence/cmake-system-information.txt
-          pkg-config --modversion sndfile > build-io/evidence/libsndfile-version.txt 2>&1 || true
       - name: Prove detector rejects real I/O
         run: |
           set -euo pipefail
@@ -450,6 +417,9 @@ jobs:
     needs: [cpp-build-test, cpp-build-test-windows]
     if: ${{ needs.cpp-build-test.result == 'success' && needs.cpp-build-test-windows.result == 'success' }}
     steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4
+        with:
+          path: source
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
           pattern: offline-evidence-*
@@ -499,6 +469,17 @@ jobs:
               raise SystemExit(f"required five identities missing: {sorted(expected - set(seen))}")
           print("Validated exactly five native offline evidence records")
           PY
+      - name: Compare decode evidence across the five runners
+        run: |
+          python3 source/tools/compare_decode_evidence.py offline-evidence \
+            --summary decode-evidence-summary.json
+      - name: Upload decode evidence summary
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: decode-evidence-summary
+          if-no-files-found: ignore
+          path: decode-evidence-summary.json
 
   # ============================================================================
   # C++ Linting

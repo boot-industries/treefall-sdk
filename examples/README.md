@@ -1,6 +1,6 @@
 # Treefall SDK Examples
 
-**SDK Version:** 0.9.6
+**SDK Version:** 0.9.7
 
 Practical applications demonstrating the installed Treefall SDK public APIs. The repository contains two runnable examples; offline rendering is an installed-package fixture recipe rather than an example executable. Existing Orpheus package and API names remain compatible.
 
@@ -49,7 +49,7 @@ There is no `IOfflineRenderer`, `OfflineRenderJob`, or `offline_renderer` execut
 - A driver callback bridge calls `processAudioWithTimeReference()` with the `AudioProcessBlock` device sample position, host time and discontinuity flag, so transport telemetry keeps the backend clock reference; offline renders without a device clock call `processAudio()`.
 - Always check factory pointers and every returned `SessionGraphError`/`Result` before proceeding.
 - The real-time examples use CoreAudio where enabled on macOS and the existing Dummy driver where hardware backends are disabled on other platforms. The Dummy driver is not part of the offline recipe.
-- Supported file-format policy is WAV, AIFF, and FLAC; MP3 and OGG encoding are not supported.
+- Supported file formats: WAV, AIFF, FLAC and MP3 everywhere; AAC-LC in MP4/M4A on macOS and on Windows where the Media Foundation AAC decoder is present, not on Linux. MP3 and AAC are decode-only: the writer produces WAV, AIFF and FLAC. See the "Audio File Formats" section of the [top-level README](../README.md).
 
 ## Learning path
 

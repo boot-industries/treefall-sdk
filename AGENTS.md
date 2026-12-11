@@ -45,7 +45,7 @@ they are not public documentation links or build inputs.
 
 ## Sources of truth
 
-- Current source version: SDK 0.9.6 with stable C ABI 1.0. The root CMake project
+- Current source version: SDK 0.9.7 with stable C ABI 1.0. The root CMake project
   remains technically named `orpheus`; Treefall is the active product identity.
 - Compatibility package/configuration names: `TreefallSDK` and `OrpheusSDK`;
   both resolve the same physical target graph.
@@ -275,6 +275,10 @@ Do not silently implement or mark these complete:
   fake-driver tests only. Promotion needs a real-device acceptance record, and
   distributing a build that includes it needs the integrator's own licence
   with the SDK's vendor. Never track a vendor SDK file here.
+- Windows AAC support promotion. AAC decodes through the Media Foundation
+  decoder and passes on the hosted Windows Server CI image, but the tier stays
+  below Supported until a Windows 10 or 11 desktop PC passes the procedure in
+  `docs/DECODE_ACCEPTANCE.md`. Linux has no AAC decoder.
 - Bluetooth directional-SRC candidate (PR #250): parked pending hardware
   re-acceptance; not a current priority.
 - Physical Treefall rename (CMake project, native targets and library files,

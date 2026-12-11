@@ -265,7 +265,6 @@ protected:
     ASSERT_TRUE(std::filesystem::create_directory(directory));
     const auto path = directory / "source.wav";
     auto writer = createAudioFileWriter();
-    ASSERT_NE(writer, nullptr);
     ASSERT_EQ(
         writer->open(path.string(), {AudioFileFormat::WAV, 48000, 2, AudioSampleFormat::Int16}),
         SessionGraphError::OK);

@@ -9,3 +9,7 @@ License: MIT
 Files: LICENSES/LicenseRef-Cockos-REAPER.txt
 Copyright: 2006-2024 Cockos Incorporated
 License: LicenseRef-Cockos-REAPER
+
+Files: third_party/dr_libs/*
+Copyright: 2023 David Reid
+License: MIT-0

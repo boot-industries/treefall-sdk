@@ -2,8 +2,7 @@
 //
 // Default (base-interface) implementations for IAudioFileReader. Kept in a
 // dedicated, always-built translation unit so the out-of-line definition of the
-// defaulted `readSamplesEndingAt` virtual is available to every consumer,
-// whether or not libsndfile is present.
+// defaulted `readSamplesEndingAt` virtual is available to every consumer.
 
 #include <orpheus/audio_file_reader.h>
 

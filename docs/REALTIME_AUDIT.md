@@ -46,7 +46,12 @@ about realtime safety and architecture contracts, not micro-optimizing DSP.
   classes (`ScrubResampler`, `TriggerVoice`, `PreparedTapeVarispeed`,
   `ParametricEqProcessor`). Every target
   receives the hard rules, including the blocking file-reader patterns
-  (`readSamples(`, `->seek(`, `sf_readf_float`); only adjacent application
+  (`readSamples(`, `->seek(`) and the decoder read entry points
+  (`DECODER_READ_PATTERNS` in `tools/realtime_audit.py`: `readFrames(`,
+  `drwav_read_pcm_frames`, `drflac_read_pcm_frames`, `drmp3dec_decode_frame`,
+  `AudioConverterFillComplexBuffer`, `ProcessOutput(`: the decoder seam, the
+  vendored dr_libs readers and the AudioToolbox and Media Foundation AAC
+  calls); only adjacent application
   targets keep those as tracked debt. A function added to an audio-thread path
   must gain a row in the same change; `AuditConfigurationError` fails the gate
   when a row no longer matches a definition. This lexical gate is a bounded
@@ -59,6 +64,31 @@ about realtime safety and architecture contracts, not micro-optimizing DSP.
   bounded compensation. Valid use allows at most `UINT32_MAX` simultaneous
   command calls per controller. Independent observations need not satisfy the
   admission partition until callers and consumer are quiescent.
+
+## Audio File Decoders
+
+No audio callback reads a file: the callback reads an immutable clip-source
+view, and decoding happens on control and media-worker threads. The audit
+enforces this lexically: every decoder read entry point listed above is a hard
+failure inside a repository callback path, and a decoder call added to a
+listed function fails `realtime_static_audit`. What each decoder family
+promises to those worker threads:
+
+- **WAV, AIFF, FLAC and MP3** (decoded by SDK and vendored code): after
+  `open()`, `readSamples()` takes no SDK lock and allocates nothing. The
+  allocation guard test (`RtSection` with the vendored decoders' allocation
+  callbacks routed to `operator new` and `operator delete`) runs it for each
+  of the four. `open()`, `seek()`, `close()` and `readSamplesEndingAt()` lock
+  and may allocate.
+- **AAC** (AudioToolbox on macOS, Media Foundation on Windows): `readSamples()`
+  takes no SDK lock but may allocate and block inside the operating-system
+  decoder, which the SDK cannot bound or prove otherwise, and it applies no
+  deadline to the call. It is for control and worker threads only. A blocked
+  read stalls the media stream worker and with it every streaming source.
+- On Windows each AAC decoder call enters the multithreaded COM apartment on
+  the calling thread and leaves it again (a thread already in a single-threaded
+  apartment is used as it is); Media Foundation is started when the decoder is
+  configured and shut down when it is destroyed.
 
 ## Diagnostic and Transition Contracts
 
@@ -393,7 +423,7 @@ temporal-coherence acceptance remain separate release/support-promotion gates.
   `prepareClipAudio()`/`startClip()` build an immutable realtime source on the
   control thread — whole-file PCM for short clips, a worker-fed page ring for
   long files — and `processAudio()` memcpy-reads it position-explicitly. Seek
-  became a prefetch hint (no `sf_seek` anywhere near the callback); a
+  became a prefetch hint (no reader seek anywhere near the callback); a
   streaming cache miss renders silence and reports `BufferUnderrun`, never
   blocking. Parity with the old reading path is proven bit-exact by the
   golden render-hash gate.

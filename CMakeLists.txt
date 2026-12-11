@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 cmake_minimum_required(VERSION 3.22)
 
-project(orpheus VERSION 0.9.6 LANGUAGES CXX)
+project(orpheus VERSION 0.9.7 LANGUAGES CXX)
 
 set(ORPHEUS_ABI_MAJOR 1)
 set(ORPHEUS_ABI_MINOR 0)
@@ -77,6 +77,9 @@ option(ORPHEUS_BUILD_EXAMPLES "Build Treefall SDK example applications" OFF)
 option(ENABLE_LTO "Enable interprocedural optimization" OFF)
 option(ORP_BUILD_SHARED_CORE "Build the C ABI libraries as shared" OFF)
 option(ORP_BUILD_ABI_DYNAMIC "Build shared core libs for abi_link test" ON)
+# Developer-only differential test against an installed libsndfile; not built in CI.
+option(ORPHEUS_LIBSNDFILE_PARITY_TEST
+  "Build audio_file_parity_test, which compares the readers with libsndfile" OFF)
 
 # Real-time infrastructure options
 option(ORPHEUS_ENABLE_REALTIME "Build real-time playback engine (M2)" ON)

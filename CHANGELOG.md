@@ -9,6 +9,84 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.7] - 2026-12-11
+
+Audio files are read and written without libsndfile, and the reader gains MP3
+and AAC. Rebuild all C++ consumers against matching headers and libraries:
+`AudioFileMetadata` and `AudioFileFormat` gain appended members. The C ABI and
+`IAudioFileReader` (no new pure virtual function) are unchanged.
+
+### Added
+
+- **Lossless reading inside the SDK.** WAV (PCM, float, A-law, mu-law, ADPCM,
+  `WAVE_FORMAT_EXTENSIBLE`, RF64 and BW64), AIFF and AIFF-C, and FLAC (8, 16
+  and 24-bit) are read by SDK code on every platform. Sample values equal
+  libsndfile's for integer PCM and frame counts are identical.
+- **MP3 decode.** MPEG-1, MPEG-2 and MPEG-2.5 Layer III, mono and stereo,
+  constant, variable and average bit rate, with or without ID3v2, ID3v1 and
+  APEv2 tags, on every platform. `duration_samples` is exact, not estimated.
+  A LAME header sets the trims (leading is the encoder delay plus 529,
+  trailing is the padding minus 529, never below zero); a file without one is
+  not trimmed, so an encoder with LAME's defaults decodes 1105 frames after
+  the source's first sample and `gapless_info_present` is false. `seek` is
+  sample-exact and bit-identical to an uninterrupted decode. Up to 32 KiB of
+  junk may precede the first frame; ID3v2 tags of any size are skipped first.
+- **AAC-LC decode from MP4 and M4A.** Mono and stereo, through the operating
+  system: AudioToolbox on macOS and the Media Foundation AAC decoder on
+  Windows where it is present (absent on N and KN editions without the Media
+  Feature Pack, and on a Windows Server without the Media Foundation feature).
+  Linux reads no AAC: `open` returns `NotSupported`, `probeAudioFile` still
+  reports the file. Length and trims come from `iTunSMPB`, else the edit list,
+  else none (`gapless_info_present` false). `seek` is sample-exact; it matches
+  an uninterrupted decode except in files coded with perceptual noise
+  substitution (FFmpeg's AAC encoder uses it by default), where noise bands
+  differ after a jump. Seeking to the current position is a no-op, so
+  sequential page refills of a streaming source are seamless. On Windows the
+  AAC tests run in CI on Windows Server 2022, where the decoder is present;
+  the Windows AAC path is not release-supported until a Windows 10 or 11
+  desktop PC passes acceptance (see `docs/SUPPORT_MATRIX.md`).
+- **`queryAudioFileDecoder(AudioFileFormat)`** and `AudioDecoderAvailability`
+  (`Available`, `UnavailableOnThisSystem`, `NotBuilt`) tell a control thread
+  whether a format decodes on this machine, without opening a file.
+- **`AudioFileFormat::AAC`** and five appended `AudioFileMetadata` fields:
+  `is_lossy`, `bit_rate_bps` (0 when the file states none),
+  `leading_trim_frames`, `trailing_trim_frames` and `gapless_info_present`.
+- **Decode acceptance tool.** `tools/decode_acceptance.cpp` and
+  `docs/DECODE_ACCEPTANCE.md` describe and run the manual decode checks on a
+  real machine, the gate for promoting AAC on Windows.
+- **`TREEFALL_LIBSNDFILE_PARITY_TEST`**, a developer-only option (default OFF,
+  not in CI) that builds a differential test against an installed libsndfile.
+
+### Changed
+
+- **No libsndfile.** The SDK no longer links, loads or requires libsndfile or a
+  codec library, whether or not one is installed. An installed package no
+  longer asks consumers to find libsndfile. Linux still needs OpenSSL
+  (`Crypto`) for hashing; macOS links AudioToolbox and CoreFoundation for
+  `Treefall::audio_utils`; Windows links `bcrypt`, `mfuuid` and `ole32` and
+  loads `mfplat.dll` at run time.
+- **First-party writer.** WAV (Int16, Int24, Float32), AIFF (Int16, Int24;
+  Float32 as AIFF-C `FL32`) and FLAC (Int16, Int24) are written by SDK code.
+  WAV and AIFF bytes equal libsndfile's except for two files libsndfile wrote
+  damaged: AIFF-C float files shorter than 16 + 8 × channels bytes and AIFF
+  rates of 2^30 Hz or more. FLAC bytes differ from libFLAC's but decode to the
+  same samples. A WAV or AIFF write that would pass 4 GiB stops at the
+  container limit with `InternalError` and leaves a valid file.
+- **File I/O is always present.** `createAudioFileReader()`,
+  `createAudioFileReaderExtended()` and `createAudioFileWriter()` never return
+  null, `AudioFileCapabilities::file_io_available` is always true, and
+  `preflightAudioFileWrite` no longer returns `NotReady`.
+- **`getAudioFileCapabilities()`** has a seventh row (AAC) and documents MP3
+  read support.
+- **Errors a caller can see.** A FLAC file that does not state its length is
+  `InvalidParameter` (libsndfile reported an unreadable maximum length).
+  WAVE_FORMAT_EXTENSIBLE and RF64 files report format `WAV` (they were
+  `Unknown`). A recognised format the SDK does not decode is `NotSupported`
+  with an `Unsupported audio format: ` message; a valid AAC file on a system
+  without an AAC decoder is `NotSupported` with `Audio decoder unavailable: `.
+- **macOS release floor.** The Darwin-arm64 release packages declare macOS 14.0
+  as their minimum system version.
+
 ### Fixed
 
 - **Build option spelling.** `TREEFALL_ENABLE_LTO` now enables link-time
@@ -30,12 +108,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dB-to-linear gain in the routing matrix no longer depend on the host's math
   library, so the same session renders the same samples on macOS, Linux and
   Windows.
+- **File hash behind Windows paths.** `open()` reads the file for its SHA-256
+  through the same UTF-8 to wide-character path as the audio, so a path with
+  non-ASCII characters or over 260 characters gets a hash on Windows. 0.9.6
+  hashed through a narrow-character stream (not run on such paths).
 
 ### Removed
 
 - **`inspect_session`.** The installed `bin/inspect_session` tool is gone. It
   read an older session layout and printed empty fields for, and rejected,
   every session the SDK now writes.
+- **The libsndfile provider option.** `TREEFALL_SNDFILE_PROVIDER` and
+  `ORPHEUS_SNDFILE_PROVIDER` (`Auto`, `SndFile`, `PkgConfig`, `None`) and the
+  `cmake_sndfile_provider_matrix` test are gone; there is no provider to
+  choose.
+- **Formats libsndfile decoded incidentally.** Nothing documented them, and
+  they no longer open. Sun AU, CAF, Wave64, RIFX and Ogg (Vorbis and Opus,
+  where libsndfile had the libraries) are recognised and refused with
+  `NotSupported`; GSM 6.10, AIFF IMA4, DWVW, and AIFF files of 0 Hz, with a
+  zero-length sound chunk, with an odd `COMM` size or with more than 256
+  channels fail with `InternalError`. MP3 no longer depends on a libsndfile
+  built with mpg123; it decodes in the SDK as described above.
 
 ## [0.9.6] - 2026-12-07
 

@@ -7,12 +7,10 @@ orpheus_add_gtest(polyphase_resampler_test
     LIBS orpheus_audio_utils
     INCLUDES ${CMAKE_SOURCE_DIR}/include)
 
-# ResamplingAudioFileReader is built only with a libsndfile provider.
-if(NOT ORPHEUS_SNDFILE_PROVIDER_RESOLVED STREQUAL "None")
-    target_sources(polyphase_resampler_test PRIVATE resampling_seek_test.cpp)
-    target_include_directories(polyphase_resampler_test
-        PRIVATE ${CMAKE_SOURCE_DIR}/src/core/audio_io)
-endif()
+# Resampling seek test: ResamplingAudioFileReader is part of every build.
+target_sources(polyphase_resampler_test PRIVATE resampling_seek_test.cpp)
+target_include_directories(polyphase_resampler_test
+    PRIVATE ${CMAKE_SOURCE_DIR}/src/core/audio_io)
 
 orpheus_add_gtest(realtime_borrowed_target_test
     INCLUDES ${CMAKE_SOURCE_DIR}/src/core
@@ -51,41 +49,102 @@ orpheus_add_gtest(media_integrity_test
     INCLUDES ${CMAKE_SOURCE_DIR}/include)
 
 # ORP128/FTR018 §1: backward/windowed read (readSamplesEndingAt). The base-default
-# half (in-memory fake reader) is host-neutral; the libsndfile-override half is
-# compiled in only when sndfile is present (guarded by ORPHEUS_HAVE_SNDFILE).
+# half (in-memory fake reader) is host-neutral; the decoding-reader half reads a
+# temporary WAV through the in-SDK decoders.
 orpheus_add_gtest(reverse_read_test
     LIBS orpheus_audio_utils
     INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core)
-
-if(NOT ORPHEUS_SNDFILE_PROVIDER_RESOLVED STREQUAL "None")
-    target_compile_definitions(reverse_read_test PRIVATE ORPHEUS_HAVE_SNDFILE)
-endif()
 
 # D1: allocation-free capability registry and truthful codec/file preflight.
 orpheus_add_gtest(audio_file_capabilities_test
     LIBS orpheus_audio_utils
     INCLUDES ${CMAKE_SOURCE_DIR}/include)
-if(NOT ORPHEUS_SNDFILE_PROVIDER_RESOLVED STREQUAL "None")
-    target_compile_definitions(audio_file_capabilities_test PRIVATE
-        ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)
+target_compile_definitions(audio_file_capabilities_test PRIVATE
+    ORPHEUS_AUDIO_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/audio")
+
+# Reader tests (the in-SDK decoders serve every build).
+orpheus_add_gtest(audio_file_reader_test
+    LIBS orpheus_audio_io orpheus_session
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core)
+target_compile_definitions(audio_file_reader_test PRIVATE
+    ORPHEUS_AUDIO_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/audio")
+
+# Waveform processor tests
+orpheus_add_gtest(waveform_processor_test
+    LIBS orpheus_audio_io orpheus_session
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core)
+
+# ORP134 G5 / FTR007: IAudioFileWriter tests. The writer is SDK-owned, so this runs on
+# every build; only the reader-backed round-trip tests skip when no reader exists.
+orpheus_add_gtest(audio_file_writer_test
+    LIBS orpheus_audio_io orpheus_session
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core
+             ${CMAKE_SOURCE_DIR}/tests)
+
+# Lossless reader (WAV, AIFF, FLAC): sample values, metadata, malformed edges, refusals, seek.
+orpheus_add_gtest(audio_file_lossless_test
+    LIBS orpheus_audio_io orpheus_session
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core)
+target_compile_definitions(audio_file_lossless_test PRIVATE
+    ORPHEUS_AUDIO_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/audio")
+orpheus_enable_warnings(audio_file_lossless_test)
+
+# R3: readSamples of the in-SDK decoders allocates nothing after open.
+orpheus_add_gtest(audio_file_realtime_read_test
+    LIBS orpheus_audio_io orpheus_session
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core
+    RT_GUARD)
+target_compile_definitions(audio_file_realtime_read_test PRIVATE
+    ORPHEUS_AUDIO_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/audio")
+orpheus_enable_warnings(audio_file_realtime_read_test)
+
+# R5/R15: Unicode and over-260-character paths. Decoder families add their sources to the test.
+orpheus_add_gtest(audio_file_path_test
+    LIBS orpheus_audio_io orpheus_session
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core)
+target_compile_definitions(audio_file_path_test PRIVATE
+    ORPHEUS_AUDIO_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/audio")
+orpheus_enable_warnings(audio_file_path_test)
+
+# Differential test against libsndfile: a developer check, never built by default or in CI.
+if(ORPHEUS_LIBSNDFILE_PARITY_TEST)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(PARITY_SNDFILE REQUIRED IMPORTED_TARGET sndfile)
+    orpheus_add_gtest(audio_file_parity_test
+        LIBS orpheus_audio_io orpheus_session PkgConfig::PARITY_SNDFILE
+        INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core)
+    target_compile_definitions(audio_file_parity_test PRIVATE
+        ORPHEUS_AUDIO_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/audio")
 endif()
 
-if(NOT ORPHEUS_SNDFILE_PROVIDER_RESOLVED STREQUAL "None")
-    orpheus_add_gtest(audio_file_reader_test
-        LIBS orpheus_audio_io orpheus_session
-        INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core)
+# R19: a format added through the internal decoder seam reaches every reader
+# consumer (front end, probe, resampler, waveform, prepared and streaming
+# sources) with no format-specific code.
+orpheus_add_gtest(audio_decoder_seam_test
+    LIBS orpheus_transport orpheus_audio_io orpheus_session
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core
+    LABELS "fast;unit")
 
-    # ORP134 G5 / FTR007: IAudioFileWriter round-trip tests (requires libsndfile)
-    orpheus_add_gtest(audio_file_writer_test
-        LIBS orpheus_audio_io orpheus_session
-        INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core
-                 ${CMAKE_SOURCE_DIR}/tests)
+# AAC-LC in MP4/M4A: the first-party demuxer, gapless and seek arithmetic with a fake
+# packet decoder (every platform), and the operating-system decoder against the corpus.
+orpheus_add_gtest(audio_file_aac_test
+    LIBS orpheus_audio_io orpheus_session
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core ${CMAKE_SOURCE_DIR}/tests
+    LABELS "fast;unit")
+target_compile_definitions(audio_file_aac_test PRIVATE
+    ORPHEUS_AUDIO_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/audio")
+orpheus_enable_warnings(audio_file_aac_test)
 
-    # Waveform processor tests (requires libsndfile)
-    orpheus_add_gtest(waveform_processor_test
-        LIBS orpheus_audio_io orpheus_session
-        INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core)
-endif()
+# MP3 decode: exact length and alignment, bit-identical seek, refusals, malformed inputs and the
+# allocation-free read path, over the committed corpus.
+orpheus_add_gtest(audio_file_mp3_test
+    LIBS orpheus_audio_utils
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core ${CMAKE_SOURCE_DIR}/tests
+    LABELS "unit"
+    RT_GUARD)
+target_compile_definitions(audio_file_mp3_test PRIVATE
+    ORPHEUS_AUDIO_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/audio")
+orpheus_enable_warnings(audio_file_mp3_test)
 
 # Dummy driver tests
 orpheus_add_gtest(dummy_driver_test
@@ -186,5 +245,29 @@ if(ORPHEUS_ENABLE_COREAUDIO)
         "-framework CoreFoundation"
     )
 endif()
+
+# Test-support helpers (WAV/AIFF writers, signal generators, analysis helpers, fixture loader).
+# Header-only, so the test links nothing.
+orpheus_add_gtest(audio_test_support_test
+    INCLUDES ${CMAKE_SOURCE_DIR}/tests
+    LABELS "fast;unit")
+target_compile_definitions(audio_test_support_test PRIVATE
+    ORPHEUS_AUDIO_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/audio")
+orpheus_enable_warnings(audio_test_support_test)
+
+# The committed audio corpus (tests/fixtures/audio: base64 text plus MANIFEST.json): every entry
+# must decode to its recorded SHA-256.
+orpheus_add_gtest(audio_fixture_manifest_test
+    LIBS orpheus_audio_utils
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/tests
+    LABELS "fast;unit")
+target_compile_definitions(audio_fixture_manifest_test PRIVATE
+    ORPHEUS_AUDIO_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/audio")
+orpheus_enable_warnings(audio_fixture_manifest_test)
+
+# Developer tool, never run by ctest: writes the source WAVs the committed fixtures were encoded
+# from. tools/make_audio_fixtures.py builds and runs it.
+add_executable(make_audio_fixture_sources make_audio_fixture_sources.cpp)
+orpheus_enable_warnings(make_audio_fixture_sources)
 
 orpheus_stage_runtime_dlls_in_directory()

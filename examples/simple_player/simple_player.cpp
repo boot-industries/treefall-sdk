@@ -39,10 +39,6 @@ int main(int argc, char** argv) {
   }
 
   auto reader = treefall::createAudioFileReader();
-  if (!reader) {
-    std::cerr << "Audio file reader is unavailable" << std::endl;
-    return 1;
-  }
   auto open_result = reader->open(argv[1]);
   if (!open_result.isOk()) {
     std::cerr << "Failed to open audio file: " << open_result.errorMessage << std::endl;

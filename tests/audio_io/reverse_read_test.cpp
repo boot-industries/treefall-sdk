@@ -5,8 +5,8 @@
 //
 //   1. The portable BASE DEFAULT via a minimal in-memory fake reader, so the
 //      default seek+read path is covered without any file dependency.
-//   2. The libsndfile OVERRIDE via a temporary WAV written with sf_write, so the
-//      concrete fast path is covered end to end.
+//   2. The decoding reader's window read via a temporary WAV, so the concrete
+//      path is covered end to end.
 //
 // The window [end_sample - num_frames + 1, end_sample] is filled in forward
 // (ascending-index) order; the caller walks it out in reverse. Underflow below 0
@@ -17,6 +17,7 @@
 #include <gtest/gtest.h>
 
 #include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
 
 #include <cstdio>
 #include <string>
@@ -171,40 +172,21 @@ TEST(ReverseReadBaseTest, ReversePlaybackDescendsWhenWalkedBackward) {
   }
 }
 
-// --- libsndfile override (temp WAV) -----------------------------------------
-// Guarded so the file only compiles/runs its integration half when the concrete
-// reader is available. createAudioFileReader() returns nullptr in the stub build.
-
-#if defined(ORPHEUS_HAVE_SNDFILE)
-#include <sndfile.h>
+// --- decoding reader (temp WAV) ---------------------------------------------
 
 namespace {
-// Write a mono 48k WAV ramp (value == frame index) and return its path.
+// Write a mono 48k float WAV ramp (value == frame index) and return its path.
 std::string writeRampWav(int64_t frames) {
   std::string path =
       orpheus::tests::support::UniqueTempPath("orpheus_reverse_read_ramp", ".wav").string();
-  SF_INFO info;
-  info.samplerate = 48000;
-  info.channels = 1;
-  info.format = SF_FORMAT_WAV | SF_FORMAT_FLOAT;
-  info.frames = 0;
-  info.sections = 0;
-  info.seekable = 0;
-  SNDFILE* f = sf_open(path.c_str(), SFM_WRITE, &info);
-  if (!f) {
-    return "";
-  }
-  std::vector<float> ramp(static_cast<size_t>(frames));
-  for (int64_t i = 0; i < frames; ++i) {
-    ramp[static_cast<size_t>(i)] = static_cast<float>(i);
-  }
-  sf_writef_float(f, ramp.data(), frames);
-  sf_close(f);
+  orpheus::tests::support::WriteFloat32Wav(
+      path, 48000, 1, static_cast<uint64_t>(frames),
+      [](uint64_t frame, uint16_t) { return static_cast<float>(frame); });
   return path;
 }
 } // namespace
 
-TEST(ReverseReadSndfileTest, OverrideMatchesForwardOrderAndRestoresPosition) {
+TEST(ReverseReadDecodingReaderTest, WindowMatchesForwardOrderAndRestoresPosition) {
   auto reader = createAudioFileReader();
   ASSERT_NE(reader, nullptr);
 
@@ -230,7 +212,7 @@ TEST(ReverseReadSndfileTest, OverrideMatchesForwardOrderAndRestoresPosition) {
   std::remove(path.c_str());
 }
 
-TEST(ReverseReadSndfileTest, OverrideUnderflowClampsToTail) {
+TEST(ReverseReadDecodingReaderTest, UnderflowClampsToTail) {
   auto reader = createAudioFileReader();
   ASSERT_NE(reader, nullptr);
 
@@ -249,4 +231,3 @@ TEST(ReverseReadSndfileTest, OverrideUnderflowClampsToTail) {
   reader->close();
   std::remove(path.c_str());
 }
-#endif // ORPHEUS_HAVE_SNDFILE

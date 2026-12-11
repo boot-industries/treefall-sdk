@@ -47,11 +47,14 @@ Playback complete!
 
 ## Supported Audio Formats
 
-- **WAV** (PCM, IEEE float)
-- **AIFF** (PCM)
-- **FLAC** (lossless)
+- **WAV** (PCM, IEEE float), **AIFF** and **FLAC** (lossless), and **MP3**, on
+  every platform
+- **AAC-LC in MP4/M4A** on macOS, and on Windows where the Media Foundation AAC
+  decoder is present; not on Linux
 
-Formats are handled automatically by `libsndfile` - no format-specific code needed.
+The SDK picks the decoder from the file's content, so no format-specific code is
+needed. The full table, the refused formats and the error codes are in the
+"Audio File Formats" section of the [top-level README](../../README.md).
 
 ## Code Structure
 
@@ -138,7 +141,10 @@ For deterministic non-real-time composition, see `../offline_renderer/README.md`
 **Problem: "Failed to open audio file"**
 
 - Check file path is correct
-- Verify file format is supported (WAV/AIFF/FLAC)
+- Verify the file is a supported format (WAV, AIFF, FLAC, MP3, or AAC-LC in
+  MP4/M4A where the system has an AAC decoder); the error message says
+  "Unsupported audio format" for a recognised format the SDK does not decode and
+  "Audio decoder unavailable" when the system lacks the AAC decoder
 - Ensure file is not corrupted
 
 **Problem: "Failed to initialize audio driver"**
@@ -178,4 +184,4 @@ For deterministic non-real-time composition, see `../offline_renderer/README.md`
 
 ---
 
-**SDK Version:** 0.9.6
+**SDK Version:** 0.9.7

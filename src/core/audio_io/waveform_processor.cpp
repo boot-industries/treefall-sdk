@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include <orpheus/audio_file_reader_extended.h>
 
-#include "audio_file_reader_libsndfile.h"
+#include "decoding_audio_file_reader.h"
 
 #include <algorithm>
 #include <atomic>
@@ -22,7 +22,7 @@ namespace orpheus {
 /// - Memory optimization: For large files, use streaming reads (no full buffer load)
 class AudioFileReaderExtended : public IAudioFileReaderExtended {
 public:
-  AudioFileReaderExtended() : m_base_reader(std::make_unique<AudioFileReaderLibsndfile>()) {}
+  AudioFileReaderExtended() : m_base_reader(std::make_unique<DecodingAudioFileReader>()) {}
 
   ~AudioFileReaderExtended() override {
     // Wait for background thread to finish
@@ -287,7 +287,7 @@ private:
     return peak;
   }
 
-  std::unique_ptr<AudioFileReaderLibsndfile> m_base_reader;
+  std::unique_ptr<DecodingAudioFileReader> m_base_reader;
   AudioFileMetadata m_metadata;
 
   // Caching

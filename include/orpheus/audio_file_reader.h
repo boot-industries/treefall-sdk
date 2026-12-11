@@ -10,25 +10,33 @@
 
 namespace orpheus {
 
-/// Audio file format types
+/// Audio file format types. Values are stable; new formats are appended.
 enum class AudioFileFormat : uint8_t {
   Unknown = 0,
   WAV = 1,
   AIFF = 2,
   FLAC = 3,
-  MP3 = 4, // Future
-  OGG = 5  // Future
+  MP3 = 4, ///< MPEG-1, MPEG-2 and MPEG-2.5 Layer III
+  OGG = 5, ///< Recognised, refused with NotSupported
+  AAC = 6  ///< AAC-LC in an MP4 or M4A container
 };
 
-/// Audio file metadata
+/// Audio file metadata. Fields after `file_hash_sha256` were appended in 0.9.7
+/// and have default member initialisers, so aggregate initialisation written
+/// against earlier headers still compiles.
 struct AudioFileMetadata {
   AudioFileFormat format;       ///< File format type
-  uint32_t sample_rate;         ///< Sample rate in Hz (e.g., 48000)
+  uint32_t sample_rate;         ///< Sample rate in Hz of the PCM the reader returns
   uint16_t num_channels;        ///< Number of audio channels (1=mono, 2=stereo, etc.)
-  int64_t duration_samples;     ///< Total duration in sample frames
+  int64_t duration_samples;     ///< Frames the reader returns (after any gapless trim)
   uint16_t bit_depth;           ///< Represented bit depth (16, 24, 32), or 0 for other subtypes
-  std::string codec;            ///< Codec name (e.g., "PCM", "FLAC")
+  std::string codec;            ///< Codec name (e.g. "PCM_16", "FLOAT", "MP3", "AAC")
   std::string file_hash_sha256; ///< SHA-256 on reader open; empty for header-only probeAudioFile
+  bool is_lossy = false;        ///< True for MP3 and AAC sources
+  uint32_t bit_rate_bps = 0;    ///< Bit rate the file states, or 0 when it states none
+  uint32_t leading_trim_frames = 0;  ///< Frames removed before frame 0 (encoder and decoder delay)
+  uint32_t trailing_trim_frames = 0; ///< Frames removed after the last frame (encoder padding)
+  bool gapless_info_present = false; ///< True when the trims come from the file, not a default
 
   /// Derived: Duration in seconds
   double durationSeconds() const {
@@ -45,6 +53,11 @@ struct AudioFileMetadata {
 /// - open(), close(): Must be called from background/UI thread (NOT audio thread)
 /// - readSamples(), seek(): Can be called from background thread
 /// - getCurrentPosition(): Thread-safe, can be called from any thread
+/// - WAV, AIFF, FLAC and MP3: readSamples() takes no SDK lock and allocates nothing
+///   after open(); open(), seek(), close() and readSamplesEndingAt() may lock and allocate.
+/// - AAC (decoded by the operating system): readSamples() takes no SDK lock but may
+///   allocate and block inside AudioToolbox or Media Foundation. Control and worker
+///   threads only.
 ///
 /// Typical Usage:
 /// 1. Open file on background thread
@@ -59,11 +72,29 @@ public:
   /// This function opens the file, validates the format, and extracts metadata.
   /// It should be called from a background or UI thread (NOT audio thread).
   ///
-  /// @param file_path Path to audio file (absolute or relative)
+  /// @param file_path Path to audio file (absolute or relative; UTF-8)
   /// @return Result containing metadata, or error
   ///
-  /// @note Supports WAV, AIFF, FLAC formats
-  /// @note File must exist and be readable
+  /// @note The decoder is chosen from the file's content, not its extension.
+  ///       WAV, AIFF and FLAC read on every platform, as does MP3 (MPEG-1, MPEG-2 and
+  ///       MPEG-2.5 Layer III). AAC-LC in MP4/M4A reads where the operating system has
+  ///       a decoder: AudioToolbox on macOS, the Media Foundation AAC decoder on
+  ///       Windows where present, not Linux (see `queryAudioFileDecoder()`).
+  /// @note Errors: a missing, unreadable, corrupt or unrecognised file is InternalError
+  ///       ("Failed to open audio file: ..."); a recognised format the SDK does not
+  ///       decode (RIFX, Wave64, AU, CAF, Ogg, raw ADTS AAC, MPEG Layer I/II,
+  ///       free-format MP3, HE-AAC, multichannel AAC, ALAC, fragmented MP4) is
+  ///       NotSupported ("Unsupported audio format: ..."); a valid AAC file on a
+  ///       system without an AAC decoder is NotSupported ("Audio decoder unavailable:
+  ///       ..."); a file with no frames or an invalid rate or channel count is
+  ///       InvalidParameter ("Invalid audio file format").
+  /// @note duration_samples is the frame count after any gapless trim: MP3 from the
+  ///       LAME header (leading = encoder delay + 529, trailing = max(0, padding - 529)),
+  ///       AAC from iTunSMPB, else the edit list; with no such data nothing is trimmed
+  ///       and gapless_info_present is false.
+  /// @note The SHA-256 of the file is computed here; a failed hash leaves it empty
+  ///       without failing the open.
+  /// @note The file must exist and be readable
   virtual Result<AudioFileMetadata> open(const std::string& file_path) = 0;
 
   /// Read audio samples into interleaved buffer
@@ -123,7 +154,11 @@ public:
   /// @return Error code
   ///
   /// @note Position is clamped to [0, duration_samples]
-  /// @note Seeking may be slow for some formats (e.g., compressed)
+  /// @note Sample-exact for every format. MP3 matches an uninterrupted decode bit for
+  ///       bit; AAC matches it except for files coded with perceptual noise
+  ///       substitution, where noise bands differ (length and alignment stay exact).
+  ///       Seeking to the current position does nothing. Compressed formats cost an
+  ///       index lookup plus a short pre-roll, not a decode from the start.
   virtual SessionGraphError seek(int64_t sample_position) = 0;
 
   /// Close the audio file
@@ -149,7 +184,9 @@ public:
 
 /// Create an audio file reader instance
 ///
-/// Uses libsndfile for decoding (supports WAV, AIFF, FLAC).
+/// The reader selects a decoder from the file's content, not its extension.
+/// It never returns null; whether a format decodes on this system is reported
+/// by `queryAudioFileDecoder()` (audio_file_capabilities.h) and by `open()`.
 ///
 /// @return Unique pointer to audio file reader
 ORPHEUS_API std::unique_ptr<IAudioFileReader> createAudioFileReader();

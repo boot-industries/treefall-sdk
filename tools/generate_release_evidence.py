@@ -11,7 +11,6 @@ import json
 import os
 import pathlib
 import re
-import subprocess
 import uuid
 
 
@@ -31,17 +30,34 @@ def sdk_version(root: pathlib.Path) -> str:
     return match.group(1)
 
 
-def resolved_sndfile_version() -> str | None:
-    try:
-        result = subprocess.run(
-            ["pkg-config", "--modversion", "sndfile"],
-            check=True,
-            capture_output=True,
-            text=True,
+VENDORED_DR_LIBS = ("dr_wav.h", "dr_flac.h", "dr_mp3.h")
+
+
+def vendored_packages(root: pathlib.Path) -> list[dict]:
+    """SPDX packages for the vendored sources compiled into the libraries."""
+    directory = root / "third_party" / "dr_libs"
+    readme = (directory / "README.md").read_text(encoding="utf-8")
+    match = re.search(r"Pin: master commit `([0-9a-f]{40})`", readme)
+    if match is None:
+        raise RuntimeError("dr_libs pin not found in third_party/dr_libs/README.md")
+    commit = match.group(1)
+    packages = []
+    for header in VENDORED_DR_LIBS:
+        name = header.removesuffix(".h")
+        packages.append(
+            {
+                "SPDXID": f"SPDXRef-Package-{name.replace('_', '-')}",
+                "name": name,
+                "versionInfo": commit,
+                "downloadLocation": f"git+https://github.com/mackron/dr_libs@{commit}",
+                "filesAnalyzed": False,
+                "checksums": [{"algorithm": "SHA256", "checksumValue": sha256(directory / header)}],
+                "licenseConcluded": "MIT-0",
+                "licenseDeclared": "Unlicense OR MIT-0",
+                "copyrightText": "Copyright 2023 David Reid",
+            }
         )
-    except (FileNotFoundError, subprocess.CalledProcessError):
-        return None
-    return result.stdout.strip() or None
+    return packages
 
 
 def main() -> int:
@@ -86,14 +102,13 @@ def main() -> int:
             }
         )
 
-    external_refs = []
-    sndfile_version = resolved_sndfile_version()
-    if sndfile_version is not None:
-        external_refs.append(
+    vendored = vendored_packages(root)
+    for package in vendored:
+        relationships.append(
             {
-                "referenceCategory": "PACKAGE-MANAGER",
-                "referenceType": "purl",
-                "referenceLocator": f"pkgconfig/sndfile@{sndfile_version}",
+                "spdxElementId": "SPDXRef-Package-TreefallSDK",
+                "relationshipType": "CONTAINS",
+                "relatedSpdxElement": package["SPDXID"],
             }
         )
 
@@ -113,9 +128,10 @@ def main() -> int:
                 "filesAnalyzed": True,
                 "licenseConcluded": "MIT",
                 "licenseDeclared": "MIT",
-                "externalRefs": external_refs,
+                "externalRefs": [],
             }
-        ],
+        ]
+        + vendored,
         "files": files,
         "relationships": relationships,
     }

@@ -138,7 +138,7 @@ public:
 /// Create extended audio file reader
 ///
 /// Creates an audio file reader with waveform pre-processing capabilities.
-/// Uses libsndfile for decoding (supports WAV, AIFF, FLAC).
+/// Decodes every format `createAudioFileReader()` reads. Never returns null.
 ///
 /// @return Unique pointer to extended audio file reader
 ///

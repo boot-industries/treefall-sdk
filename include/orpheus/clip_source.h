@@ -4,7 +4,7 @@
 // Realtime clip playback sources.
 //
 // The transport's audio callback used to call IAudioFileReader::readSamples()
-// / seek() directly — blocking libsndfile decode on the audio thread (the
+// / seek() directly — blocking file decode on the audio thread (the
 // KNOWN_DEBT the realtime audit tracked). These classes are the
 // replacement contract: an IClipSource is an immutable, position-explicit,
 // audio-thread-only VIEW of decoded engine-rate PCM. All decode, resample,
