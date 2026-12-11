@@ -85,18 +85,20 @@ list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES audio_analysis.cpp)
 # R2: versioned media fingerprints and deterministic resolution.
 list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES media_integrity.cpp)
 
+# First-party WAV/AIFF/FLAC writer (no third-party dependency). Always built, so
+# createAudioFileWriter() never returns null.
+list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES audio_file_writer.cpp flac_encoder.cpp)
+
 if(NOT ORPHEUS_SNDFILE_PROVIDER_RESOLVED STREQUAL "None")
     list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES audio_file_reader_libsndfile.cpp)
-    list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES audio_file_writer_libsndfile.cpp) # ORP134 G5 / FTR007
     list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES resampling_audio_file_reader.cpp)
     list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES waveform_processor.cpp)
-    message(STATUS "✓ libsndfile FOUND - audio file reading/writing enabled (with waveform processing)")
+    message(STATUS "✓ libsndfile FOUND - audio file reading enabled (with waveform processing)")
 else()
-    # Provide stub implementations when libsndfile is not available
-    # This ensures the factory symbols exist for linking
+    # Provide a stub reader when libsndfile is not available
+    # This ensures the factory symbol exists for linking
     list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES create_audio_file_reader_stub.cpp)
-    list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES create_audio_file_writer_stub.cpp)
-    message(STATUS "✗ libsndfile NOT FOUND - using stub implementation (audio file I/O disabled)")
+    message(STATUS "✗ libsndfile NOT FOUND - using stub reader (audio file reading disabled)")
 endif()
 
 add_library(orpheus_audio_utils STATIC

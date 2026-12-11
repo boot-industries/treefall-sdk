@@ -2,6 +2,7 @@
 #include <orpheus/audio_file_capabilities.h>
 
 #include "audio_file_format.h"
+#include "audio_file_write_limits.h"
 
 #include <climits>
 #include <cstdint>
@@ -122,18 +123,16 @@ SessionGraphError preflightAudioFileWrite(const AudioFileWriterConfig& config) n
         config.format != AudioFileFormat::FLAC)) {
     return SessionGraphError::InvalidParameter;
   }
-#if defined(ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)
-  // sf_format_check accepts rates that the FLAC encoder cannot initialize.
-  if (config.format == AudioFileFormat::FLAC && config.sample_rate > 655350)
+  // Limits of the first-party writer: WAV and AIFF take up to 1024 channels at
+  // every accepted rate; FLAC is capped by its format at 8 channels and by the
+  // frame header's rate fields at 655350 Hz.
+  if (config.format == AudioFileFormat::FLAC) {
+    if (config.num_channels > kMaxFlacWriteChannels || config.sample_rate > kMaxFlacWriteSampleRate)
+      return SessionGraphError::InvalidParameter;
+  } else if (config.num_channels > kMaxWavAiffWriteChannels) {
     return SessionGraphError::InvalidParameter;
-  SF_INFO info{};
-  info.samplerate = static_cast<int>(config.sample_rate);
-  info.channels = config.num_channels;
-  info.format = sndfileFormatFor(config.format, config.sample_format);
-  return sf_format_check(&info) ? SessionGraphError::OK : SessionGraphError::InvalidParameter;
-#else
-  return SessionGraphError::NotReady;
-#endif
+  }
+  return SessionGraphError::OK;
 }
 
 Result<AudioFileMetadata> probeAudioFile(const std::string& path) {
