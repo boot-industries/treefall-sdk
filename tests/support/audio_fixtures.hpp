@@ -11,7 +11,7 @@
 //   const AudioFixtureEntry& facts = FindAudioFixture("flac_16bit_mono_44100.flac");
 //
 // The directory comes from the compile definition ORPHEUS_AUDIO_FIXTURES_DIR (set in CMake for
-// the targets that include this header).
+// the targets that include this header), unless $TREEFALL_AUDIO_FIXTURES_DIR is set.
 
 #ifndef ORPHEUS_AUDIO_FIXTURES_DIR
 #error                                                                                             \
@@ -88,7 +88,14 @@ inline std::vector<std::uint8_t> DecodeBase64(const std::string& text) {
   return out;
 }
 
+// $TREEFALL_AUDIO_FIXTURES_DIR, when set and non-empty, replaces the compiled-in directory so a
+// test executable copied away from the source tree (an acceptance kit) finds its fixtures.
 inline std::filesystem::path AudioFixtureDirectory() {
+  if (const char* override_dir = std::getenv("TREEFALL_AUDIO_FIXTURES_DIR")) {
+    if (*override_dir != '\0') {
+      return std::filesystem::path(override_dir);
+    }
+  }
   return std::filesystem::path(ORPHEUS_AUDIO_FIXTURES_DIR);
 }
 
