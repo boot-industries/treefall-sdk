@@ -13,6 +13,9 @@ Orpheus names are the frozen compatibility identity for C ABI 1.x.
 | Surface | macOS | Windows | Linux |
 | --- | --- | --- | --- |
 | Host-neutral core, session, transport, routing, analysis, writer/input | Supported; required CI | Supported; required Debug/Release CI | Supported; required Debug/Release CI |
+| Lossless audio file reading (WAV, AIFF, FLAC) and writing (WAV, AIFF, FLAC) | Supported; required CI | Supported; required Debug/Release CI | Supported; required Debug/Release CI |
+| MP3 decode | Supported; required CI | Supported; required Debug/Release CI | Supported; required Debug/Release CI |
+| AAC-LC (MP4/M4A) decode | Supported; required CI through AudioToolbox, and the test fails if the decoder is missing | Not release-supported: source and CrossOver (Wine) evidence only (see below) | Unavailable: no AAC decoder; `probeAudioFile` still reports the file and `open` returns `NotSupported` |
 | Installed CMake package and documented target manifest | Supported; clean-prefix fixture | Source/package validation only; WASAPI is not release-supported | Supported; clean-prefix fixture |
 | Dummy audio driver | Supported | Supported | Supported |
 | CoreAudio device backend | Supported on Apple platforms | Unavailable | Unavailable |
@@ -26,6 +29,38 @@ Orpheus names are the frozen compatibility identity for C ABI 1.x.
 package is consumed through documented targets in required CI. A device backend is
 not promoted to supported solely because its source compiles; it also requires the
 backend-specific conformance and real-device acceptance record.
+
+## Audio file decode tiers
+
+`README.md` ("Audio File Formats") lists what each format reads, the error
+codes and the gapless and seek rules; this section states how far each tier is
+proven.
+
+- **Lossless and MP3** decode inside the SDK with no operating-system
+  dependency. Their tests run on every required CI leg. Release macOS packages
+  declare macOS 14.0 as the minimum system version.
+- **AAC on macOS** is Supported: AudioToolbox decodes the packets the SDK's own
+  MP4 demuxer hands it, and the macOS CI leg must find the decoder.
+- **AAC on Windows** uses the Media Foundation AAC decoder [1]. It is not
+  release-supported. The evidence is the source plus runs of the AAC tests
+  under CrossOver (Wine), where they pass, though on some runs the decoder
+  transform's output-type setup failed (error `0xD000001D`; probably a
+  CrossOver fault, not confirmed). No real Windows machine has run them. The
+  hosted Windows CI runner is not expected to carry the decoder, because N and
+  KN editions lack it until the Media Feature Pack is installed [2] and
+  Windows Server documents Media Foundation as an installable feature [3]; where it
+  is absent the AAC tests skip, so hosted Windows CI proves no AAC decoding.
+  Promotion to Supported needs a passing acceptance record from a real Windows
+  PC, produced as described in [`DECODE_ACCEPTANCE.md`](DECODE_ACCEPTANCE.md).
+- **AAC on Linux** is Unavailable: the SDK parses the container but no decoder
+  exists. The Linux CI leg runs the unavailable path.
+- A consumer asks the system, not the operating-system name:
+  `queryAudioFileDecoder(AudioFileFormat::AAC)` returns `Available`,
+  `UnavailableOnThisSystem` or `NotBuilt`.
+- Known behaviours that stay as they are: an MP3 without a LAME header is not
+  trimmed; seeking inside an AAC file coded with perceptual noise substitution
+  is exact in length and alignment but not bit-identical to an uninterrupted
+  decode; the MP3 leading-junk scan stops at 32 KiB.
 
 ## Fixed remediation policy
 
@@ -120,5 +155,23 @@ Windows CI is compile/package conformance only and cannot promote the backend.
 - ASIO requires a separately supplied vendor SDK and is not part of release
   artifacts or required CI. It has fake-driver tests only and no real-device
   acceptance record.
+- AAC decode on Windows is not release-supported (see "Audio file decode
+  tiers"), and no AAC decoder exists on Linux.
 - Plugin hosting, network audio, WASM/mobile, and device-specific control drivers
   are outside the current released core.
+
+## References
+
+[1] Microsoft, "AAC Decoder," Microsoft Learn. [Online]. Available:
+https://learn.microsoft.com/en-us/windows/win32/medfound/aac-decoder.
+Accessed: Dec. 11, 2026.
+
+[2] Microsoft, "Media Feature Pack for Windows N," Microsoft Support.
+[Online]. Available:
+https://support.microsoft.com/en-us/windows/experience/platform-variants/media-feature-pack-for-windows-n.
+Accessed: Dec. 11, 2026.
+
+[3] Microsoft, "Desktop Experience Overview," Windows Server 2012 R2 and 2012,
+Microsoft Learn. [Online]. Available:
+https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/dn609826(v=ws.11).
+Accessed: Dec. 11, 2026.

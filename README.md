@@ -63,7 +63,10 @@ in the audit's target table in the same change.
 
 - CMake 3.22+
 - C++20 compiler: VS 2022 MSVC, Apple Clang with libc++, or GCC 11+
-- libsndfile (audio file I/O): Homebrew, apt, or vcpkg package
+- Audio file I/O needs no third-party library. On Linux the SHA-256 file hash uses
+  the OpenSSL `Crypto` development package (`libssl-dev` on Debian and Ubuntu);
+  macOS and Windows use only operating-system components (see
+  [Audio File Formats](#audio-file-formats))
 
 **Next Steps:**
 
@@ -250,6 +253,7 @@ artifact remain required; see the [support posture in `docs/SUPPORT_MATRIX.md`](
 - [Repository Layout](#repository-layout)
 - [CoreAudio Route Reliability](#coreaudio-route-reliability)
 - [Supported Platforms](#supported-platforms)
+- [Audio File Formats](#audio-file-formats)
 - [Getting Started](#getting-started)
   - [C++ Toolchain](#c-toolchain)
   - [Optional Targets](#optional-targets)
@@ -441,10 +445,13 @@ The Treefall SDK provides deterministic session/transport control for profession
 
 ### Audio I/O
 
-- **Audio file reader** – WAV/AIFF/FLAC via libsndfile. The
-  `TREEFALL_SNDFILE_PROVIDER=Auto|SndFile|PkgConfig|None` CMake choice resolves
-  one imported provider target; `None` builds dependency-free stubs and raw
-  producer paths never enter installed exports.
+- **Audio file reader** – WAV, AIFF and FLAC (lossless) and MP3 on every
+  platform, AAC-LC in MP4/M4A through the operating system's decoder on macOS
+  and, where the Media Foundation AAC decoder is present, on Windows. See
+  [Audio File Formats](#audio-file-formats) for the per-platform table, the
+  error contract, the length rules and the limits.
+- **Audio file writer** – WAV, AIFF and FLAC, written by SDK code and identical
+  on every platform; no MP3 or AAC writer.
 - **Platform drivers** – CoreAudio (supported), Dummy (supported); WASAPI, the
   optional source-only ASIO output backend (separately supplied vendor SDK,
   fake-driver tests only) and Linux device backends are not yet release-supported
@@ -532,6 +539,225 @@ architecture, backend, and unavailable-capability status, see
 [the support posture in `docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md).
 Planned backends are not shipped capabilities.
 
+## Audio File Formats
+
+The SDK reads and writes audio files with its own code and the operating
+system's decoders. There is no libsndfile or other audio-file library to
+install. `createAudioFileReader()`, `createAudioFileReaderExtended()`,
+`createAudioFileWriter()` and `probeAudioFile()` work in every build; the
+factories never return null.
+
+### What reads what
+
+| Format | macOS | Windows | Linux |
+| --- | --- | --- | --- |
+| WAV (PCM, float, `WAVE_FORMAT_EXTENSIBLE`, RF64/BW64), AIFF and AIFF-C, FLAC | Read | Read | Read |
+| MP3 (MPEG-1, MPEG-2 and MPEG-2.5 Layer III; mono or stereo) | Read | Read | Read |
+| AAC-LC in MP4 or M4A (mono or stereo) | Read through AudioToolbox | Read through the Media Foundation AAC decoder where it is present; not yet release-supported | Not read |
+
+- The decoder is chosen from the file's content, never its extension: an MP3
+  named `track.wav` decodes as MP3.
+- WAV, AIFF and FLAC decode through vendored dr_wav and dr_flac; MP3 uses the
+  frame decoder of dr_mp3, with the SDK's own frame sync, tag parsing, seek
+  index and gapless trimming. All three are MIT-0 [1] (see
+  [`THIRD_PARTY.md`](THIRD_PARTY.md)). Their headers are not installed.
+- AAC is demuxed by the SDK's own MP4 reader; only the packets-to-PCM step is
+  the operating system's: AudioToolbox on macOS [2] and the Media Foundation
+  AAC decoder on Windows [3]. The SDK vendors no AAC decoder.
+- The Media Foundation AAC decoder is part of Windows 7 and later [3], but N
+  and KN editions of Windows lack it until the Media Feature Pack is installed
+  [4], [5], and Windows Server documents Media Foundation as an installable
+  feature (stated for Windows Server 2012 R2 and 2012) [6].
+  A Windows machine without it reads no AAC. The Windows AAC path has been run
+  under CrossOver only and is not release-supported until it passes acceptance
+  on a real Windows PC ([`docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md)).
+- `queryAudioFileDecoder(format)` (`audio_file_capabilities.h`) says whether
+  files of a format decode on this machine: `Available`,
+  `UnavailableOnThisSystem` (the SDK decodes the format but the operating
+  system lacks the decoder: AAC on Linux, or on a Windows machine without the
+  AAC decoder) or `NotBuilt` (the SDK does not decode the format). Call it on a
+  control thread; the first AAC query may probe the system and the answer is
+  cached. `getAudioFileCapabilities()` stays a static policy table of seven
+  rows (Unknown, WAV, AIFF, FLAC, MP3, OGG, AAC) and does not probe.
+
+Recognised and refused with `NotSupported`: RIFX, Wave64, Sun AU, CAF and Ogg
+files; raw ADTS AAC; MPEG Layer I and II and free-format MP3; and, inside MP4,
+HE-AAC (SBR or parametric stereo), object types other than AAC-LC, more than
+two channels, ALAC and other non-AAC audio, fragmented files and files with no
+audio track. A multi-entry or empty edit list, or an edit-list rate other than
+1, is also refused unless an `iTunSMPB` tag decides the length.
+
+### Errors
+
+`IAudioFileReader::open()` and `probeAudioFile()` return these codes, with the
+message prefix shown:
+
+| Condition | Code | Message begins |
+| --- | --- | --- |
+| Missing, unreadable, corrupt or unrecognised file; too much junk before the first MP3 frame | `InternalError` | `Failed to open audio file: ` |
+| Recognised container or codec the SDK does not decode (list above) | `NotSupported` | `Unsupported audio format: ` |
+| Valid AAC file, but this system has no AAC decoder (`open` only; `probeAudioFile` still reports the file) | `NotSupported` | `Audio decoder unavailable: ` |
+| No frames, a rate or channel count that is not positive, an MP3 with tags only, a FLAC file that does not state its length | `InvalidParameter` | `Invalid audio file format` |
+| `probeAudioFile("")` | `InvalidParameter` | `Audio file path must not be empty` |
+
+A decode failure after `open` returns the error with `Failed to read samples: `;
+reading from a closed reader is `NotReady`. `probeAudioFile` reports the same
+`duration_samples`, `sample_rate` and `num_channels` as `open`, reads no
+samples and computes no hash.
+
+### Length, alignment and gapless
+
+`duration_samples` is the number of frames the reader returns after any trim,
+and `AudioFileMetadata` reports what was trimmed: `is_lossy`, `bit_rate_bps`
+(0 when the file states none), `leading_trim_frames`, `trailing_trim_frames`
+and `gapless_info_present` (true when the trims come from the file, not a
+default). The rules are fixed so that trim points stored in samples keep their
+meaning; a later release changes them only through an announced mechanism.
+
+- **MP3.** A LAME header inside the Xing or Info frame states the encoder delay
+  and padding [7]. The leading trim is the delay plus 529 frames, the decoder
+  delay [7], [8]; the trailing trim is the padding minus 529, never below zero,
+  and is applied only when the file holds as many audio frames as the tag
+  counts (a file cut short keeps its tail). A file without that header (no tag,
+  a Xing or Info frame without LAME fields, a VBRI frame) is not trimmed:
+  `gapless_info_present` is false and the file decodes every frame, so a file
+  from an encoder with LAME's defaults starts 1105 frames (576 of encoder
+  delay and 529 of decoder delay) after the source's first sample.
+- **AAC.** The `iTunSMPB` tag (priming, valid length, remainder) [9], [10]
+  decides when it is coherent; otherwise a single-entry edit list (media time
+  as priming, segment duration as length); otherwise there is no trim,
+  `gapless_info_present` is false and the length is the packet count times
+  1024. Priming is not taken from the operating system's decoder.
+- WAV, AIFF and FLAC are never trimmed.
+
+### Seeking
+
+`seek()` is sample-exact for every format and costs an index lookup plus a
+short pre-roll, never a decode from the start of the file.
+
+- **MP3** is bit-identical to an uninterrupted decode: the SDK first decodes
+  the preceding frames that rebuild the decoder's bit reservoir and overlap
+  state.
+- **AAC** is identical to an uninterrupted decode by the same operating-system
+  decoder, with exact length and alignment, except for files coded with
+  perceptual noise substitution, which FFmpeg's AAC encoder enables by default
+  [11]. The decoder's noise generator cannot be reproduced after a bounded
+  pre-roll, so after a jump the noise bands of such a file differ slightly
+  from an uninterrupted decode.
+- Seeking to the current position is a no-op, so the sequential page refills of
+  a streaming source are seamless. Only real jumps (cue points, a loop restart
+  in a streaming source, scrubbing) decode again.
+
+### Threads
+
+Nothing in the SDK calls a reader from the audio callback; keep it that way.
+For WAV, AIFF, FLAC and MP3, `readSamples()` takes no SDK lock and allocates
+nothing after `open()`; `open()`, `seek()`, `close()` and
+`readSamplesEndingAt()` may lock and allocate. AAC `readSamples()` takes no SDK
+lock but may allocate and block inside AudioToolbox or Media Foundation, so it
+belongs on a control or worker thread only; a blocked read stalls every
+streaming source that shares the media worker.
+
+### Stated limits
+
+- MP3: up to 32 KiB of junk may precede the first frame; ID3v2 tags of any
+  size are skipped before that count. Decoding stops at the first invalid,
+  incomplete or changed frame (version, layer, rate or channels); it does not
+  resynchronise mid-stream. ID3v1, APEv2 and appended ID3v2.4 tags are ignored.
+- AIFF is read by dr_wav, which does not support AIFF ADPCM or AIFF metadata
+  [1]; a 20-bit AIFF reports a bit depth of 24. Only 16, 24 and 32-bit integer
+  and 32-bit float sources report a bit depth and a `codec` of `PCM_16`,
+  `PCM_24`, `PCM_32` or `FLOAT`; other sample types (8-bit, 64-bit float,
+  A-law, mu-law, ADPCM) decode to float with bit depth 0 and codec `UNKNOWN`.
+- FLAC: 8, 16 and 24-bit files are read; 12, 20 and 32-bit files fail `open`
+  with `InternalError`.
+
+### Writing
+
+| Container | Sample formats | Limits |
+| --- | --- | --- |
+| WAV | Int16, Int24, Float32 | 1 to 1024 channels |
+| AIFF | Int16, Int24; Float32 as AIFF-C `FL32` | 1 to 1024 channels |
+| FLAC | Int16, Int24 | 1 to 8 channels, up to 655350 Hz |
+
+The writers are SDK code, so every build on every platform writes the same
+bytes. In a comparison of 900 configurations against libsndfile 1.2.2, WAV and
+AIFF files were byte-identical except where libsndfile wrote a damaged file:
+an AIFF-C float file shorter than 16 + 8 × channels bytes, and an AIFF sample
+rate of 2^30 Hz or more. FLAC bytes differ from libFLAC's (fixed predictors in
+4096-frame blocks, so files can be larger) but decode to the same samples and
+carry the audio's MD5.
+A WAV or AIFF write that would pass 4 GiB stops at the 32-bit container limit,
+returns `InternalError` with the frames it stored, and leaves a valid file.
+
+### Dependencies
+
+File I/O needs no audio-file library on any platform. The system pieces it uses
+are:
+
+- **Linux:** the OpenSSL `Crypto` library, for the SHA-256 that `open()` stores
+  in `file_hash_sha256`. An installed package finds it with
+  `find_dependency(OpenSSL COMPONENTS Crypto)`.
+- **macOS:** `Treefall::audio_utils` links the AudioToolbox and CoreFoundation
+  frameworks (AAC decoding). The hash uses CommonCrypto.
+- **Windows:** `Treefall::audio_utils` links `bcrypt` (hash), `mfuuid` and
+  `ole32` (Media Foundation GUIDs and COM). `mfplat.dll` is loaded at run time,
+  when the AAC decoder is first queried or used, so a program built with the
+  SDK starts on an N or KN edition that lacks it.
+
+### References
+
+[1] D. Reid, "dr_libs: single-file audio decoders (dr_wav, dr_flac, dr_mp3),"
+GitHub, commit `dfbebc36e7a17a0f9511798c1bd77d96f0e74413`. [Online]. Available:
+https://github.com/mackron/dr_libs/blob/dfbebc36e7a17a0f9511798c1bd77d96f0e74413/dr_wav.h
+(licence: "Choice of public domain or MIT-0"; AIFF limits in the header
+comment). Accessed: Dec. 11, 2026.
+
+[2] Apple Inc., "Audio Toolbox," Apple Developer Documentation. [Online].
+Available: https://developer.apple.com/documentation/audiotoolbox. Accessed:
+Dec. 11, 2026.
+
+[3] Microsoft, "AAC Decoder," Microsoft Learn. [Online]. Available:
+https://learn.microsoft.com/en-us/windows/win32/medfound/aac-decoder.
+Accessed: Dec. 11, 2026.
+
+[4] Microsoft, "Media Feature Pack for Windows N," Microsoft Support.
+[Online]. Available:
+https://support.microsoft.com/en-us/windows/experience/platform-variants/media-feature-pack-for-windows-n.
+Accessed: Dec. 11, 2026.
+
+[5] Microsoft, "Media Feature Pack list for Windows N editions," Microsoft
+Support. [Online]. Available:
+https://support.microsoft.com/en-us/windows/experience/platform-variants/media-feature-pack-list-for-windows-n-editions.
+Accessed: Dec. 11, 2026.
+
+[6] Microsoft, "Desktop Experience Overview," Windows Server 2012 R2 and 2012,
+Microsoft Learn. [Online]. Available:
+https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/dn609826(v=ws.11).
+Accessed: Dec. 11, 2026.
+
+[7] G. Bouvigne, "Mp3 Info Tag revision 1 specifications." [Online]. Available:
+http://gabriel.mp3-tech.org/mp3infotag.html. Accessed: Dec. 11, 2026.
+
+[8] D. Reid, "dr_mp3.h," in "dr_libs," GitHub, commit
+`dfbebc36e7a17a0f9511798c1bd77d96f0e74413` (Xing/Info parsing adds 528 + 1
+frames of decoder delay and subtracts them from the padding). [Online].
+Available:
+https://github.com/mackron/dr_libs/blob/dfbebc36e7a17a0f9511798c1bd77d96f0e74413/dr_mp3.h.
+Accessed: Dec. 11, 2026.
+
+[9] Apple Inc., "Technical Note TN2258: AAC Audio - Encoder Delay and
+Synchronization," Apple Developer Library, Nov. 19, 2009. [Online]. Available:
+https://developer.apple.com/library/archive/technotes/tn2258/_index.html.
+Accessed: Dec. 11, 2026.
+
+[10] FFmpeg, "libavformat/mov.c" (parsing of the `iTunSMPB` item). [Online].
+Available: https://github.com/FFmpeg/FFmpeg/blob/master/libavformat/mov.c.
+Accessed: Dec. 11, 2026.
+
+[11] FFmpeg, "FFmpeg Codecs Documentation: aac (`aac_pns`)." [Online].
+Available: https://ffmpeg.org/ffmpeg-codecs.html#aac. Accessed: Dec. 11, 2026.
+
 ## Getting Started
 
 ### C++ Toolchain
@@ -539,6 +765,8 @@ Planned backends are not shipped capabilities.
 1. Install the prerequisites:
    - CMake 3.22+
    - A C++20-capable compiler (MSVC 2019+, Clang 13+, or GCC 11+)
+   - Linux only: the OpenSSL development package (`libssl-dev`); audio file I/O needs
+     no other library on any platform
    - Ninja or Make (optional, for faster incremental builds)
 2. Configure, build, and test the core library:
 
@@ -565,13 +793,13 @@ disabling the first option does not clear a cached shared-core setting.
 
 Set `-DTREEFALL_ENABLE_LTO=ON` to build with link-time optimisation.
 
-SDK linkage does not select the linkage of libsndfile or its codec dependencies.
-`TREEFALL_SNDFILE_PROVIDER=None` disables audio-file I/O; it is not a
-drop-in packaging alternative for apps that need file playback. An installed
-SDK or a static SDK build does not make an application self-contained. For
-distribution, inspect the final application's transitive runtime dependencies
-and package them as needed. On macOS, verify install names, runtime search
-paths and launch on a machine without the build tree or development packages.
+The SDK links no audio-file library, so there is no libsndfile or codec library
+to package. An installed SDK or a static SDK build still does not make an
+application self-contained. For distribution, inspect the final application's
+transitive runtime dependencies and package them as needed. On macOS, verify
+install names, runtime search paths and launch on a machine without the build
+tree or development packages. The release macOS packages declare macOS 14.0 as
+their minimum system version.
 
 ### Optional Targets
 
@@ -587,10 +815,10 @@ configuration:
 
   Includes:
   - `Treefall::transport` – Lock-free transport controller for clip playback
-  - `Treefall::audio_utils` – Audio analysis and file I/O (file I/O requires libsndfile)
+  - `Treefall::audio_utils` – Audio analysis and file I/O (no third-party file
+    library; see [Audio File Formats](#audio-file-formats) for the system
+    libraries it links)
   - `Treefall::audio_io` – Host-neutral audio I/O and Dummy driver
-
-  **Install libsndfile:** `brew install libsndfile` (macOS) or `vcpkg install libsndfile` (Windows)
 
 - **JUCE demo application** – build an interactive host for session inspection:
 

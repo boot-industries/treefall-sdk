@@ -17,7 +17,7 @@ enum class AudioFileFormat : uint8_t {
   AIFF = 2,
   FLAC = 3,
   MP3 = 4, ///< MPEG-1, MPEG-2 and MPEG-2.5 Layer III
-  OGG = 5, ///< Recognised, not decoded
+  OGG = 5, ///< Recognised, refused with NotSupported
   AAC = 6  ///< AAC-LC in an MP4 or M4A container
 };
 
@@ -53,6 +53,11 @@ struct AudioFileMetadata {
 /// - open(), close(): Must be called from background/UI thread (NOT audio thread)
 /// - readSamples(), seek(): Can be called from background thread
 /// - getCurrentPosition(): Thread-safe, can be called from any thread
+/// - WAV, AIFF, FLAC and MP3: readSamples() takes no SDK lock and allocates nothing
+///   after open(); open(), seek(), close() and readSamplesEndingAt() may lock and allocate.
+/// - AAC (decoded by the operating system): readSamples() takes no SDK lock but may
+///   allocate and block inside AudioToolbox or Media Foundation. Control and worker
+///   threads only.
 ///
 /// Typical Usage:
 /// 1. Open file on background thread
@@ -67,11 +72,29 @@ public:
   /// This function opens the file, validates the format, and extracts metadata.
   /// It should be called from a background or UI thread (NOT audio thread).
   ///
-  /// @param file_path Path to audio file (absolute or relative)
+  /// @param file_path Path to audio file (absolute or relative; UTF-8)
   /// @return Result containing metadata, or error
   ///
-  /// @note Supports WAV, AIFF, FLAC formats
-  /// @note File must exist and be readable
+  /// @note The decoder is chosen from the file's content, not its extension.
+  ///       WAV, AIFF and FLAC read on every platform, as does MP3 (MPEG-1, MPEG-2 and
+  ///       MPEG-2.5 Layer III). AAC-LC in MP4/M4A reads where the operating system has
+  ///       a decoder: AudioToolbox on macOS, the Media Foundation AAC decoder on
+  ///       Windows where present, not Linux (see `queryAudioFileDecoder()`).
+  /// @note Errors: a missing, unreadable, corrupt or unrecognised file is InternalError
+  ///       ("Failed to open audio file: ..."); a recognised format the SDK does not
+  ///       decode (RIFX, Wave64, AU, CAF, Ogg, raw ADTS AAC, MPEG Layer I/II,
+  ///       free-format MP3, HE-AAC, multichannel AAC, ALAC, fragmented MP4) is
+  ///       NotSupported ("Unsupported audio format: ..."); a valid AAC file on a
+  ///       system without an AAC decoder is NotSupported ("Audio decoder unavailable:
+  ///       ..."); a file with no frames or an invalid rate or channel count is
+  ///       InvalidParameter ("Invalid audio file format").
+  /// @note duration_samples is the frame count after any gapless trim: MP3 from the
+  ///       LAME header (leading = encoder delay + 529, trailing = max(0, padding - 529)),
+  ///       AAC from iTunSMPB, else the edit list; with no such data nothing is trimmed
+  ///       and gapless_info_present is false.
+  /// @note The SHA-256 of the file is computed here; a failed hash leaves it empty
+  ///       without failing the open.
+  /// @note The file must exist and be readable
   virtual Result<AudioFileMetadata> open(const std::string& file_path) = 0;
 
   /// Read audio samples into interleaved buffer
@@ -131,7 +154,11 @@ public:
   /// @return Error code
   ///
   /// @note Position is clamped to [0, duration_samples]
-  /// @note Seeking may be slow for some formats (e.g., compressed)
+  /// @note Sample-exact for every format. MP3 matches an uninterrupted decode bit for
+  ///       bit; AAC matches it except for files coded with perceptual noise
+  ///       substitution, where noise bands differ (length and alignment stay exact).
+  ///       Seeking to the current position does nothing. Compressed formats cost an
+  ///       index lookup plus a short pre-roll, not a decode from the start.
   virtual SessionGraphError seek(int64_t sample_position) = 0;
 
   /// Close the audio file

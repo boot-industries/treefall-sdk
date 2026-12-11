@@ -24,11 +24,11 @@ struct AudioFileCapabilities {
   std::span<const AudioFileCodecCapabilities> codecs;
 };
 
-/// Return codec policy and provider availability without allocating or probing.
+/// Return codec policy without allocating or probing.
 /// Rows describe SDK policy, independently of what this system can decode: WAV,
-/// AIFF, FLAC, MP3 and AAC have documented decoding coverage. Whether a decoder
-/// works on this machine is `queryAudioFileDecoder`; actual-file acceptance is
-/// `probeAudioFile`.
+/// AIFF, FLAC, MP3 and AAC have documented decoding coverage (AAC still needs an
+/// operating-system decoder). Whether a decoder works on this machine is
+/// `queryAudioFileDecoder`; actual-file acceptance is `probeAudioFile`.
 ORPHEUS_API AudioFileCapabilities getAudioFileCapabilities() noexcept;
 
 /// Whether a format's decoder works in this build on this system.
