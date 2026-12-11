@@ -59,22 +59,21 @@ inline void AppendDecodeEvidence(const DecodeEvidence& record) {
       << ",\"marker_frame\":" << record.marker_frame
       << ",\"error_ratio_db\":" << record.error_ratio_db << ",\"pcm_hash\":\"" << record.pcm_hash
       << "\"}\n";
+}
 
-  /// Writes the decoded interleaved float PCM to
-  /// <dir>/pcm-<platform>/<file>.f32 (little-endian float32) so the comparison
-  /// step can measure the largest sample difference between platforms.
-  inline void WriteDecodedPcmEvidence(const std::string& file, const float* samples, size_t count) {
-    const char* dir = std::getenv("TREEFALL_DECODE_EVIDENCE_DIR");
-    if (dir == nullptr || *dir == '\0') {
-      return;
-    }
-    const auto folder =
-        std::filesystem::path(dir) / (std::string("pcm-") + DecodeEvidencePlatform());
-    std::filesystem::create_directories(folder);
-    std::ofstream out(folder / (file + ".f32"), std::ios::binary | std::ios::trunc);
-    out.write(reinterpret_cast<const char*>(samples),
-              static_cast<std::streamsize>(count * sizeof(float)));
+/// Writes the decoded interleaved float PCM to
+/// <dir>/pcm-<platform>/<file>.f32 (little-endian float32) so the comparison
+/// step can measure the largest sample difference between platforms.
+inline void WriteDecodedPcmEvidence(const std::string& file, const float* samples, size_t count) {
+  const char* dir = std::getenv("TREEFALL_DECODE_EVIDENCE_DIR");
+  if (dir == nullptr || *dir == '\0') {
+    return;
   }
+  const auto folder = std::filesystem::path(dir) / (std::string("pcm-") + DecodeEvidencePlatform());
+  std::filesystem::create_directories(folder);
+  std::ofstream out(folder / (file + ".f32"), std::ios::binary | std::ios::trunc);
+  out.write(reinterpret_cast<const char*>(samples),
+            static_cast<std::streamsize>(count * sizeof(float)));
 }
 
 } // namespace orpheus::tests::support
