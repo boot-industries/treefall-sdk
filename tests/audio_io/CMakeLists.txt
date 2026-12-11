@@ -196,6 +196,16 @@ target_compile_definitions(audio_test_support_test PRIVATE
     ORPHEUS_AUDIO_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/audio")
 orpheus_enable_warnings(audio_test_support_test)
 
+# The committed audio corpus (tests/fixtures/audio: base64 text plus MANIFEST.json): every entry
+# must decode to its recorded SHA-256.
+orpheus_add_gtest(audio_fixture_manifest_test
+    LIBS orpheus_audio_utils
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/tests
+    LABELS "fast;unit")
+target_compile_definitions(audio_fixture_manifest_test PRIVATE
+    ORPHEUS_AUDIO_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/audio")
+orpheus_enable_warnings(audio_fixture_manifest_test)
+
 # Developer tool, never run by ctest: writes the source WAVs the committed fixtures were encoded
 # from. tools/make_audio_fixtures.py builds and runs it.
 add_executable(make_audio_fixture_sources make_audio_fixture_sources.cpp)
