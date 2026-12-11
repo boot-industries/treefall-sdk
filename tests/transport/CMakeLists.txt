@@ -34,6 +34,15 @@ orpheus_add_gtest(out_point_enforcement_test
     LIBS ${_transport_libs}
     INCLUDES ${_transport_includes})
 
+# R14: an MP3 clip renders identically through the prepared and the streaming source, at
+# every block size.
+orpheus_add_gtest(streaming_lossy_test
+    LIBS ${_transport_libs}
+    INCLUDES ${_transport_includes} ${CMAKE_SOURCE_DIR}/tests
+    LABELS "unit")
+target_compile_definitions(streaming_lossy_test PRIVATE
+    ORPHEUS_AUDIO_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/audio")
+
 # Integration tests (requires orpheus_audio_io)
 if(TARGET orpheus_audio_io)
 
