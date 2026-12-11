@@ -548,8 +548,8 @@ def encode_and_check(spec, work, sources, versions):
                 tags.append(f"AudioObjectType={info['audio_object_type']}")
             if info.get("sbr_extension"):
                 ext_type, sbr, ext_rate = info["sbr_extension"]
-                tags.append(f"ASC SBR extension (type {ext_type}, sbr={'on' if sbr else 'off'}, "
-                            f"rate {ext_rate})")
+                tags.append("ASC SBR extension (sbr on, output rate %s)" % ext_rate if sbr
+                            else f"ASC SBR extension (type {ext_type}, sbr off)")
             entry["tags"] = ",".join(tags)
             entry["has_edit_list"] = info["has_edit_list"]
             entry["has_itunsmpb"] = info["has_itunsmpb"]
