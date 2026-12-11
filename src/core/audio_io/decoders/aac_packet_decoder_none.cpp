@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Platforms without an operating-system AAC decoder in this build (Linux, and
-// Windows until its Media Foundation decoder is added): the container is still
-// parsed, so probeAudioFile works, and a Read open reports the decoder as
+// Platforms without an operating-system AAC decoder in this build (Linux): the
+// container is still parsed, so probeAudioFile works, and a Read open reports the decoder as
 // unavailable.
 #include "aac_packet_decoder.h"
 
