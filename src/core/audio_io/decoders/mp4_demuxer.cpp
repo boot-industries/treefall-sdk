@@ -180,7 +180,7 @@ public:
     }
     value = 0;
     for (unsigned i = 0; i < count; ++i, ++pos_) {
-      const uint32_t bit = (data_[pos_ >> 3] >> (7 - (pos_ & 7))) & 1u;
+      const uint32_t bit = (static_cast<uint32_t>(data_[pos_ >> 3]) >> (7 - (pos_ & 7))) & 1u;
       value = (value << 1) | bit;
     }
     return true;
@@ -640,7 +640,7 @@ bool Parser::parseEsds(Bytes esds, uint32_t sample_entry_rate) {
     if (es.size() <= skip) {
       return corrupt("invalid esds descriptor");
     }
-    skip += 1 + es[skip];
+    skip += 1u + static_cast<size_t>(es[skip]);
   }
   if ((flags & 0x20u) != 0) {
     skip += 2;

@@ -82,7 +82,8 @@ Boundaries walkFrames(const Bytes& bytes) {
     const unsigned divider =
         (bytes[pos + 1] & 0x18) == 0x18 ? 1 : ((bytes[pos + 1] & 0x18) == 0x10 ? 2 : 4);
     const uint32_t rate = std::array<uint32_t, 3>{44100, 48000, 32000}[rate_index] / divider;
-    const uint32_t kbps = (mpeg1 ? kKbpsMpeg1 : kKbpsMpeg2)[bytes[pos + 2] >> 4];
+    const uint16_t* kbps_table = mpeg1 ? kKbpsMpeg1 : kKbpsMpeg2;
+    const uint32_t kbps = kbps_table[bytes[pos + 2] >> 4];
     result.samples_per_frame = mpeg1 ? 1152 : 576;
     const size_t size =
         (result.samples_per_frame / 8) * kbps * 1000 / rate + ((bytes[pos + 2] >> 1) & 1u);
@@ -265,7 +266,7 @@ protected:
 
 void judgeCorpusFile(const CorpusRow& row, const std::filesystem::path& path) {
   SCOPED_TRACE(row.name);
-  const auto& facts = FindAudioFixture(row.name);
+  const auto facts = FindAudioFixture(row.name);
   Decoded decoded;
   ASSERT_TRUE(decodeAll(path, decoded));
   const AudioFileMetadata& meta = decoded.metadata;

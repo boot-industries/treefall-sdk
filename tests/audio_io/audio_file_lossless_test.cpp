@@ -819,7 +819,7 @@ TEST_F(FlacTest, UnknownTotalSamplesIsRefusedAsInvalidFormat) {
 }
 
 TEST_F(FlacTest, LeadingId3TagsAreSkipped) {
-  const AudioFixtureEntry& entry = FindAudioFixture("flac_16bit_stereo_48000_blk1024.flac");
+  const AudioFixtureEntry entry = FindAudioFixture("flac_16bit_stereo_48000_blk1024.flac");
   const std::string source = MaterializeAudioFixture(entry.name, dir.path()).string();
   std::vector<std::uint8_t> bytes = {'I', 'D', '3', 3, 0, 0, 0, 0, 0, 40};
   bytes.insert(bytes.end(), 40, 0x20);
@@ -832,7 +832,7 @@ TEST_F(FlacTest, LeadingId3TagsAreSkipped) {
 }
 
 TEST_F(FlacTest, TruncatedStreamReadsWhatIsThereAndStops) {
-  const AudioFixtureEntry& entry = FindAudioFixture("flac_16bit_stereo_44100_noseektable.flac");
+  const AudioFixtureEntry entry = FindAudioFixture("flac_16bit_stereo_44100_noseektable.flac");
   std::vector<std::uint8_t> bytes = ReadFileBytes(MaterializeAudioFixture(entry.name, dir.path()));
   bytes.resize(bytes.size() * 3 / 5);
   const Decoded decoded = DecodeAll(Store("cut.flac", bytes));

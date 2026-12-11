@@ -834,7 +834,7 @@ TEST(AacCorpusGaplessTest, ProbeReportsTheSourceLengthFromBothEncodersWithoutADe
   support::UniqueTempDir dir("audio_file_aac_probe");
   for (const char* name : kAacFixtures) {
     SCOPED_TRACE(name);
-    const auto& entry = support::FindAudioFixture(name);
+    const auto entry = support::FindAudioFixture(name);
     const auto probed = probeAudioFile(fixture(dir, name));
     ASSERT_TRUE(probed.isOk()) << probed.errorMessage;
     EXPECT_EQ(probed.value.duration_samples, entry.frames);
@@ -852,7 +852,7 @@ TEST(AacCorpusGaplessTest, ProbeReportsTheSourceLengthFromBothEncodersWithoutADe
 // whole decoded length is reported and the file says so.
 TEST(AacCorpusGaplessTest, AnEditListRenamedToFreeLeavesNoGaplessInformation) {
   support::UniqueTempDir dir("audio_file_aac_noedts");
-  const auto& entry = support::FindAudioFixture("m4a_ffmpeg_aac_stereo_44100.m4a");
+  const auto entry = support::FindAudioFixture("m4a_ffmpeg_aac_stereo_44100.m4a");
   const auto with = probeAudioFile(fixture(dir, "m4a_ffmpeg_aac_stereo_44100.m4a"));
   ASSERT_TRUE(with.isOk());
   Bytes bytes = support::ReadFileBytes(dir.path() / "m4a_ffmpeg_aac_stereo_44100.m4a");
@@ -983,7 +983,7 @@ std::vector<float> decodeAll(IAudioFileReader& reader, const AudioFileMetadata& 
 
 TEST_P(AacSystemDecoderTest, LengthAlignmentMarkerAndErrorFloorAgainstTheSource) {
   const CorpusThreshold& threshold = GetParam();
-  const auto& entry = support::FindAudioFixture(threshold.name);
+  const auto entry = support::FindAudioFixture(threshold.name);
   auto reader = createAudioFileReader();
   const auto opened = reader->open(fixture(dir_, threshold.name));
   ASSERT_TRUE(opened.isOk()) << opened.errorMessage;
