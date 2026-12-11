@@ -34,7 +34,7 @@ TEST_F(AudioFileCapabilitiesTest, RegistrySeparatesPolicyFromProviderAvailabilit
   for (size_t i = 0; i < formats.size(); ++i) {
     const auto& codec = capabilities.codecs[i];
     EXPECT_EQ(codec.format, formats[i]);
-    EXPECT_EQ(codec.documented_read_support, i >= 1 && i <= 3);
+    EXPECT_EQ(codec.documented_read_support, i >= 1 && i <= 4);
     if (i >= 1 && i <= 3) {
       ASSERT_EQ(codec.write_sample_formats.size(), i == 3 ? 2u : 3u);
       EXPECT_EQ(codec.write_sample_formats[0], AudioSampleFormat::Int16);

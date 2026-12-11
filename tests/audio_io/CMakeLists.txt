@@ -95,6 +95,17 @@ orpheus_add_gtest(audio_decoder_seam_test
     INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core
     LABELS "fast;unit")
 
+# MP3 decode: exact length and alignment, bit-identical seek, refusals, malformed inputs and the
+# allocation-free read path, over the committed corpus.
+orpheus_add_gtest(audio_file_mp3_test
+    LIBS orpheus_audio_utils
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core ${CMAKE_SOURCE_DIR}/tests
+    LABELS "unit"
+    RT_GUARD)
+target_compile_definitions(audio_file_mp3_test PRIVATE
+    ORPHEUS_AUDIO_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/audio")
+orpheus_enable_warnings(audio_file_mp3_test)
+
 # Dummy driver tests
 orpheus_add_gtest(dummy_driver_test
     LIBS orpheus_audio_io orpheus_session
