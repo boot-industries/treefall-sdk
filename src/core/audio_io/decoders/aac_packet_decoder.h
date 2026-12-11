@@ -43,8 +43,8 @@ public:
   /// frame count, at most kAacFramesPerPacket. Frames come out in stream order:
   /// output frame k is always frame k of the stream decoded from the first
   /// access unit fed after configure() or reset(). A system decoder that holds
-  /// its output back (Windows holds the first access unit's PCM until the second
-  /// arrives) returns fewer frames, even 0, and hands the held frames out on
+  /// its output back (Windows' transform answers the first access unit with
+  /// none) returns fewer frames, even 0, and hands the held frames out on
   /// later calls and from drain(); one that emits exactly kAacFramesPerPacket
   /// per access unit (AudioToolbox) never holds any.
   virtual Result<size_t> decode(const uint8_t* packet, size_t size, float* out) = 0;

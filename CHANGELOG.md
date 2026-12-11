@@ -39,9 +39,10 @@ and AAC. Rebuild all C++ consumers against matching headers and libraries:
   an uninterrupted decode except in files coded with perceptual noise
   substitution (FFmpeg's AAC encoder uses it by default), where noise bands
   differ after a jump. Seeking to the current position is a no-op, so
-  sequential page refills of a streaming source are seamless. The Windows AAC
-  path is not release-supported until a real Windows PC passes acceptance (see
-  `docs/SUPPORT_MATRIX.md`).
+  sequential page refills of a streaming source are seamless. On Windows the
+  AAC tests run in CI on Windows Server 2022, where the decoder is present;
+  the Windows AAC path is not release-supported until a Windows 10 or 11
+  desktop PC passes acceptance (see `docs/SUPPORT_MATRIX.md`).
 - **`queryAudioFileDecoder(AudioFileFormat)`** and `AudioDecoderAvailability`
   (`Available`, `UnavailableOnThisSystem`, `NotBuilt`) tell a control thread
   whether a format decodes on this machine, without opening a file.

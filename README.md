@@ -568,9 +568,10 @@ factories never return null.
   and KN editions of Windows lack it until the Media Feature Pack is installed
   [4], [5], and Windows Server documents Media Foundation as an installable
   feature (stated for Windows Server 2012 R2 and 2012) [6].
-  A Windows machine without it reads no AAC. The Windows AAC path has been run
-  under CrossOver only and is not release-supported until it passes acceptance
-  on a real Windows PC ([`docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md)).
+  A Windows machine without it reads no AAC. The Windows AAC tests run in CI on
+  Windows Server 2022, where the decoder is present, and under CrossOver; the
+  path is not release-supported until it passes acceptance on a Windows 10 or
+  11 desktop PC ([`docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md)).
 - `queryAudioFileDecoder(format)` (`audio_file_capabilities.h`) says whether
   files of a format decode on this machine: `Available`,
   `UnavailableOnThisSystem` (the SDK decodes the format but the operating

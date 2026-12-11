@@ -10,7 +10,7 @@ the media and the procedure that let a person confirm it and judge whether to sh
 | --- | --- | --- |
 | 1 | An MP3 without a LAME/Info gapless tag is not trimmed: it decodes 1105 frames late | [Procedure 1](#procedure-1-mp3-without-a-gapless-tag) |
 | 2 | An AAC file that uses perceptual noise substitution (PNS) does not seek bit-identically | [Procedure 2](#procedure-2-aac-seek-on-pns-files) |
-| 3 | AAC decode on Windows is proven under a compatibility layer only | [Procedure 3](#procedure-3-aac-on-a-real-windows-pc) |
+| 3 | AAC decode on Windows is proven on Windows Server CI and under a compatibility layer, not on a desktop PC | [Procedure 3](#procedure-3-aac-on-a-real-windows-pc) |
 
 A fourth stated limit needs no procedure: the MP3 reader skips ID3v2 tags of any size, then
 accepts at most 32 KiB of other leading junk before the first frame.
@@ -147,10 +147,12 @@ notes for the PNS file against the `nopns` twin.
 ## Procedure 3: AAC on a real Windows PC
 
 **Behaviour.** AAC decodes through the Media Foundation AAC decoder [3]. Its behaviour has been
-proven under a compatibility layer only. On Windows Server, Media Foundation is an optional
-feature (`Server-Media-Foundation`) [4], so the AAC tests can skip on a server-based CI image;
-N editions of Windows omit the media technologies until the Media Feature Pack is installed [5].
-Until this procedure passes on a real PC, Windows AAC stays below the supported tier.
+proven on the Windows Server 2022 CI image, which carries the decoder, and under a compatibility
+layer, not on a desktop edition. On Windows Server, Media Foundation is an optional feature
+(`Server-Media-Foundation`) [4], so the AAC tests skip on a server image without it; N editions
+of Windows omit the media technologies until the Media Feature Pack is installed [5]. Until
+this procedure passes on a Windows 10 or 11 desktop PC, Windows AAC stays below the supported
+tier.
 
 **Run.** The kit is a folder assembled for the release: the Windows executables (built Release
 with the C runtime linked statically), `fixtures\` (a copy of `tests/fixtures/audio`),

@@ -15,7 +15,7 @@ Orpheus names are the frozen compatibility identity for C ABI 1.x.
 | Host-neutral core, session, transport, routing, analysis, writer/input | Supported; required CI | Supported; required Debug/Release CI | Supported; required Debug/Release CI |
 | Lossless audio file reading (WAV, AIFF, FLAC) and writing (WAV, AIFF, FLAC) | Supported; required CI | Supported; required Debug/Release CI | Supported; required Debug/Release CI |
 | MP3 decode | Supported; required CI | Supported; required Debug/Release CI | Supported; required Debug/Release CI |
-| AAC-LC (MP4/M4A) decode | Supported; required CI through AudioToolbox, and the test fails if the decoder is missing | Not release-supported: source and CrossOver (Wine) evidence only (see below) | Unavailable: no AAC decoder; `probeAudioFile` still reports the file and `open` returns `NotSupported` |
+| AAC-LC (MP4/M4A) decode | Supported; required CI through AudioToolbox, and the test fails if the decoder is missing | Not release-supported until desktop-PC acceptance; required Debug/Release CI on Windows Server 2022 decodes the corpus (see below) | Unavailable: no AAC decoder; `probeAudioFile` still reports the file and `open` returns `NotSupported` |
 | Installed CMake package and documented target manifest | Supported; clean-prefix fixture | Source/package validation only; WASAPI is not release-supported | Supported; clean-prefix fixture |
 | Dummy audio driver | Supported | Supported | Supported |
 | CoreAudio device backend | Supported on Apple platforms | Unavailable | Unavailable |
@@ -41,17 +41,17 @@ proven.
   declare macOS 14.0 as the minimum system version.
 - **AAC on macOS** is Supported: AudioToolbox decodes the packets the SDK's own
   MP4 demuxer hands it, and the macOS CI leg must find the decoder.
-- **AAC on Windows** uses the Media Foundation AAC decoder [1]. It is not
-  release-supported. The evidence is the source plus runs of the AAC tests
-  under CrossOver (Wine), where they pass, though on some runs the decoder
-  transform's output-type setup failed (error `0xD000001D`; probably a
-  CrossOver fault, not confirmed). No real Windows machine has run them. The
-  hosted Windows CI runner is not expected to carry the decoder, because N and
-  KN editions lack it until the Media Feature Pack is installed [2] and
-  Windows Server documents Media Foundation as an installable feature [3]; where it
-  is absent the AAC tests skip, so hosted Windows CI proves no AAC decoding.
-  Promotion to Supported needs a passing acceptance record from a real Windows
-  PC, produced as described in [`DECODE_ACCEPTANCE.md`](DECODE_ACCEPTANCE.md).
+- **AAC on Windows** uses the Media Foundation AAC decoder [1]. The hosted
+  Windows Server 2022 CI image has it: the AAC tests decode the corpus there in
+  the Debug and Release legs, and every file matches the macOS decode in
+  length, trims, alignment and marker position. They also pass under CrossOver
+  (Wine), though there the decoder transform's output-type setup fails on some
+  runs (error `0xD000001D`; probably a CrossOver fault, not confirmed). It is
+  not release-supported until a Windows 10 or 11 desktop PC passes acceptance,
+  produced as described in [`DECODE_ACCEPTANCE.md`](DECODE_ACCEPTANCE.md). A
+  machine without the decoder reads no AAC and the AAC tests skip there: N and
+  KN editions lack it until the Media Feature Pack is installed [2], and
+  Windows Server documents Media Foundation as an installable feature [3].
 - **AAC on Linux** is Unavailable: the SDK parses the container but no decoder
   exists. The Linux CI leg runs the unavailable path.
 - A consumer asks the system, not the operating-system name:

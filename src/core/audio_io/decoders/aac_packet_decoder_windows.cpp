@@ -16,9 +16,10 @@
 // Output timing: a raw AAC-LC access unit decodes to 1024 frames, and the
 // documented input contract is one complete access unit per input sample. Wine's
 // implementation of this transform answers each input with its 1024 frames at
-// once; Windows' own transform (measured on the hosted Windows Server 2022 CI
-// image) answers the first access unit with no output and hands it out after
-// the next one. The implementation therefore keeps what ProcessOutput returns
+// once; Windows' own transform (on the hosted Windows Server 2022 CI image)
+// answers the first access unit with no output and hands that PCM out later,
+// in stream order: decoded so, the CI corpus matches the macOS decode in
+// length, trims and alignment. The implementation therefore keeps what ProcessOutput returns
 // in a bounded queue (kMaxHeldPackets access units), decode() hands out at most
 // 1024 frames per call in stream order, and drain() sends
 // MFT_MESSAGE_COMMAND_DRAIN after the last access unit and hands out the rest
