@@ -24,11 +24,15 @@
 // refuse (2048 frames), would otherwise shift every sample silently. The first
 // access unit after configure() or reset() is not special.
 //
-// reset() recreates the transform rather than sending MFT_MESSAGE_COMMAND_FLUSH:
-// a flush is documented to discard queued samples, not to clear a decoder's
-// internal state (the overlap carried between frames), so only a new instance is
-// provably "freshly configured". The recreation costs one CoCreateInstance and
-// the type negotiation per seek; seeks are control-thread work.
+// reset() drops the transform and decode() recreates it, rather than sending
+// MFT_MESSAGE_COMMAND_FLUSH: a flush is documented to discard queued samples, not
+// to clear a decoder's internal state (the overlap carried between frames), and
+// measured under Wine it does not: the first access unit decoded after a flush
+// came out different from the first one decoded after configure(). Only a new
+// instance is provably "freshly configured". A reset of a decoder that has not
+// decoded anything since it was created does nothing. The recreation costs one
+// CoCreateInstance plus the type negotiation per seek (3 to 16 ms under Wine);
+// seeks are control-thread work.
 //
 // COM and Media Foundation lifetime (R17). The transform is an in-process COM
 // object registered with ThreadingModel "Both" (observed in Wine's registration of
@@ -197,16 +201,12 @@ public:
   }
 
   void reset() noexcept override {
-    ComScope com;
-    // Only a decoder that was configured can be reset; recreate it so that no
-    // state of the previous stream survives.
-    if (!mf_started_) {
-      return;
-    }
-    releaseTransform();
-    std::string why;
-    if (createTransform(why) != SessionGraphError::OK) {
-      broken_text_ = std::move(why); // decode() reports it
+    // A decoder that has not decoded anything since it was created is already in
+    // the configured state; otherwise drop the transform, which decode() recreates
+    // on its next call so that no state of the previous stream survives.
+    if (used_) {
+      ComScope com;
+      releaseTransform();
     }
   }
 
@@ -214,11 +214,20 @@ public:
     Result<size_t> result;
     result.value = 0;
     ComScope com;
-    if (!transform_) {
+    if (!mf_started_) {
       result.error = SessionGraphError::NotReady;
-      result.errorMessage = broken_text_.empty() ? "AAC decoder not configured" : broken_text_;
+      result.errorMessage = "AAC decoder not configured";
       return result;
     }
+    if (!transform_) {
+      std::string why;
+      if (const SessionGraphError error = createTransform(why); error != SessionGraphError::OK) {
+        result.error = error;
+        result.errorMessage = why;
+        return result;
+      }
+    }
+    used_ = true;
     if (const std::string text = feed(packet, size); !text.empty()) {
       result.error = SessionGraphError::InternalError;
       result.errorMessage = text;
@@ -315,7 +324,6 @@ private:
   }
 
   SessionGraphError createTransform(std::string& error_text) {
-    broken_text_.clear();
     HRESULT hr = CoCreateInstance(kClsidAacDecoderMft, nullptr, CLSCTX_INPROC_SERVER,
                                   IID_PPV_ARGS(&transform_));
     if (FAILED(hr)) {
@@ -333,11 +341,19 @@ private:
       return hr == MF_E_INVALIDMEDIATYPE ? SessionGraphError::NotSupported
                                          : SessionGraphError::InternalError;
     }
-    if (FAILED(hr = selectOutputType()) || FAILED(hr = prepareOutputSample()) ||
-        FAILED(hr = transform_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)) ||
-        FAILED(hr = transform_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0))) {
+    const char* stage = "selecting the float output type";
+    if (SUCCEEDED(hr = selectOutputType())) {
+      stage = "sizing the output buffer";
+      if (SUCCEEDED(hr = prepareOutputSample())) {
+        stage = "starting the stream";
+        if (SUCCEEDED(hr = transform_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0))) {
+          hr = transform_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+        }
+      }
+    }
+    if (FAILED(hr)) {
       releaseTransform();
-      error_text = hresultText("The AAC decoder refused the float output type", hr);
+      error_text = hresultText((std::string("The AAC decoder failed ") + stage).c_str(), hr);
       return hr == MF_E_INVALIDMEDIATYPE ? SessionGraphError::NotSupported
                                          : SessionGraphError::InternalError;
     }
@@ -351,6 +367,7 @@ private:
     out_sample_.Reset();
     out_buffer_.Reset();
     transform_.Reset();
+    used_ = false;
   }
 
   /// Releases everything configure() took, in reverse order.
@@ -364,7 +381,6 @@ private:
       mfPlatform().shutdown();
       mf_started_ = false;
     }
-    broken_text_.clear();
   }
 
   /// Hands one access unit to the transform; empty string on success.
@@ -471,7 +487,7 @@ private:
   bool mf_started_ = false;
   bool mta_held_ = false;
   CO_MTA_USAGE_COOKIE mta_cookie_ = nullptr;
-  std::string broken_text_; ///< Why reset() could not recreate the transform
+  bool used_ = false; ///< Something was decoded since the transform was created
 };
 
 std::unique_ptr<IAacPacketDecoder> createWindows() {
