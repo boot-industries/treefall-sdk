@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "audio_decoder.h"
 
+#include "aac_decoder.h"
+
 #include <atomic>
 
 namespace orpheus::audio_io {
@@ -24,6 +26,10 @@ bool sniffAnything(const uint8_t*, size_t) noexcept {
 #endif
 
 constexpr AudioDecoderEntry kEntries[] = {
+    // AAC-LC in MP4/M4A; raw ADTS AAC is recognised and refused (NotSupported).
+    {AudioFileFormat::AAC, "AAC", sniffAacInMp4, createAacDecoder, aacDecoderAvailability},
+    {AudioFileFormat::AAC, "raw ADTS AAC (only AAC in MP4 is decoded)", sniffAdtsAac, nullptr,
+     alwaysAvailable},
 #if defined(ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)
     {AudioFileFormat::Unknown, "libsndfile", sniffAnything, createSndfileDecoder, alwaysAvailable},
 #endif

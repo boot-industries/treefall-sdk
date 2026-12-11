@@ -27,14 +27,15 @@ protected:
 
 TEST_F(AudioFileCapabilitiesTest, RegistrySeparatesPolicyFromProviderAvailability) {
   const auto capabilities = getAudioFileCapabilities();
-  ASSERT_EQ(capabilities.codecs.size(), 6u);
+  ASSERT_EQ(capabilities.codecs.size(), 7u);
   constexpr std::array formats{AudioFileFormat::Unknown, AudioFileFormat::WAV,
                                AudioFileFormat::AIFF,    AudioFileFormat::FLAC,
-                               AudioFileFormat::MP3,     AudioFileFormat::OGG};
+                               AudioFileFormat::MP3,     AudioFileFormat::OGG,
+                               AudioFileFormat::AAC};
   for (size_t i = 0; i < formats.size(); ++i) {
     const auto& codec = capabilities.codecs[i];
     EXPECT_EQ(codec.format, formats[i]);
-    EXPECT_EQ(codec.documented_read_support, i >= 1 && i <= 3);
+    EXPECT_EQ(codec.documented_read_support, (i >= 1 && i <= 3) || i == 6);
     if (i >= 1 && i <= 3) {
       ASSERT_EQ(codec.write_sample_formats.size(), i == 3 ? 2u : 3u);
       EXPECT_EQ(codec.write_sample_formats[0], AudioSampleFormat::Int16);
