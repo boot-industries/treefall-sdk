@@ -103,10 +103,12 @@ list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES
 # createAudioFileWriter() never returns null.
 list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES audio_file_writer.cpp flac_encoder.cpp)
 
-# AAC packets-to-PCM: AudioToolbox on Apple; no operating-system decoder elsewhere
-# (the Windows Media Foundation decoder replaces the stub for WIN32 when added).
+# AAC packets-to-PCM: AudioToolbox on Apple, the Media Foundation AAC decoder on
+# Windows; no operating-system decoder elsewhere.
 if(APPLE)
     list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES decoders/aac_packet_decoder_apple.cpp)
+elseif(WIN32)
+    list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES decoders/aac_packet_decoder_windows.cpp)
 else()
     list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES decoders/aac_packet_decoder_none.cpp)
 endif()
@@ -153,6 +155,12 @@ endif()
 
 if(WIN32)
     target_link_libraries(orpheus_audio_utils PUBLIC bcrypt)
+    # Media Foundation AAC decoder (decoders/aac_packet_decoder_windows.cpp):
+    # mfuuid is static GUID data and ole32 is on every Windows. mfplat.dll is
+    # deliberately not import-linked (it is missing on N/KN editions); the file
+    # binds it with LoadLibraryExW. PRIVATE on a static library is exported as
+    # $<LINK_ONLY:...>, so installed-package consumers link them too.
+    target_link_libraries(orpheus_audio_utils PRIVATE mfuuid ole32)
 elseif(APPLE)
     target_link_libraries(orpheus_audio_utils PUBLIC
         "-framework AudioToolbox"

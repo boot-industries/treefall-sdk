@@ -58,8 +58,8 @@ struct AacPacketDecoderProvider {
 };
 
 /// The one platform selection point: defined by exactly one platform file
-/// (aac_packet_decoder_apple.cpp, aac_packet_decoder_none.cpp, and the Windows
-/// Media Foundation file when it lands, chosen in src/core/audio_io/CMakeLists.txt).
+/// (aac_packet_decoder_apple.cpp, aac_packet_decoder_windows.cpp or
+/// aac_packet_decoder_none.cpp, chosen in src/core/audio_io/CMakeLists.txt).
 /// aac_decoder.cpp calls nothing else platform-specific.
 const AacPacketDecoderProvider& platformAacPacketDecoderProvider() noexcept;
 
