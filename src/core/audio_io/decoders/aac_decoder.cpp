@@ -16,8 +16,7 @@ Result<AudioFileMetadata> metadataError(SessionGraphError error, std::string mes
 
 } // namespace
 
-AacDecoder::AacDecoder(const AacPacketDecoderProvider& provider) : provider_(provider) {
-}
+AacDecoder::AacDecoder(const AacPacketDecoderProvider& provider) : provider_(provider) {}
 
 AacDecoder::~AacDecoder() {
   close();
@@ -79,11 +78,10 @@ Result<AudioFileMetadata> AacDecoder::open(std::unique_ptr<AudioFileStream> stre
   if (configured != SessionGraphError::OK) {
     decoder_.reset();
     stream_.reset();
-    return metadataError(configured,
-                         std::string(configured == SessionGraphError::NotSupported
-                                         ? kUnsupportedPrefix
-                                         : kOpenFailedPrefix) +
-                             reason);
+    return metadataError(configured, std::string(configured == SessionGraphError::NotSupported
+                                                     ? kUnsupportedPrefix
+                                                     : kOpenFailedPrefix) +
+                                         reason);
   }
 
   pre_roll_packets_ = std::max(kAacPreRollPackets, track_.roll_distance_packets);

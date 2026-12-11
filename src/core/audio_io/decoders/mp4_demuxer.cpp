@@ -107,8 +107,7 @@ class BoxIterator {
 public:
   enum class Step : uint8_t { Box, End, Corrupt };
 
-  explicit BoxIterator(Bytes range) : range_(range) {
-  }
+  explicit BoxIterator(Bytes range) : range_(range) {}
 
   Step next(Box& box) {
     const size_t remaining = range_.size() - pos_;
@@ -171,8 +170,7 @@ Find findChild(Bytes range, uint32_t type, Bytes& out) {
 
 class BitReader {
 public:
-  explicit BitReader(Bytes data) : data_(data) {
-  }
+  explicit BitReader(Bytes data) : data_(data) {}
   size_t remaining() const {
     return data_.size() * 8 - pos_;
   }
@@ -215,8 +213,7 @@ struct Smpb {
 
 class Parser {
 public:
-  explicit Parser(AudioFileStream& stream) : stream_(stream), file_size_(stream.size()) {
-  }
+  explicit Parser(AudioFileStream& stream) : stream_(stream), file_size_(stream.size()) {}
 
   Mp4ParseResult run() {
     scanTopLevel();
@@ -670,7 +667,8 @@ bool Parser::parseEsds(Bytes esds, uint32_t sample_entry_rate) {
   }
   const uint8_t object_type = config[0];
   if (object_type != 0x40 && object_type != 0x66 && object_type != 0x67 && object_type != 0x68) {
-    return fail(Mp4Status::Unsupported, "MPEG-4 object type indication " + std::to_string(object_type));
+    return fail(Mp4Status::Unsupported,
+                "MPEG-4 object type indication " + std::to_string(object_type));
   }
   result_.track.bit_rate_bps = be32(config.data() + 9);
 
@@ -790,11 +788,11 @@ bool Parser::buildPackets(Bytes stsz, Bytes stsc, Bytes chunk_offsets, bool offs
   }
   const uint32_t uniform = be32(stsz.data() + 4);
   const uint32_t count = be32(stsz.data() + 8);
-  if (count > kMp4MaxPackets) {
-    return fail(Mp4Status::Unsupported, "too many access units");
-  }
   if (count > file_size_) {
     return corrupt("access unit count exceeds the file size");
+  }
+  if (count > kMp4MaxPackets) {
+    return fail(Mp4Status::Unsupported, "too many access units");
   }
   const Bytes sizes = stsz.subspan(12);
   if (uniform == 0 && sizes.size() / 4 < count) {
@@ -930,7 +928,8 @@ void Parser::parseRoll(Bytes sgpd) {
     if (length < 2 || sgpd.size() < pos || sgpd.size() - pos < length) {
       return;
     }
-    most_negative = std::min(most_negative, static_cast<int32_t>(static_cast<int16_t>(be16(sgpd.data() + pos))));
+    most_negative = std::min(most_negative,
+                             static_cast<int32_t>(static_cast<int16_t>(be16(sgpd.data() + pos))));
     pos += length;
   }
   result_.track.roll_distance_packets =
@@ -1038,9 +1037,9 @@ std::optional<Smpb> Parser::smpbFromIlst(Bytes ilst) {
         ++pos;
       }
       const size_t digits = pos - begin;
-      if (digits == 0 || digits > 16 || (pos < text.size() && text[pos] != ' ' &&
-                                         text[pos] != '\t' && text[pos] != '\n' &&
-                                         text[pos] != '\0')) {
+      if (digits == 0 || digits > 16 ||
+          (pos < text.size() && text[pos] != ' ' && text[pos] != '\t' && text[pos] != '\n' &&
+           text[pos] != '\0')) {
         return std::nullopt;
       }
       words[word++] = value;
