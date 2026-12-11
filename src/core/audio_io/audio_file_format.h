@@ -8,9 +8,5 @@
 #include <sndfile.h>
 namespace orpheus {
 int sndfileFormatFor(AudioFileFormat format, AudioSampleFormat sample_format) noexcept;
-AudioFileFormat audioFileFormatFromSndfile(int format) noexcept;
-uint16_t audioFileBitDepthFromSndfile(int format) noexcept;
-const char* audioFileCodecFromSndfile(int format) noexcept;
-AudioFileMetadata audioFileMetadataFromSndfile(const SF_INFO& info);
 } // namespace orpheus
 #endif

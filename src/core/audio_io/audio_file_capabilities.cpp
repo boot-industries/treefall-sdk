@@ -47,66 +47,10 @@ int sndfileFormatFor(AudioFileFormat format, AudioSampleFormat sampleFormat) noe
   }
 }
 
-AudioFileFormat audioFileFormatFromSndfile(int format) noexcept {
-  switch (format & SF_FORMAT_TYPEMASK) {
-  case SF_FORMAT_WAV:
-    return AudioFileFormat::WAV;
-  case SF_FORMAT_AIFF:
-    return AudioFileFormat::AIFF;
-  case SF_FORMAT_FLAC:
-    return AudioFileFormat::FLAC;
-  default:
-    return AudioFileFormat::Unknown;
-  }
-}
-
-uint16_t audioFileBitDepthFromSndfile(int format) noexcept {
-  switch (format & SF_FORMAT_SUBMASK) {
-  case SF_FORMAT_PCM_16:
-    return 16;
-  case SF_FORMAT_PCM_24:
-    return 24;
-  case SF_FORMAT_PCM_32:
-  case SF_FORMAT_FLOAT:
-    return 32;
-  default:
-    return 0;
-  }
-}
-
-const char* audioFileCodecFromSndfile(int format) noexcept {
-  switch (format & SF_FORMAT_SUBMASK) {
-  case SF_FORMAT_PCM_16:
-    return "PCM_16";
-  case SF_FORMAT_PCM_24:
-    return "PCM_24";
-  case SF_FORMAT_PCM_32:
-    return "PCM_32";
-  case SF_FORMAT_FLOAT:
-    return "FLOAT";
-  default:
-    return "UNKNOWN";
-  }
-}
-
-AudioFileMetadata audioFileMetadataFromSndfile(const SF_INFO& info) {
-  AudioFileMetadata metadata{};
-  metadata.format = audioFileFormatFromSndfile(info.format);
-  metadata.sample_rate = static_cast<uint32_t>(info.samplerate);
-  metadata.num_channels = static_cast<uint16_t>(info.channels);
-  metadata.duration_samples = info.frames;
-  metadata.bit_depth = audioFileBitDepthFromSndfile(info.format);
-  metadata.codec = audioFileCodecFromSndfile(info.format);
-  return metadata;
-}
 #endif
 
 AudioFileCapabilities getAudioFileCapabilities() noexcept {
-#if defined(ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)
   return {true, codecs};
-#else
-  return {false, codecs};
-#endif
 }
 
 SessionGraphError preflightAudioFileWrite(const AudioFileWriterConfig& config) noexcept {

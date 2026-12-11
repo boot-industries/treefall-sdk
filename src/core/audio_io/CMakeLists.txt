@@ -90,6 +90,9 @@ list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES media_integrity.cpp)
 list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES
     decoders/audio_file_stream.cpp
     decoders/audio_decoder_registry.cpp
+    decoders/wav_aiff_decoder.cpp
+    decoders/flac_decoder.cpp
+    decoders/refused_audio_formats.cpp
     decoders/mp4_demuxer.cpp
     decoders/aac_decoder.cpp
     decoding_audio_file_reader.cpp
@@ -113,10 +116,6 @@ endif()
 list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES
     decoders/mp3_format.cpp
     decoders/mp3_decoder.cpp)
-
-if(NOT ORPHEUS_SNDFILE_PROVIDER_RESOLVED STREQUAL "None")
-    list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES decoders/sndfile_decoder.cpp)
-endif()
 
 # Vendored dr_libs (third_party/dr_libs, MIT-0): one implementation unit in its
 # own object library, so the SDK's warning flags stay on for first-party code

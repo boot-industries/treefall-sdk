@@ -3,13 +3,18 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/aiff_write.hpp"
+#include "../support/audio_fixtures.hpp"
 #include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
 
 #include <array>
 #include <climits>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 namespace {
 using namespace orpheus;
@@ -30,10 +35,9 @@ protected:
 TEST_F(AudioFileCapabilitiesTest, RegistrySeparatesPolicyFromProviderAvailability) {
   const auto capabilities = getAudioFileCapabilities();
   ASSERT_EQ(capabilities.codecs.size(), 7u);
-  constexpr std::array formats{AudioFileFormat::Unknown, AudioFileFormat::WAV,
-                               AudioFileFormat::AIFF,    AudioFileFormat::FLAC,
-                               AudioFileFormat::MP3,     AudioFileFormat::OGG,
-                               AudioFileFormat::AAC};
+  constexpr std::array formats{
+      AudioFileFormat::Unknown, AudioFileFormat::WAV, AudioFileFormat::AIFF, AudioFileFormat::FLAC,
+      AudioFileFormat::MP3,     AudioFileFormat::OGG, AudioFileFormat::AAC};
   for (size_t i = 0; i < formats.size(); ++i) {
     const auto& codec = capabilities.codecs[i];
     EXPECT_EQ(codec.format, formats[i]);
@@ -51,13 +55,11 @@ TEST_F(AudioFileCapabilitiesTest, RegistrySeparatesPolicyFromProviderAvailabilit
   const AudioFileWriterConfig valid{AudioFileFormat::WAV, 48000, 2, AudioSampleFormat::Int16};
   EXPECT_EQ(preflightAudioFileWrite(valid), SessionGraphError::OK)
       << "the writer is first-party, so preflight answers the same on every build";
-#if defined(ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)
-  EXPECT_TRUE(capabilities.file_io_available);
-#else
-  EXPECT_FALSE(capabilities.file_io_available);
-  EXPECT_EQ(probeAudioFile((directory / "missing.wav").string()).error,
-            SessionGraphError::NotReady);
-#endif
+  EXPECT_TRUE(capabilities.file_io_available); // reading is built in, whatever else is present
+  const auto missing = probeAudioFile((directory / "missing.wav").string());
+  EXPECT_EQ(missing.error, SessionGraphError::InternalError);
+  EXPECT_EQ(missing.errorMessage.rfind("Failed to open audio file: ", 0), 0u)
+      << missing.errorMessage;
 }
 
 TEST_F(AudioFileCapabilitiesTest, RefusedConfigurationsNeverCreateDestination) {
@@ -191,7 +193,6 @@ TEST_F(AudioFileCapabilitiesTest, UncreatableDestinationIsNotACapabilityRefusal)
             SessionGraphError::InternalError);
 }
 
-#if defined(ORPHEUS_AUDIO_FILE_CAPABILITIES_HAVE_SNDFILE)
 TEST_F(AudioFileCapabilitiesTest, RuntimeFileFailuresAreNotCapabilityRefusals) {
   const auto missing = probeAudioFile((directory / "missing.wav").string());
   EXPECT_EQ(missing.error, SessionGraphError::InternalError);
@@ -233,8 +234,41 @@ TEST_F(AudioFileCapabilitiesTest, ProbeReportsHeaderWithoutHashingUnlikeReaderOp
   EXPECT_EQ(opened.value.bit_depth, probe.value.bit_depth);
 }
 
-TEST_F(AudioFileCapabilitiesTest, IncidentalAuDecodingPreservesUnknownMetadata) {
-  // Sun AU, four signed PCM8 samples. Neither AU nor PCM8 is represented by the SDK enums.
+TEST_F(AudioFileCapabilitiesTest, ProbeEqualsOpenMetadataForEveryLosslessFormat) {
+  using namespace orpheus::tests::support;
+  const auto sample_at = [](std::uint64_t frame, std::uint16_t channel) {
+    return static_cast<std::int16_t>(frame * 3 + channel);
+  };
+  AiffOptions twenty_four;
+  twenty_four.bits = 24;
+  const std::vector<std::string> paths = {
+      WritePcm16Wav(directory / "a.wav", 44100, 2, 900, sample_at),
+      WriteWav(directory / "b.wav", WavSampleFormat::Float64, 96000, 1, 700, sample_at),
+      WriteWav(directory / "c.wav", WavSampleFormat::Pcm24, 48000, 6, 500, sample_at,
+               WavOptions{true}),
+      WriteAiff(directory / "d.aif", AiffFormat::Aiff, 48000, 2, 800, sample_at, twenty_four),
+      WriteAiff(directory / "e.aifc", AiffFormat::AifcFl32, 22050, 1, 600, sample_at),
+      MaterializeAudioFixture("flac_24bit_stereo_96000.flac", directory).string(),
+      MaterializeAudioFixture("flac_16bit_stereo_44100_noseektable.flac", directory).string()};
+  for (const std::string& path : paths) {
+    SCOPED_TRACE(path);
+    const auto probe = probeAudioFile(path);
+    ASSERT_EQ(probe.error, SessionGraphError::OK) << probe.errorMessage;
+    const auto opened = createAudioFileReader()->open(path);
+    ASSERT_EQ(opened.error, SessionGraphError::OK) << opened.errorMessage;
+    EXPECT_EQ(probe.value.format, opened.value.format);
+    EXPECT_EQ(probe.value.sample_rate, opened.value.sample_rate);
+    EXPECT_EQ(probe.value.num_channels, opened.value.num_channels);
+    EXPECT_EQ(probe.value.duration_samples, opened.value.duration_samples);
+    EXPECT_EQ(probe.value.bit_depth, opened.value.bit_depth);
+    EXPECT_EQ(probe.value.codec, opened.value.codec);
+    EXPECT_TRUE(probe.value.file_hash_sha256.empty());
+    EXPECT_EQ(opened.value.file_hash_sha256.size(), 64u);
+  }
+}
+
+TEST_F(AudioFileCapabilitiesTest, FilesThatLibsndfileDecodedIncidentallyAreRefused) {
+  // Sun AU, four signed PCM8 samples: recognised, never decoded.
   const std::array<unsigned char, 28> bytes{0x2e, 0x73, 0x6e, 0x64, 0, 0,  0,   24, 0,    0,
                                             0,    4,    0,    0,    0, 2,  0,   0,  0xbb, 0x80,
                                             0,    0,    0,    1,    0, 32, 224, 0};
@@ -245,21 +279,10 @@ TEST_F(AudioFileCapabilitiesTest, IncidentalAuDecodingPreservesUnknownMetadata) 
     ASSERT_TRUE(stream.good());
   }
   const auto probe = probeAudioFile(path.string());
-  ASSERT_EQ(probe.error, SessionGraphError::OK) << probe.errorMessage;
-  EXPECT_EQ(probe.value.format, AudioFileFormat::Unknown);
-  EXPECT_EQ(probe.value.bit_depth, 0u);
-  EXPECT_EQ(probe.value.codec, "UNKNOWN");
-  auto reader = createAudioFileReader();
-  ASSERT_NE(reader, nullptr);
-  const auto opened = reader->open(path.string());
-  ASSERT_EQ(opened.error, SessionGraphError::OK);
-  EXPECT_EQ(opened.value.format, AudioFileFormat::Unknown);
-  EXPECT_EQ(opened.value.bit_depth, 0u);
-  std::array<float, 4> decoded{};
-  const auto result = reader->readSamples(decoded.data(), decoded.size());
-  ASSERT_EQ(result.error, SessionGraphError::OK);
-  ASSERT_EQ(result.value, decoded.size());
-  EXPECT_EQ(decoded, (std::array<float, 4>{0, 0.25f, -0.25f, 0}));
+  EXPECT_EQ(probe.error, SessionGraphError::NotSupported);
+  EXPECT_EQ(probe.errorMessage, "Unsupported audio format: Sun AU");
+  const auto opened = createAudioFileReader()->open(path.string());
+  EXPECT_EQ(opened.error, SessionGraphError::NotSupported);
+  EXPECT_EQ(opened.errorMessage, "Unsupported audio format: Sun AU");
 }
-#endif
 } // namespace
