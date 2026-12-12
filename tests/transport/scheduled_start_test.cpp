@@ -1305,6 +1305,36 @@ TEST_F(StateTest, ThePendingScheduleLimitIsRefusedAndFreedByFiringOrCancelling) 
   EXPECT_EQ(rig->transport->startClipAt(handleAt(33), 200001, tagAt(33)), SessionGraphError::OK);
 }
 
+TEST_F(StateTest, APendingScheduleReservesAVoiceOfThePool) {
+  const StateSpecs specs;
+  TransportConfig tight = config();
+  tight.maxActiveVoices = 2;
+  Rig rig(tight);
+  addClip(rig, kA, specs.a);
+  addClip(rig, kB, specs.b);
+  addClip(rig, kC, specs.c);
+  ASSERT_EQ(rig.transport->startClip(kA, kTagA), SessionGraphError::OK);
+  ASSERT_EQ(rig.transport->startClipAfter(kB, kTagA, kTagB), SessionGraphError::OK);
+  renderBlocks(rig, kStateBlock, 0, 2);
+  // One voice plays and one is reserved for B: the pool of two is spoken for.
+  ASSERT_EQ(rig.transport->startClip(kC, 9), SessionGraphError::OK);
+  renderBlocks(rig, kStateBlock, 2, 3);
+  const auto refused = settlementFor(rig, 9);
+  ASSERT_TRUE(refused.has_value());
+  EXPECT_EQ(refused->outcome, StartSettlementOutcome::ActiveVoiceLimitRejected);
+  EXPECT_TRUE(rig.events.startsWithTag(9).empty());
+  // The reservation is B's: it still fires at A's end.
+  renderBlocks(rig, kStateBlock, 3, kLongRun);
+  ASSERT_NO_FATAL_FAILURE(expectStartedAt(rig, kB, kTagB, kAFrames));
+  // Once it has played out the pool is free again.
+  renderBlocks(rig, kStateBlock, kLongRun, 60);
+  ASSERT_EQ(rig.transport->startClip(kC, 10), SessionGraphError::OK);
+  renderBlocks(rig, kStateBlock, 60, 61);
+  const auto accepted = settlementFor(rig, 10);
+  ASSERT_TRUE(accepted.has_value());
+  EXPECT_EQ(accepted->outcome, StartSettlementOutcome::Started);
+}
+
 // --- R8: voice mode and choke at the start sample ------------------------------------------
 
 constexpr int64_t kChokeNominal = 4096;
