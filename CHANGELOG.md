@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A scheduled follower of a voice resumed at its end starts.** A voice paused
+  within its 10 ms pause ramp of trim OUT (or the end of its last segment pass)
+  ramps down past that end, so its resume is its natural end. A
+  `startClipAfter()` follower of that voice settled as `ScheduleCancelled` at
+  the resume; it now starts at the resume sample, also when the resume arrives
+  while the pause ramp is still running, whose remainder plays as the source's
+  tail under the follower's first frames.
+
 ## [0.9.7] - 2026-12-11
 
 Audio files are read and written without libsndfile, the reader gains MP3

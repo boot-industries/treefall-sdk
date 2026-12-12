@@ -1048,6 +1048,55 @@ TEST_F(StateTest, APausedSourceHoldsTheScheduleUntilItEndsAfterTheResume) {
   ASSERT_NO_FATAL_FAILURE(expectFollowerAt(specs, *rig, *reference, end));
 }
 
+// OCC441: a pause that lands within the pause ramp of A's OUT carries A past OUT while it ramps
+// down. The resume is then A's natural end, so B starts at the resume sample.
+constexpr size_t kPauseNearEnd = 23; // transport sample 5888, 112 frames before A's OUT
+
+TEST_F(StateTest, AResumeAfterAPauseRampPastTheEndStartsTheFollowerAtTheResume) {
+  const StateSpecs specs;
+  ASSERT_LT(kAFrames - static_cast<int64_t>(kPauseNearEnd * kStateBlock),
+            std::llround(kClipPauseRampSeconds * kRate));
+  constexpr size_t kResume = 30; // transport sample 7680: A has been held silent since 6368
+  const BlockHook hook = [](size_t block, Rig& rig) {
+    if (block == kPauseNearEnd) {
+      EXPECT_EQ(rig.transport->pauseClip(kA), SessionGraphError::OK);
+    }
+    if (block == kResume) {
+      EXPECT_TRUE(rig.events.startsWithTag(kTagB).empty());
+      EXPECT_TRUE(rig.events.dropped.empty());
+      EXPECT_EQ(rig.transport->resumeClip(kA), SessionGraphError::OK);
+    }
+  };
+  const auto reference = run(specs, false, 50, hook);
+  const auto rig = run(specs, true, 50, hook);
+  ASSERT_NO_FATAL_FAILURE(
+      expectFollowerAt(specs, *rig, *reference, static_cast<int64_t>(kResume * kStateBlock)));
+}
+
+TEST_F(StateTest, AResumeDuringAPauseRampPastTheEndStartsTheFollowerAtTheResume) {
+  const StateSpecs specs;
+  // Resumed one block into the 480-frame ramp: A is 144 frames past OUT and still ramping down,
+  // so its remaining ramp is its tail under B's first frames.
+  constexpr size_t kResume = kPauseNearEnd + 1; // transport sample 6144
+  const BlockHook hook = [](size_t block, Rig& rig) {
+    if (block == kPauseNearEnd) {
+      EXPECT_EQ(rig.transport->pauseClip(kA), SessionGraphError::OK);
+    }
+    if (block == kResume) {
+      EXPECT_TRUE(rig.events.startsWithTag(kTagB).empty());
+      EXPECT_EQ(rig.transport->resumeClip(kA), SessionGraphError::OK);
+    }
+  };
+  const auto reference = run(specs, false, 50, hook);
+  const auto rig = run(specs, true, 50, hook);
+  const auto resume = static_cast<int64_t>(kResume * kStateBlock);
+  ASSERT_NO_FATAL_FAILURE(expectFollowerAt(specs, *rig, *reference, resume));
+  // A finishes the rest of its pause ramp and nothing more: it is silent from the ramp's end on.
+  const int64_t rampEnd = static_cast<int64_t>(kPauseNearEnd * kStateBlock) +
+                          std::llround(kClipPauseRampSeconds * kRate);
+  EXPECT_LT(lastNonZero(reference->out), rampEnd);
+}
+
 TEST_F(StateTest, CancelByTagSettlesAsCancelledAndStartsNothing) {
   const StateSpecs specs;
   SessionGraphError cancelResult = SessionGraphError::InternalError;
