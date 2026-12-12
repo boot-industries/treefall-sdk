@@ -56,10 +56,8 @@ bool writeSource(const std::string& path, size_t frames) {
 } // namespace
 
 int main() {
-  const auto directory =
-      std::filesystem::temp_directory_path() /
-      ("treefall-scheduled-start-" +
-       std::to_string(std::filesystem::file_time_type::clock::now().time_since_epoch().count()));
+  // CTest runs the fixture in its consumer build directory, one per discovery mode.
+  const auto directory = std::filesystem::current_path() / "scheduled_start_media";
   std::error_code ignored;
   std::filesystem::create_directories(directory, ignored);
   const std::string first = (directory / "first.wav").string();
