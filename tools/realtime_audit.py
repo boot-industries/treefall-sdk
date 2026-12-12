@@ -417,6 +417,7 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
                 "restartVoiceInPlace",
                 "retriggerVoice",
                 "handlePlaybackBoundary",
+                "beginNaturalEnd",
                 "allocateVoiceId",
                 "allocateVoiceStartOrdinal",
                 "incrementIngressCounter",

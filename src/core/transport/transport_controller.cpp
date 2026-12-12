@@ -815,14 +815,7 @@ PlaybackBoundaryAction TransportController::handlePlaybackBoundary(ActiveClip& c
                                                                    bool loopEnabled) noexcept {
   const auto boundary = advancePlaybackWindow(clip, loopEnabled);
   if (boundary == PlaybackBoundaryAction::Ended) {
-    clip.isStopping = true;
-    clip.isNaturalEnding = true;
-    clip.endedNaturally = true;
-    clip.stopFadeFramesElapsed = 0;
-    // A scheduled start that follows this voice fires where its program ended.
-    if (m_naturalEndCount < m_naturalEnds.size()) {
-      m_naturalEnds[m_naturalEndCount++] = {clip.voiceId, clip.startOrdinal};
-    }
+    beginNaturalEnd(clip);
     return boundary;
   }
 
@@ -838,6 +831,17 @@ PlaybackBoundaryAction TransportController::handlePlaybackBoundary(ActiveClip& c
                    getCurrentPosition());
   }
   return boundary;
+}
+
+void TransportController::beginNaturalEnd(ActiveClip& clip) noexcept {
+  clip.isStopping = true;
+  clip.isNaturalEnding = true;
+  clip.endedNaturally = true;
+  clip.stopFadeFramesElapsed = 0;
+  // A scheduled start that follows this voice fires where its program ended.
+  if (m_naturalEndCount < m_naturalEnds.size()) {
+    m_naturalEnds[m_naturalEndCount++] = {clip.voiceId, clip.startOrdinal};
+  }
 }
 
 void TransportController::postVoiceEvent(TransportEventType type, ClipHandle handle,
@@ -882,10 +886,7 @@ void TransportController::resumeVoice(ActiveClip& clip) noexcept {
       clip.sourcePosition >= static_cast<double>(playbackWindowEnd(clip))) {
     // Held at or past the end of a program that does not loop: this is its natural end. A held
     // voice retires in this block; one still ramping down finishes the ramp as its tail.
-    clip.isStopping = true;
-    clip.isNaturalEnding = true;
-    clip.endedNaturally = true;
-    clip.stopFadeFramesElapsed = 0;
+    beginNaturalEnd(clip);
     return;
   }
   clip.pauseHold = false;
