@@ -440,8 +440,8 @@ struct WorstError {
   size_t cases = 0;
 
   void note(int64_t expected, int64_t reported, int64_t settled, int64_t measured, double dev) {
-    samples = std::max({samples, std::llabs(reported - expected), std::llabs(settled - expected),
-                        std::llabs(measured - expected)});
+    samples = std::max({samples, std::abs(reported - expected), std::abs(settled - expected),
+                        std::abs(measured - expected)});
     deviation = std::max(deviation, dev);
     ++cases;
   }
