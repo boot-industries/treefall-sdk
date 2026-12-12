@@ -157,8 +157,8 @@ TransportController::~TransportController() {
     cancelCommandNode(unreadIndices[position]);
   }
   // Pending scheduled starts hold their command nodes with the same side effects.
-  for (size_t index = 0; index < m_scheduledStartCount; ++index) {
-    cancelCommandNode(m_scheduledStarts[index].nodeIndex);
+  for (size_t pending = 0; pending < m_scheduledStartCount; ++pending) {
+    cancelCommandNode(m_scheduledStarts[pending].nodeIndex);
   }
   m_scheduledStartCount = 0;
   releasePendingStartReservations();
