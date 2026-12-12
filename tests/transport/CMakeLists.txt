@@ -134,6 +134,12 @@ if(TARGET orpheus_audio_io)
         INCLUDES ${_transport_includes}
         RT_GUARD)
 
+    # Sample-accurate scheduled clip starts (OCC389): startClipAfter, startClipAt, cancel
+    orpheus_add_gtest(scheduled_start_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes}
+        RT_GUARD)
+
     # OCC174: scheduled crossfade transition (scheduleTransition)
     orpheus_add_gtest(scheduled_transition_test
         LIBS ${_transport_libs}
