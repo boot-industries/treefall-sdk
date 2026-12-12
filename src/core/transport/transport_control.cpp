@@ -156,6 +156,11 @@ TransportController::~TransportController() {
   for (size_t position = 0; position < unreadCount; ++position) {
     cancelCommandNode(unreadIndices[position]);
   }
+  // Pending scheduled starts hold their command nodes with the same side effects.
+  for (size_t index = 0; index < m_scheduledStartCount; ++index) {
+    cancelCommandNode(m_scheduledStarts[index].nodeIndex);
+  }
+  m_scheduledStartCount = 0;
   releasePendingStartReservations();
   releasePendingSeekReservations();
 }
@@ -296,21 +301,102 @@ SessionGraphError TransportController::startClipWithGroupChoke(ClipHandle handle
   return postStartCommand(handle, requestTag, true);
 }
 
+SessionGraphError TransportController::startClipAfter(ClipHandle handle,
+                                                      StartRequestTag afterRequestTag,
+                                                      StartRequestTag requestTag,
+                                                      ScheduledStartChoke choke) {
+  if (handle == 0)
+    return SessionGraphError::InvalidHandle;
+  if (requestTag == 0 || afterRequestTag == 0 || afterRequestTag == requestTag)
+    return SessionGraphError::InvalidParameter;
+  StartSchedule schedule;
+  schedule.afterVoice = true;
+  schedule.afterRequestTag = afterRequestTag;
+  return postStartCommand(handle, requestTag, choke == ScheduledStartChoke::RoutingGroup,
+                          &schedule);
+}
+
+SessionGraphError TransportController::startClipAt(ClipHandle handle, int64_t transportSample,
+                                                   StartRequestTag requestTag,
+                                                   ScheduledStartChoke choke) {
+  if (handle == 0)
+    return SessionGraphError::InvalidHandle;
+  if (requestTag == 0 || transportSample < m_currentSample.load(std::memory_order_relaxed))
+    return SessionGraphError::InvalidParameter;
+  StartSchedule schedule;
+  schedule.transportSample = transportSample;
+  return postStartCommand(handle, requestTag, choke == ScheduledStartChoke::RoutingGroup,
+                          &schedule);
+}
+
+SessionGraphError TransportController::scheduleTransition(const ScheduledTransition& transition,
+                                                          StartRequestTag requestTag) {
+  if (transition.incomingHandle == 0 || transition.outgoingHandle == 0)
+    return SessionGraphError::InvalidHandle;
+  const int64_t maxFrames = kMaxScheduledTransitionSeconds * static_cast<int64_t>(m_sampleRate);
+  if (requestTag == 0 || transition.incomingHandle == transition.outgoingHandle ||
+      transition.outgoingVoiceId == 0 || transition.durationSamples < 1 ||
+      transition.durationSamples > maxFrames || transition.curve > FadeCurve::Exponential ||
+      transition.atTransportSample < m_currentSample.load(std::memory_order_relaxed))
+    return SessionGraphError::InvalidParameter;
+  StartSchedule schedule;
+  schedule.transportSample = transition.atTransportSample;
+  schedule.transition = &transition;
+  return postStartCommand(transition.incomingHandle, requestTag, false, &schedule);
+}
+
+SessionGraphError TransportController::cancelScheduledStart(StartRequestTag requestTag) {
+  if (requestTag == 0)
+    return SessionGraphError::InvalidParameter;
+  const bool pending =
+      std::any_of(m_scheduledStartTags.begin(), m_scheduledStartTags.end(), [&](const auto& slot) {
+        return slot.load(std::memory_order_acquire) == requestTag;
+      });
+  if (!pending)
+    return SessionGraphError::InvalidParameter;
+  TransportCommand cmd{};
+  cmd.type = TransportCommand::Type::CancelScheduledStart;
+  cmd.requestTag = requestTag;
+  return postCommand(cmd);
+}
+
 SessionGraphError TransportController::postStartCommand(ClipHandle handle,
-                                                        StartRequestTag requestTag,
-                                                        bool groupChoke) {
+                                                        StartRequestTag requestTag, bool groupChoke,
+                                                        const StartSchedule* schedule) {
   if (handle == 0)
     return SessionGraphError::InvalidHandle;
   std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
   const auto entry = m_sourceRegistry.entries().find(handle);
   if (entry == m_sourceRegistry.entries().end()) {
-    if (groupChoke)
+    if (groupChoke || schedule != nullptr)
       return SessionGraphError::ClipNotRegistered;
   } else if (!hasStartableSourceLayout(entry->second)) {
     return SessionGraphError::InvalidParameter;
   }
+  // A scheduled start claims a tag slot first: a tag already pending is refused, and so is a
+  // full table. The audio thread frees the slot when the schedule fires or settles.
+  size_t tagSlot = kMaxScheduledStarts;
+  if (schedule != nullptr) {
+    for (const auto& slot : m_scheduledStartTags) {
+      if (slot.load(std::memory_order_acquire) == requestTag)
+        return SessionGraphError::InvalidParameter;
+    }
+    for (size_t index = 0; index < kMaxScheduledStarts && tagSlot == kMaxScheduledStarts; ++index) {
+      StartRequestTag expected = 0;
+      if (m_scheduledStartTags[index].compare_exchange_strong(expected, requestTag,
+                                                              std::memory_order_acq_rel))
+        tagSlot = index;
+    }
+    if (tagSlot == kMaxScheduledStarts)
+      return SessionGraphError::NotReady;
+  }
+  const auto releaseTagSlot = [&]() noexcept {
+    if (tagSlot != kMaxScheduledStarts)
+      m_scheduledStartTags[tagSlot].store(0, std::memory_order_release);
+  };
   const uint32_t index = acquireCommandNode();
   if (index == UINT32_MAX) {
+    releaseTagSlot();
     return SessionGraphError::NotReady;
   }
   CommandReservation reservation(*this, index);
@@ -324,22 +410,41 @@ SessionGraphError TransportController::postStartCommand(ClipHandle handle,
   StreamingClipSource* source = nullptr;
   StreamingClipSource::PrimeReservation prime{};
   bool stopOthers = false;
-  const SessionGraphError result =
-      makeStartContextLocked(handle, groupChoke, context, lifetime, source, prime, stopOthers);
+  const SessionGraphError result = makeStartContextLocked(
+      handle, groupChoke || schedule != nullptr, context, lifetime, source, prime, stopOthers);
   if (result != SessionGraphError::OK) {
     if (source != nullptr && prime.pageMask != 0)
       source->releaseCommandPrime(prime);
     if (lifetime != nullptr)
       m_sourceRegistry.releaseSourceCommand(lifetime);
+    releaseTagSlot();
     return result;
   }
-  if (!groupChoke && stopOthers)
+  // A transition starts its incoming clip with no choke: only the named voice fades.
+  const bool transition = schedule != nullptr && schedule->transition != nullptr;
+  if (!groupChoke && stopOthers && !transition)
     cmd.type = TransportCommand::Type::StartWithStopOthers;
+  if (schedule != nullptr) {
+    auto& data = cmd.data.schedule;
+    data.afterVoice = schedule->afterVoice;
+    data.afterRequestTag = schedule->afterRequestTag;
+    data.transportSample = schedule->transportSample;
+    data.startType = cmd.type;
+    data.transition = transition;
+    data.outgoingHandle = transition ? schedule->transition->outgoingHandle : 0;
+    data.outgoingVoiceId = transition ? schedule->transition->outgoingVoiceId : 0;
+    data.transitionFrames = transition ? schedule->transition->durationSamples : 0;
+    data.transitionCurve = transition ? schedule->transition->curve : FadeCurve::Linear;
+    cmd.type = TransportCommand::Type::ScheduledStart;
+  }
   cmd.startContext = std::move(context);
   cmd.sourceLifetime = lifetime;
   cmd.startSource = source;
   cmd.startPrime = prime;
-  return reservation.publish();
+  const SessionGraphError published = reservation.publish();
+  if (published != SessionGraphError::OK)
+    releaseTagSlot();
+  return published;
 }
 
 SessionGraphError TransportController::stopClip(ClipHandle handle) {
@@ -581,6 +686,10 @@ void TransportController::processCallbacks() {
       case TransportEventType::ClipResumed:
         m_callback->onClipResumed(event.handle, event.requestTag, event.voiceId, event.position,
                                   event.sourceFrame);
+        break;
+      case TransportEventType::ScheduledStartDropped:
+        m_callback->onScheduledStartDropped(event.handle, event.requestTag, event.outcome,
+                                            event.position);
         break;
       }
     }
