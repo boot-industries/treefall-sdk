@@ -716,14 +716,20 @@ TEST_F(ScheduledStartTest, ChainOfTenClipsHasNoGapOrOverlapAndNoDrift) {
     auto rig = makeRig(clips);
     renderBlocks(*rig, bs, 0, startBlock);
     ASSERT_EQ(rig->transport->startClip(10, 100), SessionGraphError::OK);
-    for (size_t k = 1; k < kClips; ++k) {
-      ASSERT_EQ(rig->transport->startClipAfter(static_cast<ClipHandle>(10 + k),
-                                               static_cast<StartRequestTag>(100 + k - 1),
-                                               static_cast<StartRequestTag>(100 + k)),
-                SessionGraphError::OK);
-    }
-    renderBlocks(*rig, bs, startBlock, total / bs);
-
+    // A host schedules each link once the previous clip has started (its voice exists then),
+    // well before that clip ends.
+    size_t scheduled = 1;
+    renderBlocks(*rig, bs, startBlock, total / bs, [&](size_t, Rig& r) {
+      while (scheduled < kClips &&
+             !r.events.startsWithTag(static_cast<StartRequestTag>(100 + scheduled - 1)).empty()) {
+        EXPECT_EQ(r.transport->startClipAfter(static_cast<ClipHandle>(10 + scheduled),
+                                              static_cast<StartRequestTag>(100 + scheduled - 1),
+                                              static_cast<StartRequestTag>(100 + scheduled)),
+                  SessionGraphError::OK);
+        ++scheduled;
+      }
+    });
+    ASSERT_EQ(scheduled, kClips);
     // Each clip starts at the previous start plus the previous clip's programmed length, and
     // the output is the sum of the ten solo renders at those starts.
     Channels expected = silence(2, total);
@@ -810,15 +816,14 @@ TEST_F(ScheduledStartTest, APastSampleIsRefusedAndStartsNothing) {
     SCOPED_TRACE(::testing::Message() << "sample " << behind);
     auto rig = makeRig({{kB, b}});
     renderBlocks(*rig, 256, 0, 4); // transport position is now 1024
-    ASSERT_EQ(rig->transport->startClipAt(kB, behind, kTagB), SessionGraphError::OK);
+    // The call sees that the sample is behind the position; it never starts late.
+    EXPECT_EQ(rig->transport->startClipAt(kB, behind, kTagB), SessionGraphError::InvalidParameter);
     renderBlocks(*rig, 256, 4, 12);
-    ASSERT_NO_FATAL_FAILURE(expectDropped(*rig, kB, kTagB, StartSettlementOutcome::ScheduleMissed));
-    const auto drops = rig->events.dropsWithTag(kTagB);
-    EXPECT_GE(drops[0].position, 1024);
-    EXPECT_LE(drops[0].position, 1024 + 256);
     EXPECT_EQ(maxAbs(rig->out), 0.0);
     EXPECT_FALSE(rig->transport->isClipPlaying(kB));
     EXPECT_TRUE(rig->events.started.empty());
+    EXPECT_TRUE(rig->events.dropped.empty());
+    EXPECT_FALSE(settlementFor(*rig, kTagB).has_value());
   }
 }
 
@@ -1685,7 +1690,7 @@ TEST_F(RealtimeTest, FiringWithAGroupChokeAndSettlingDropsAllocateNothing) {
   rig->guardRender = true;
   const BlockHook hook = [](size_t block, Rig& r) {
     if (block == 3) {
-      EXPECT_EQ(r.transport->startClipAt(7, 10, 70), SessionGraphError::OK); // behind: missed
+      EXPECT_EQ(r.transport->startClipAfter(7, 999, 70), SessionGraphError::OK); // no voice: missed
       EXPECT_EQ(r.transport->cancelScheduledStart(60), SessionGraphError::OK);
     }
     if (block == 20) {
