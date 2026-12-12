@@ -134,6 +134,12 @@ if(TARGET orpheus_audio_io)
         INCLUDES ${_transport_includes}
         RT_GUARD)
 
+    # OCC174: scheduled crossfade transition (scheduleTransition)
+    orpheus_add_gtest(scheduled_transition_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes}
+        RT_GUARD)
+
     # ORP292: live output channel count change
     orpheus_add_gtest(transport_output_width_test
         LIBS ${_transport_libs}
