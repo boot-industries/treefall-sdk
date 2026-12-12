@@ -391,6 +391,25 @@ UI Thread                   Audio Thread
            (onClipFinished, onClipLooped)
 ```
 
+### Scheduled starts
+
+`startClipAfter()`, `startClipAt()` and `scheduleTransition()` prepare their
+start on the calling thread like `startClip()` and publish one command. The
+audio thread keeps that command node (and with it the prepared context, the
+source lifetime and any streaming prime) in a fixed table of
+`kMaxScheduledStarts` entries instead of releasing it. `processAudio()` applies
+commands at the block start, then renders the block as one or more spans: a span
+ends exactly at the next sample where a pending start fires, either an absolute
+transport sample or the end of a source voice's program. That end is predicted
+with the render loop's own cursor arithmetic (play delay, window steps, segment
+lengths), so the span leaves the source cursor at its program end and the
+end-of-span voice update ends it there. Between spans the start is admitted by
+the same path as an immediate start, so voice mode and choke apply at that
+sample; the earlier span has already been mixed, so admission may compact the
+voice table. Splitting is bounded by the table size, allocates nothing and
+leaves a block without a due start as one span. A block's routing meters and
+telemetry still cover the whole block.
+
 ### Data Structures
 
 #### ActiveClip (Audio Thread, Lock-Free)

@@ -89,8 +89,20 @@ inline constexpr uint32_t kTransportCallbackTelemetrySchemaVersion = 1;
 /// Stable schema version for ActiveVoiceSnapshot.
 inline constexpr uint32_t kActiveVoiceSnapshotSchemaVersion = 2;
 
-/// Audio-thread settlement for one nonzero host start-request identity.
-enum class StartSettlementOutcome : uint8_t { Started = 0, ActiveVoiceLimitRejected = 1 };
+/// Audio-thread settlement for one nonzero host start-request identity. ScheduleMissed and
+/// ScheduleCancelled were appended in 0.9.7 (schema 2); they settle scheduled starts only.
+enum class StartSettlementOutcome : uint8_t {
+  Started = 0,
+  ActiveVoiceLimitRejected = 1,
+  /// A scheduled start whose moment had passed when the audio thread consumed it: the transport
+  /// sample was behind the transport position, or the source voice was absent, stopping or had
+  /// already ended. Nothing starts.
+  ScheduleMissed = 2,
+  /// A pending scheduled start removed before it fired: cancelScheduledStart(), a stop, panic or
+  /// choke that selects the clip it would start, or a source voice that stopped, was replaced or
+  /// was retired without reaching its end by itself. Nothing starts.
+  ScheduleCancelled = 3
+};
 
 /// Retained result of one tagged start at its command-processing position.
 struct StartSettlementRecord {
@@ -103,7 +115,7 @@ struct StartSettlementRecord {
 };
 
 /// Stable schema and bounded retention for tagged start settlements.
-inline constexpr uint32_t kStartSettlementSnapshotSchemaVersion = 1;
+inline constexpr uint32_t kStartSettlementSnapshotSchemaVersion = 2;
 inline constexpr size_t kStartSettlementSnapshotCapacity = 64;
 
 /// Coherent value snapshot ordered by ascending sequence.
@@ -120,6 +132,30 @@ struct StartSettlementSnapshot {
   uint64_t latestSequence = 0;
   uint64_t overwrittenCount = 0;
   std::array<StartSettlementRecord, kStartSettlementSnapshotCapacity> entries{};
+};
+
+/// How a scheduled start (startClipAfter(), startClipAt()) chokes other voices when it fires.
+enum class ScheduledStartChoke : uint8_t {
+  /// As startClip(): the clip's stop-others mode applies.
+  ClipDefault = 0,
+  /// As startClipWithGroupChoke(): voices of other clips in the clip's routing group fade out.
+  RoutingGroup = 1
+};
+
+/// Scheduled starts that can be pending in one transport controller at a time.
+inline constexpr size_t kMaxScheduledStarts = 32;
+
+/// Longest ramp scheduleTransition() accepts, in seconds at the render sample rate.
+inline constexpr int64_t kMaxScheduledTransitionSeconds = 60;
+
+/// A crossfade scheduled by ITransportController::scheduleTransition().
+struct ScheduledTransition {
+  ClipHandle outgoingHandle = 0; ///< Clip of the voice that fades out
+  uint32_t outgoingVoiceId = 0;  ///< That exact voice (onClipStarted() voiceId)
+  ClipHandle incomingHandle = 0; ///< Registered clip that starts
+  int64_t atTransportSample = 0; ///< TransportPosition::samples where both ramps begin
+  int64_t durationSamples = 0;   ///< Ramp length in output frames
+  FadeCurve curve = FadeCurve::EqualPower;
 };
 
 /// Maximum number of distinct clip handles represented in one active snapshot.
@@ -459,6 +495,17 @@ public:
   virtual void onClipResumed(ClipHandle /*handle*/, StartRequestTag /*requestTag*/,
                              uint32_t /*voiceId*/, TransportPosition /*position*/,
                              int64_t /*clipPositionSamples*/) {}
+
+  /// Called when a scheduled start settles without starting (ScheduleMissed or
+  /// ScheduleCancelled). The same outcome is retained in getStartSettlementSnapshot().
+  /// Appended to the interface: rebuild consumers and subclasses with these headers.
+  /// @param handle Clip the schedule would have started
+  /// @param requestTag Identity of the scheduled start
+  /// @param outcome ScheduleMissed or ScheduleCancelled
+  /// @param position Transport position when the audio thread settled it
+  virtual void onScheduledStartDropped(ClipHandle /*handle*/, StartRequestTag /*requestTag*/,
+                                       StartSettlementOutcome /*outcome*/,
+                                       TransportPosition /*position*/) {}
 };
 
 /// Backend clock reference for one transport render block.
@@ -1391,6 +1438,97 @@ public:
   /// controller that does not implement setClippingProtection().
   virtual bool isClippingProtectionEnabled() const noexcept {
     return true;
+  }
+
+  /// Start a clip at the output sample where another voice's program ends by itself.
+  ///
+  /// `afterRequestTag` names the source voice: the newest voice started with that tag when the
+  /// audio thread consumes this command. The start fires at the first output sample after the
+  /// source voice's last programmed frame (its trim OUT, or the end of the last segment pass),
+  /// in the render block that produces that frame, at any playback rate, gain or fade. The
+  /// firing start is the start of `handle` exactly as startClip() makes it at that sample:
+  /// voice mode, the clip's stop-others mode and, with ScheduledStartChoke::RoutingGroup, the
+  /// group choke of startClipWithGroupChoke() apply there, not when the call is made. Its
+  /// onClipStarted() and Started settlement carry `requestTag` and that sample as their
+  /// position; the clip's own play delay counts from it. A natural-END fade inside the source's
+  /// trim makes the join exact; a source without one keeps its 10 ms de-click tail, which plays
+  /// past its end under the first frames of `handle`.
+  ///
+  /// Pending until it fires or settles as dropped (onScheduledStartDropped()):
+  /// - a paused source holds it, and a looping source never reaches its end;
+  /// - restartClip() and seekClip() on the source keep it; a stop, panic, choke, voice-mode
+  ///   retrigger or voice-cap replacement of the source cancels it;
+  /// - stopClip(handle), stopAllClips(), panic(), stopOtherClips() of another clip and a group
+  ///   choke in the clip's routing group cancel it as they would stop the clip;
+  /// - a source voice that is absent, stopping or already ended when the command is consumed
+  ///   settles it as ScheduleMissed.
+  /// The schedule lives in this controller: it survives output-count, routing and device
+  /// changes that keep the controller, and is discarded with it. While pending it reserves one
+  /// voice of the pool (TransportConfig::maxActiveVoices): other starts are refused
+  /// (ActiveVoiceLimitRejected) once active voices plus pending schedules fill it, and a schedule
+  /// that finds the pool full when the command is consumed settles as ActiveVoiceLimitRejected.
+  ///
+  /// The registered source is prepared on the calling thread before the command is published,
+  /// so firing does no decode work (a streaming clip pins its first pages until it fires).
+  /// @param handle Registered clip to start
+  /// @param afterRequestTag Nonzero start tag of the source voice, different from `requestTag`
+  /// @param requestTag Nonzero identity for settlement, callbacks and cancelScheduledStart(),
+  ///        not already used by a pending scheduled start
+  /// @return OK when published; InvalidHandle; InvalidParameter for a zero, equal or pending tag
+  ///         or an unstartable source layout; ClipNotRegistered; a preparation error; NotReady
+  ///         when kMaxScheduledStarts are pending or the command pool is full.
+  ///         The default returns NotSupported. Adding this virtual requires a C++ rebuild; an old
+  ///         prebuilt subclass must not receive this call. The stable C ABI tables are unchanged.
+  virtual SessionGraphError startClipAfter(ClipHandle /*handle*/,
+                                           StartRequestTag /*afterRequestTag*/,
+                                           StartRequestTag /*requestTag*/,
+                                           ScheduledStartChoke /*choke*/ = {}) {
+    return SessionGraphError::NotSupported;
+  }
+
+  /// Start a clip at an absolute transport sample (TransportPosition::samples).
+  ///
+  /// Fires at `transportSample` exactly, also inside a render block, with the same start,
+  /// choke, reporting and cancellation rules as startClipAfter() apart from the source voice.
+  /// A sample behind the transport position is refused: InvalidParameter when the call sees it,
+  /// ScheduleMissed when the audio thread consumes the command after it; it never starts late.
+  /// @return As startClipAfter(); InvalidParameter for a sample behind the transport position.
+  ///         The default returns NotSupported. Adding this virtual requires a C++ rebuild.
+  virtual SessionGraphError startClipAt(ClipHandle /*handle*/, int64_t /*transportSample*/,
+                                        StartRequestTag /*requestTag*/,
+                                        ScheduledStartChoke /*choke*/ = {}) {
+    return SessionGraphError::NotSupported;
+  }
+
+  /// Start one clip and fade out one voice of another at the same transport sample: a
+  /// crossfade. At `atTransportSample` the incoming clip starts as startClip() starts it, with
+  /// no choke, and its output is multiplied by curve(k / durationSamples) over its first
+  /// `durationSamples` output frames k (its own fade-in still applies); the outgoing voice fades
+  /// by curve(1 - k / durationSamples) over the same frames and is retired at the ramp end. For
+  /// FadeCurve::EqualPower the two gains are sin and cos of the same angle. The outgoing voice
+  /// is the exact voice `outgoingVoiceId` of `outgoingHandle`: a voice that has since been
+  /// retriggered in place is not faded, and one that ended or began stopping before the sample
+  /// keeps its own ending while the incoming clip still starts. During the ramp the outgoing
+  /// voice reads as a stopClip() fade does.
+  ///
+  /// Scheduling, reservation, reporting and cancellation are those of startClipAt() with
+  /// `requestTag` naming the incoming start. Consumption settles it as ScheduleMissed when the
+  /// outgoing voice is no longer playing or the sample has passed.
+  /// @return As startClipAt(); InvalidParameter for equal handles, a zero voice id or a
+  ///         duration outside [1, kMaxScheduledTransitionSeconds x sample rate] frames.
+  ///         The default returns NotSupported. Adding this virtual requires a C++ rebuild.
+  virtual SessionGraphError scheduleTransition(const ScheduledTransition& /*transition*/,
+                                               StartRequestTag /*requestTag*/) {
+    return SessionGraphError::NotSupported;
+  }
+
+  /// Cancel a pending scheduled start or transition by its tag at the next render boundary. It
+  /// settles as ScheduleCancelled; a start that fires first is unaffected.
+  /// @return OK when published; InvalidParameter for tag zero or a tag no pending scheduled
+  ///         start carries (unknown, fired or settled); NotReady when the command pool is full.
+  ///         The default returns NotSupported. Adding this virtual requires a C++ rebuild.
+  virtual SessionGraphError cancelScheduledStart(StartRequestTag /*requestTag*/) {
+    return SessionGraphError::NotSupported;
   }
 };
 

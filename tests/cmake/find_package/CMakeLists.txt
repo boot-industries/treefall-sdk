@@ -114,6 +114,9 @@ add_orpheus_fixture(treefall_find_package_compat_legacy_first treefall_compat.cp
 target_compile_definitions(treefall_find_package_compat_legacy_first PRIVATE TREEFALL_LEGACY_HEADER_FIRST=1)
 target_link_libraries(treefall_find_package_compat_legacy_first
   PRIVATE Orpheus::transport Treefall::audio_utils)
+add_orpheus_fixture(treefall_find_package_scheduled_start scheduled_start.cpp)
+target_link_libraries(treefall_find_package_scheduled_start
+  PRIVATE Treefall::transport Treefall::audio_utils)
 endif()
 add_orpheus_fixture(treefall_find_package_abi treefall_abi.c)
 target_link_libraries(treefall_find_package_abi PRIVATE Treefall::core)

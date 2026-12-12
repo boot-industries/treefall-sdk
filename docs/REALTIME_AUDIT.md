@@ -36,7 +36,11 @@ about realtime safety and architecture contracts, not micro-optimizing DSP.
   attempts; the audio consumer exchanges the whole pending chain and reverses
   it into a fixed scratch list for FIFO processing. Producer-side reuse may
   reclaim retained payloads, but `processCommands()` and its detach/release
-  helpers must not allocate, lock, perform I/O, or invoke callbacks.
+  helpers must not allocate, lock, perform I/O, or invoke callbacks. A
+  scheduled start keeps its node owned until it fires or is dropped, at most
+  `kMaxScheduledStarts` (32) nodes, so producers never reclaim a payload the
+  audio thread still holds; `processAudio()` cuts a block into at most one span
+  per pending start.
 - Static auditing is driven by one table, `repository_target_rows()` in
   `tools/realtime_audit.py`: the driver callbacks, `processCommands`,
   `processAudio` and their helpers, the routing render path and its meter-state

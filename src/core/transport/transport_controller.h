@@ -85,7 +85,9 @@ struct TransportCommand {
     StartWithGroupChoke, // Atomically admit start, then fade registered same-group peers
     StartWithStopOthers, // Atomically admit start, then fade every other voice
     Pause,               // Ramp every live voice of cmd.handle to silence and hold it
-    Resume               // Ramp every held voice of cmd.handle back up from its held position
+    Resume,              // Ramp every held voice of cmd.handle back up from its held position
+    ScheduledStart,      // A start held on the audio thread until data.schedule fires it
+    CancelScheduledStart // Settle the pending scheduled start tagged requestTag as cancelled
   };
 
   Type type;
@@ -160,6 +162,21 @@ struct TransportCommand {
       uint32_t segmentCount;
       std::array<ClipPlaybackSegment, kMaxClipPlaybackSegments> segments;
     } metadata;
+
+    // For ScheduledStart: when it fires, and the start command it then runs (Start,
+    // StartWithGroupChoke or StartWithStopOthers, resolved on the control thread). A transition
+    // also fades the outgoing voice and ramps the incoming one over transitionFrames.
+    struct {
+      bool afterVoice;                 // fire at the end of the voice tagged afterRequestTag
+      StartRequestTag afterRequestTag; // afterVoice
+      int64_t transportSample;         // !afterVoice: absolute transport sample
+      Type startType;
+      bool transition;
+      ClipHandle outgoingHandle; // transition
+      uint32_t outgoingVoiceId;  // transition
+      int64_t transitionFrames;  // transition: ramp length in output frames
+      FadeCurve transitionCurve; // transition
+    } schedule;
   } data;
 
   TransportCommand() noexcept : type(Type::Start), handle(0), data{} {}
@@ -196,6 +213,14 @@ struct ActiveClip {
   FadeCurve stopFadeOutCurve{FadeCurve::Linear};
   int64_t stopFadeOutSamples{0};
   int64_t stopFadeFramesElapsed{0};
+  // A transition's outgoing fade: the stop fade gain is curve(1 - x) instead of 1 - curve(x), so
+  // it mirrors the incoming ramp (cos against sin for EqualPower).
+  bool stopFadeMirrored{false};
+  // A transition's incoming ramp, in output frames from the voice's first rendered frame:
+  // gain curve(elapsed / frames) while elapsed < frames.
+  int64_t transitionFadeInFrames{0};
+  int64_t transitionFadeInElapsed{0};
+  FadeCurve transitionFadeInCurve{FadeCurve::Linear};
 
   // Gain control
   float gainLinear{1.0f}; // Linear gain target (precomputed on the control thread)
@@ -288,21 +313,23 @@ enum class TransportEventType : uint8_t {
   BufferUnderrun,
   ActiveClipLimitReached,
   ClipPaused,
-  ClipResumed
+  ClipResumed,
+  ScheduledStartDropped
 };
 
 /// ORP133 G1: Trivially-copyable event payload for the audio→UI SPSC ring.
 struct TransportEvent {
   TransportEventType type;
-  uint64_t sequence;          ///< Monotonic attempted-delivery sequence
-  ClipHandle handle;          ///< Subject clip (0 for transport-wide events)
-  StartRequestTag requestTag; ///< Start identity, zero for untagged paths
-  uint32_t voiceId;           ///< Voice instance when known, 0 otherwise (diagnostic)
-  TransportPosition position; ///< Position payload delivered to the callback
-  int64_t sourceFrame;        ///< Underrun: first missing frame; Paused/Resumed: held frame
-  uint32_t concealedFrames;   ///< BufferUnderrun: output frames silenced in the block
-  uint64_t cumulativeCount;   ///< BufferUnderrun: page misses since construction
-  bool voiceStopping;         ///< BufferUnderrun: the voice was in a stop fade
+  uint64_t sequence;              ///< Monotonic attempted-delivery sequence
+  ClipHandle handle;              ///< Subject clip (0 for transport-wide events)
+  StartRequestTag requestTag;     ///< Start identity, zero for untagged paths
+  uint32_t voiceId;               ///< Voice instance when known, 0 otherwise (diagnostic)
+  TransportPosition position;     ///< Position payload delivered to the callback
+  int64_t sourceFrame;            ///< Underrun: first missing frame; Paused/Resumed: held frame
+  uint32_t concealedFrames;       ///< BufferUnderrun: output frames silenced in the block
+  uint64_t cumulativeCount;       ///< BufferUnderrun: page misses since construction
+  bool voiceStopping;             ///< BufferUnderrun: the voice was in a stop fade
+  StartSettlementOutcome outcome; ///< ScheduledStartDropped: missed or cancelled
 };
 
 static_assert(std::is_trivially_copyable_v<TransportEvent>,
@@ -336,6 +363,15 @@ public:
   SessionGraphError setOutputChannelCount(uint32_t outputChannels) override;
   SessionGraphError setClippingProtection(bool enabled) override;
   bool isClippingProtectionEnabled() const noexcept override;
+  SessionGraphError startClipAfter(ClipHandle handle, StartRequestTag afterRequestTag,
+                                   StartRequestTag requestTag,
+                                   ScheduledStartChoke choke = {}) override;
+  SessionGraphError startClipAt(ClipHandle handle, int64_t transportSample,
+                                StartRequestTag requestTag,
+                                ScheduledStartChoke choke = {}) override;
+  SessionGraphError scheduleTransition(const ScheduledTransition& transition,
+                                       StartRequestTag requestTag) override;
+  SessionGraphError cancelScheduledStart(StartRequestTag requestTag) override;
 
   // ITransportController interface
   SessionGraphError startClip(ClipHandle handle, StartRequestTag requestTag = 0) override;
@@ -467,10 +503,19 @@ private:
                                            StreamingClipSource::PrimeReservation& startPrime,
                                            bool& stopOthersOnPlay);
 
+  /// When a scheduled start fires. Null for an immediate start.
+  struct StartSchedule {
+    bool afterVoice{false};
+    StartRequestTag afterRequestTag{0};
+    int64_t transportSample{0};
+    const ScheduledTransition* transition{nullptr};
+  };
+
   /// Post a Start (or, with `groupChoke`, StartWithGroupChoke) command: validate the registered
-  /// source layout, prepare the start context and publish. Control thread only.
-  SessionGraphError postStartCommand(ClipHandle handle, StartRequestTag requestTag,
-                                     bool groupChoke);
+  /// source layout, prepare the start context and publish. With `schedule`, post it as a
+  /// ScheduledStart holding one of the kMaxScheduledStarts slots. Control thread only.
+  SessionGraphError postStartCommand(ClipHandle handle, StartRequestTag requestTag, bool groupChoke,
+                                     const StartSchedule* schedule = nullptr);
 
   /// Prepare the loop-anchor transition a streaming source needs for a trim or loop change and
   /// attach it to `cmd`. Non-streaming sources need none. Control thread only.
@@ -479,6 +524,50 @@ private:
 
   /// Process one detached FIFO batch from concurrent control producers.
   void processCommands();
+
+  /// Render `numFrames` output frames into `outputBuffers` (already offset to the span) and
+  /// advance the transport by them: voices, routing, end-of-span voice updates. processAudio()
+  /// cuts its block into spans at the samples where scheduled starts fire. Audio thread only.
+  void renderSpan(float* const* outputBuffers, size_t numFrames) noexcept;
+
+  /// Settle a primed streaming start: keep the prime pinned until its voice has read past the
+  /// page (retain) or release it now. Audio thread only.
+  void settleStartPrime(const TransportCommand& command, bool retain, int64_t primedStart) noexcept;
+
+  /// Admit the start `command` carries as a `startType` start (Start, StartWithGroupChoke or
+  /// StartWithStopOthers) at the current transport position: voice, settlement, ClipStarted
+  /// and the choke. Returns the voice identity, zero when refused. Audio thread only.
+  uint32_t admitStart(const TransportCommand& command, TransportCommand::Type startType) noexcept;
+
+  /// Begin the operator stop fade of every voice the predicate selects. Audio thread only.
+  template <typename Predicate> void stopVoicesWhere(const Predicate& shouldStop) noexcept;
+
+  /// Release a consumed command node: commit or drop what it still owns and return it to the
+  /// producers. Audio thread only.
+  void releaseCommandNode(uint32_t nodeIndex) noexcept;
+
+  /// Consume a ScheduledStart command: hold its node as a pending schedule, or settle it as
+  /// missed. Returns true when the node is held. Audio thread only.
+  bool acceptScheduledStart(uint32_t nodeIndex) noexcept;
+
+  /// Fire pending scheduled start `index`: admit its start at the current position, then
+  /// release its node. Audio thread only.
+  void fireScheduledStart(size_t index) noexcept;
+
+  /// Settle pending scheduled start `index` as missed or cancelled, then release its node.
+  void dropScheduledStart(size_t index, StartSettlementOutcome outcome) noexcept;
+
+  /// Cancel every pending scheduled start the predicate selects. Audio thread only.
+  template <typename Predicate> void cancelScheduledStartsWhere(const Predicate& select) noexcept;
+
+  /// Fire the scheduled starts due at the current position (an absolute sample reached, or a
+  /// source voice that ended by itself in the span just rendered) and cancel those whose source
+  /// voice stopped or left without reaching its end. Audio thread only.
+  void resolveScheduledStarts() noexcept;
+
+  /// Frames of the next span: `frames`, or fewer so that the span ends exactly where a pending
+  /// scheduled start fires. Audio thread only.
+  size_t nextScheduledSplit(size_t frames) const noexcept;
 
   /// Count active voices for a given clip handle
   /// @return Number of instances currently playing (0 up to the per-clip voice cap)
@@ -578,6 +667,13 @@ private:
 
   /// Publish callback delivery counters through a coherent atomic seqlock.
   void publishCallbackTelemetry() noexcept;
+
+  /// Publish the block's realtime telemetry snapshot at transport position `newSample`.
+  void publishRealtimeTelemetry(int64_t newSample) noexcept;
+
+  /// The live voice with this identity and start ordinal (a retrigger in place changes the
+  /// ordinal), or null. Audio thread only.
+  const ActiveClip* findVoice(uint32_t voiceId, uint64_t startOrdinal) const noexcept;
 
   /// Retain one tagged start outcome and publish a coherent fixed snapshot.
   void publishStartSettlement(StartRequestTag requestTag, ClipHandle handle, uint32_t voiceId,
@@ -755,6 +851,45 @@ private:
   uint64_t m_startSettlementRevision{0};
   uint64_t m_startSettlementSequence{0};
   bool m_startSettlementSequenceExhausted{false};
+
+  // Scheduled starts. Each pending entry holds its ScheduledStart command node (owned, so no
+  // producer reuses it) with the prepared start context, source lifetime and streaming prime,
+  // until it fires or is dropped. Audio thread only; ordered by consumption.
+  struct PendingScheduledStart {
+    uint32_t nodeIndex{UINT32_MAX};
+    StartRequestTag requestTag{0};
+    ClipHandle handle{0};
+    RoutingGroupIndex routingGroup{0};
+    bool afterVoice{false};
+    uint32_t sourceVoiceId{0};      // afterVoice: the source voice, bound at consumption
+    uint64_t sourceStartOrdinal{0}; // afterVoice: its start ordinal (a retrigger changes it)
+    int64_t transportSample{0};     // !afterVoice
+    bool transition{false};
+    uint32_t outgoingVoiceId{0};      // transition: the voice to fade
+    uint64_t outgoingStartOrdinal{0}; // transition: its start ordinal (a retrigger changes it)
+  };
+  std::array<PendingScheduledStart, kMaxScheduledStarts> m_scheduledStarts{};
+  size_t m_scheduledStartCount{0};
+  // Tags of published and pending ScheduledStart commands, zero for a free slot: the control
+  // thread claims a slot before publishing (refusing a full table or a tag already pending) and
+  // the audio thread frees it when the schedule fires or settles. cancelScheduledStart() reads it.
+  std::array<std::atomic<StartRequestTag>, kMaxScheduledStarts> m_scheduledStartTags{};
+  /// Remove pending entry `index`, keeping the order of the rest.
+  PendingScheduledStart takeScheduledStart(size_t index) noexcept;
+  /// Free the tag slot of a schedule that fired or settled.
+  void releaseScheduledStartTag(StartRequestTag requestTag) noexcept;
+  /// Settle a scheduled start that does not fire: release its prime and tag, publish the
+  /// settlement and post onScheduledStartDropped (onActiveClipLimitReached for a full pool).
+  void reportScheduledStartDropped(const TransportCommand& command,
+                                   StartSettlementOutcome outcome) noexcept;
+  // Voices whose program ended by itself since the last resolveScheduledStarts(): a voice can
+  // be retired in the same span, so the end is recorded where it is decided. Audio thread only.
+  struct NaturalEnd {
+    uint32_t voiceId{0};
+    uint64_t startOrdinal{0};
+  };
+  std::array<NaturalEnd, MAX_ACTIVE_CLIPS> m_naturalEnds{};
+  size_t m_naturalEndCount{0};
   // Multi-voice management (ORP127 G7: configurable voice cap for resource
   // protection). Default 8, hard ceiling 32; hosts typically set 2/4/8/16.
   static constexpr uint32_t VOICE_CAP_HARD_MAX = 32;

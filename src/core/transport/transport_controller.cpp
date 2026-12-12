@@ -54,12 +54,20 @@ void beginOperatorStop(ActiveClip& clip) noexcept {
       wasWaitingForDelay ? std::max<int64_t>(clip.stopFadeOutSamples, 0) : 0;
 }
 
+int64_t windowStartAt(const ActiveClip& clip, uint32_t segmentIndex) noexcept {
+  return clip.segmentCount == 0 ? clip.trimInSamples : clip.segments[segmentIndex].startSample;
+}
+
+int64_t windowEndAt(const ActiveClip& clip, uint32_t segmentIndex) noexcept {
+  return clip.segmentCount == 0 ? clip.trimOutSamples : clip.segments[segmentIndex].endSample;
+}
+
 int64_t playbackWindowStart(const ActiveClip& clip) noexcept {
-  return clip.segmentCount == 0 ? clip.trimInSamples : clip.segments[clip.segmentIndex].startSample;
+  return windowStartAt(clip, clip.segmentIndex);
 }
 
 int64_t playbackWindowEnd(const ActiveClip& clip) noexcept {
-  return clip.segmentCount == 0 ? clip.trimOutSamples : clip.segments[clip.segmentIndex].endSample;
+  return windowEndAt(clip, clip.segmentIndex);
 }
 
 void resetSegmentCursor(ActiveClip& clip) noexcept {
@@ -67,23 +75,79 @@ void resetSegmentCursor(ActiveClip& clip) noexcept {
   clip.segmentRepeatsRemaining = clip.segmentCount == 0 ? 0 : clip.segments[0].repeatCount;
 }
 
-PlaybackBoundaryAction advancePlaybackWindow(ActiveClip& clip, bool loopEnabled) noexcept {
+/// Step a program cursor (segment index and repeats left) past its current window.
+PlaybackBoundaryAction advanceProgramCursor(const ActiveClip& clip, uint32_t& segmentIndex,
+                                            uint32_t& repeatsRemaining, bool loopEnabled) noexcept {
   if (clip.segmentCount != 0) {
-    if (clip.segmentRepeatsRemaining > 1) {
-      --clip.segmentRepeatsRemaining;
+    if (repeatsRemaining > 1) {
+      --repeatsRemaining;
       return PlaybackBoundaryAction::Advanced;
     }
-    if (clip.segmentIndex + 1 < clip.segmentCount) {
-      ++clip.segmentIndex;
-      clip.segmentRepeatsRemaining = clip.segments[clip.segmentIndex].repeatCount;
+    if (segmentIndex + 1 < clip.segmentCount) {
+      ++segmentIndex;
+      repeatsRemaining = clip.segments[segmentIndex].repeatCount;
       return PlaybackBoundaryAction::Advanced;
     }
     if (!loopEnabled)
       return PlaybackBoundaryAction::Ended;
-    resetSegmentCursor(clip);
+    segmentIndex = 0;
+    repeatsRemaining = clip.segments[0].repeatCount;
     return PlaybackBoundaryAction::Looped;
   }
   return loopEnabled ? PlaybackBoundaryAction::Looped : PlaybackBoundaryAction::Ended;
+}
+
+PlaybackBoundaryAction advancePlaybackWindow(ActiveClip& clip, bool loopEnabled) noexcept {
+  return advanceProgramCursor(clip, clip.segmentIndex, clip.segmentRepeatsRemaining, loopEnabled);
+}
+
+/// Output frames into a span of `frames` at which a playing voice's program ends by itself, or
+/// -1 when it does not end in the span (or the voice is pausing, paused or stopping). Repeats
+/// the cursor arithmetic of TransportController::renderSpan() step for step: the same play-delay
+/// consumption, window clamps, boundary steps, segment lengths and additions. A span cut at the
+/// result therefore leaves the cursor exactly at the program end, where the end-of-span voice
+/// update ends the voice.
+int64_t outputFramesToProgramEnd(const ActiveClip& clip, size_t frames) noexcept {
+  if (clip.isStopping || clip.pauseHold) {
+    return -1;
+  }
+  const bool loopEnabled = clip.loopEnabled;
+  const double playbackRate = clip.playbackRate;
+  uint32_t segmentIndex = clip.segmentIndex;
+  uint32_t repeatsRemaining = clip.segmentRepeatsRemaining;
+  double position = clip.sourcePosition;
+  size_t outputFrame = clip.playDelayFramesRemaining > 0
+                           ? static_cast<size_t>(std::min<int64_t>(clip.playDelayFramesRemaining,
+                                                                   static_cast<int64_t>(frames)))
+                           : 0;
+  while (outputFrame < frames) {
+    int64_t windowStart = windowStartAt(clip, segmentIndex);
+    int64_t windowEnd = windowEndAt(clip, segmentIndex);
+    if (position < static_cast<double>(windowStart)) {
+      position = static_cast<double>(windowStart);
+    }
+    if (position >= static_cast<double>(windowEnd)) {
+      if (advanceProgramCursor(clip, segmentIndex, repeatsRemaining, loopEnabled) ==
+          PlaybackBoundaryAction::Ended) {
+        return static_cast<int64_t>(outputFrame);
+      }
+      windowStart = windowStartAt(clip, segmentIndex);
+      windowEnd = windowEndAt(clip, segmentIndex);
+      position = static_cast<double>(windowStart);
+    }
+    const double sourceFramesToOut = static_cast<double>(windowEnd) - position;
+    const size_t segmentFrames =
+        std::min(frames - outputFrame,
+                 static_cast<size_t>(std::max(1.0, std::ceil(sourceFramesToOut / playbackRate))));
+    position += playbackRate * static_cast<double>(segmentFrames);
+    outputFrame += segmentFrames;
+  }
+  if (static_cast<int64_t>(std::floor(position)) >= windowEndAt(clip, segmentIndex) &&
+      advanceProgramCursor(clip, segmentIndex, repeatsRemaining, loopEnabled) ==
+          PlaybackBoundaryAction::Ended) {
+    return static_cast<int64_t>(frames);
+  }
+  return -1;
 }
 
 /// Next window start advancePlaybackWindow would select, without mutating; -1 when the
@@ -210,7 +274,7 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
   consumeTimeReference(numFrames);
   const uint32_t outputChannels = m_outputChannels.load();
   if (outputBuffers == nullptr || numChannels != outputChannels ||
-      numFrames > m_config.maxBlockFrames) {
+      numFrames > m_config.maxBlockFrames || outputChannels > kRoutingMaxOutputs) {
     return;
   }
   for (size_t channel = 0; channel < outputChannels; ++channel) {
@@ -219,7 +283,39 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
     }
   }
 
+  // Commands apply at the block start. The block then renders as one span, or as several when a
+  // scheduled start fires inside it: each span ends exactly on such a sample, and the start is
+  // admitted between spans, after the earlier span has been mixed and its voices updated.
+  m_naturalEndCount = 0;
   processCommands();
+  resolveScheduledStarts();
+  const bool publishTelemetry =
+      m_realtimeTelemetry.beginRealtimeBlock(static_cast<uint32_t>(numFrames), m_sampleRate);
+  // A zero-frame block still renders its one (empty) span: it publishes an empty meter window.
+  std::array<float*, kRoutingMaxOutputs> spanOutputs{};
+  size_t renderedFrames = 0;
+  do {
+    const size_t spanFrames = nextScheduledSplit(numFrames - renderedFrames);
+    for (size_t channel = 0; channel < outputChannels; ++channel) {
+      spanOutputs[channel] = outputBuffers[channel] + renderedFrames;
+    }
+    renderSpan(spanOutputs.data(), spanFrames);
+    resolveScheduledStarts();
+    renderedFrames += spanFrames;
+  } while (renderedFrames < numFrames);
+  const int64_t newSample = m_currentSample.load(std::memory_order_relaxed);
+
+  // ORP127 G1: Publish the post-render voice state for lock-free UI queries.
+  publishVoiceSnapshot();
+  // Callback loss becomes visible only after the voice state caused by every
+  // attempted event in this block is published for reconciliation.
+  publishCallbackTelemetry();
+  if (publishTelemetry) {
+    publishRealtimeTelemetry(newSample);
+  }
+}
+
+void TransportController::renderSpan(float* const* outputBuffers, size_t numFrames) noexcept {
   static_assert(MAX_ACTIVE_CLIPS <= StreamingClipSource::kMaxVoiceDemands);
   std::array<StreamingClipSource*, MAX_ACTIVE_CLIPS> streamingSources{};
   size_t streamingSourceCount = 0;
@@ -244,9 +340,6 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
   for (size_t index = 0; index < streamingSourceCount; ++index) {
     streamingSources[index]->publishVoiceDemands();
   }
-
-  const bool publishTelemetry =
-      m_realtimeTelemetry.beginRealtimeBlock(static_cast<uint32_t>(numFrames), m_sampleRate);
 
   // addActiveClip() points every lane of an active voice slot at its sample
   // storage, including lanes beyond the voice's channel count, and the routing
@@ -455,7 +548,18 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
               static_cast<float>(clip.stopFadeFramesElapsed + static_cast<int64_t>(frame)) /
                   static_cast<float>(activeStopFadeSamples),
               0.0f, 1.0f);
-          gain *= std::max(0.0f, 1.0f - calculateFadeGain(stopFadePosition, activeStopFadeCurve));
+          gain *=
+              clip.stopFadeMirrored
+                  ? calculateFadeGain(1.0f - stopFadePosition, activeStopFadeCurve)
+                  : std::max(0.0f, 1.0f - calculateFadeGain(stopFadePosition, activeStopFadeCurve));
+        }
+        if (clip.transitionFadeInElapsed < clip.transitionFadeInFrames) {
+          // A scheduled transition's incoming ramp, one step per output frame.
+          gain *= calculateFadeGain(
+              static_cast<float>(static_cast<double>(clip.transitionFadeInElapsed) /
+                                 static_cast<double>(clip.transitionFadeInFrames)),
+              clip.transitionFadeInCurve);
+          ++clip.transitionFadeInElapsed;
         }
         if (pauseRamping) {
           // Down-ramp gains run table[index - 1] .. table[0], up-ramp table[index + 1] ..
@@ -642,53 +746,48 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
   releasePendingSeekReservations();
 
   // Update transport position
-  int64_t newSample =
-      m_currentSample.load(std::memory_order_relaxed) + static_cast<int64_t>(numFrames);
-  m_currentSample.store(newSample, std::memory_order_relaxed);
+  m_currentSample.store(m_currentSample.load(std::memory_order_relaxed) +
+                            static_cast<int64_t>(numFrames),
+                        std::memory_order_relaxed);
+}
 
-  // ORP127 G1: Publish the post-render voice state for lock-free UI queries.
-  publishVoiceSnapshot();
-  // Callback loss becomes visible only after the voice state caused by every
-  // attempted event in this block is published for reconciliation.
-  publishCallbackTelemetry();
+void TransportController::publishRealtimeTelemetry(int64_t newSample) noexcept {
+  const RoutingConfig routingConfig = m_routingMatrix->getConfig();
+  // The snapshot owns the pending routing window (routing_meters), so only
+  // the per-block fields are written here; tails a larger earlier count left
+  // behind are reset instead of value-initializing the whole snapshot.
+  RealtimeTelemetrySnapshot& snapshot = m_realtimeTelemetrySnapshot;
+  snapshot.position = TimePoint::fromSamples(newSample);
+  snapshot.active_voice_count = static_cast<uint32_t>(m_activeClipCount);
 
-  if (publishTelemetry) {
-    // The snapshot owns the pending routing window (routing_meters), so only
-    // the per-block fields are written here; tails a larger earlier count left
-    // behind are reset instead of value-initializing the whole snapshot.
-    RealtimeTelemetrySnapshot& snapshot = m_realtimeTelemetrySnapshot;
-    snapshot.position = TimePoint::fromSamples(newSample);
-    snapshot.active_voice_count = static_cast<uint32_t>(m_activeClipCount);
+  const auto groupCount =
+      static_cast<uint8_t>(std::min<size_t>(routingConfig.num_groups, kRealtimeTelemetryMaxGroups));
+  snapshot.group_count = groupCount;
+  for (uint8_t group = 0; group < groupCount; ++group) {
+    snapshot.group_meters[group] = m_routingMatrix->getGroupMeter(group);
+  }
+  for (uint8_t group = groupCount; group < m_snapshotGroupHigh; ++group) {
+    snapshot.group_meters[group] = AudioMeter{};
+  }
+  m_snapshotGroupHigh = groupCount;
 
-    const auto groupCount = static_cast<uint8_t>(
-        std::min<size_t>(routingConfig.num_groups, kRealtimeTelemetryMaxGroups));
-    snapshot.group_count = groupCount;
-    for (uint8_t group = 0; group < groupCount; ++group) {
-      snapshot.group_meters[group] = m_routingMatrix->getGroupMeter(group);
-    }
-    for (uint8_t group = groupCount; group < m_snapshotGroupHigh; ++group) {
-      snapshot.group_meters[group] = AudioMeter{};
-    }
-    m_snapshotGroupHigh = groupCount;
+  const auto outputCount = static_cast<uint8_t>(
+      std::min<size_t>(routingConfig.num_outputs, kRealtimeTelemetryMaxOutputs));
+  snapshot.output_count = outputCount;
+  for (uint8_t output = 0; output < outputCount; ++output) {
+    snapshot.output_meters[output] = m_routingMatrix->getOutputMeter(output);
+  }
+  for (uint8_t output = outputCount; output < m_snapshotOutputHigh; ++output) {
+    snapshot.output_meters[output] = AudioMeter{};
+  }
+  m_snapshotOutputHigh = outputCount;
+  snapshot.master_meter = m_routingMatrix->getMasterMeter();
 
-    const auto outputCount = static_cast<uint8_t>(
-        std::min<size_t>(routingConfig.num_outputs, kRealtimeTelemetryMaxOutputs));
-    snapshot.output_count = outputCount;
-    for (uint8_t output = 0; output < outputCount; ++output) {
-      snapshot.output_meters[output] = m_routingMatrix->getOutputMeter(output);
-    }
-    for (uint8_t output = outputCount; output < m_snapshotOutputHigh; ++output) {
-      snapshot.output_meters[output] = AudioMeter{};
-    }
-    m_snapshotOutputHigh = outputCount;
-    snapshot.master_meter = m_routingMatrix->getMasterMeter();
-
-    if (m_realtimeTelemetry.publishFromRealtime(snapshot)) {
-      // A successful enqueue transfers the pending canonical window to the
-      // ring; the next successful render starts a fresh window.
-      rearmRoutingMeterWindow();
-      m_realtimeTelemetrySnapshot.clock.discontinuity_in_window = false;
-    }
+  if (m_realtimeTelemetry.publishFromRealtime(snapshot)) {
+    // A successful enqueue transfers the pending canonical window to the
+    // ring; the next successful render starts a fresh window.
+    rearmRoutingMeterWindow();
+    m_realtimeTelemetrySnapshot.clock.discontinuity_in_window = false;
   }
 }
 
@@ -720,6 +819,10 @@ PlaybackBoundaryAction TransportController::handlePlaybackBoundary(ActiveClip& c
     clip.isNaturalEnding = true;
     clip.endedNaturally = true;
     clip.stopFadeFramesElapsed = 0;
+    // A scheduled start that follows this voice fires where its program ended.
+    if (m_naturalEndCount < m_naturalEnds.size()) {
+      m_naturalEnds[m_naturalEndCount++] = {clip.voiceId, clip.startOrdinal};
+    }
     return boundary;
   }
 
@@ -1089,63 +1192,310 @@ void TransportController::collectRoutingMeters(uint32_t numFrames) noexcept {
   }
 }
 
+void TransportController::settleStartPrime(const TransportCommand& command, bool retain,
+                                           int64_t primedStart) noexcept {
+  if (command.startSource == nullptr || command.startPrime.pageMask == 0) {
+    return;
+  }
+  if (!retain || m_pendingStartReservationCount >= MAX_ACTIVE_CLIPS) {
+    command.startSource->releaseCommandPrime(command.startPrime);
+    return;
+  }
+  m_pendingStartReservations[m_pendingStartReservationCount++] = {command.startSource,
+                                                                  command.startPrime, primedStart};
+}
+
+// Every operator-stop command applies the same stop fade to the voices its
+// predicate selects. None of them restarts an operator stop fade already in
+// progress: restarting begins the envelope again at full gain, so a second
+// stop on a fading voice would play the level back up before taking it down.
+// StopAll alone also takes over a natural-end tail, whose own fade-out can be
+// much longer than the operator's stop fade.
+template <typename Predicate>
+void TransportController::stopVoicesWhere(const Predicate& shouldStop) noexcept {
+  for (size_t i = 0; i < m_activeClipCount; ++i) {
+    ActiveClip& voice = m_activeClips[i];
+    if (shouldStop(voice)) {
+      beginOperatorStop(voice);
+    }
+  }
+}
+
+TransportController::PendingScheduledStart
+TransportController::takeScheduledStart(size_t index) noexcept {
+  const PendingScheduledStart pending = m_scheduledStarts[index];
+  std::copy(m_scheduledStarts.begin() + static_cast<std::ptrdiff_t>(index) + 1,
+            m_scheduledStarts.begin() + static_cast<std::ptrdiff_t>(m_scheduledStartCount),
+            m_scheduledStarts.begin() + static_cast<std::ptrdiff_t>(index));
+  --m_scheduledStartCount;
+  return pending;
+}
+
+void TransportController::releaseScheduledStartTag(StartRequestTag requestTag) noexcept {
+  for (auto& slot : m_scheduledStartTags) {
+    if (slot.load(std::memory_order_relaxed) == requestTag) {
+      slot.store(0, std::memory_order_release);
+      return;
+    }
+  }
+}
+
+void TransportController::reportScheduledStartDropped(const TransportCommand& command,
+                                                      StartSettlementOutcome outcome) noexcept {
+  settleStartPrime(command, false, 0);
+  releaseScheduledStartTag(command.requestTag);
+  if (m_startSettlementSequenceExhausted) {
+    return;
+  }
+  const TransportPosition position = getCurrentPosition();
+  publishStartSettlement(command.requestTag, command.handle, 0, position, outcome);
+  TransportEvent event{};
+  event.type = outcome == StartSettlementOutcome::ActiveVoiceLimitRejected
+                   ? TransportEventType::ActiveClipLimitReached
+                   : TransportEventType::ScheduledStartDropped;
+  event.handle = command.handle;
+  event.requestTag = command.requestTag;
+  event.position = position;
+  event.outcome = outcome;
+  postTransportEvent(event);
+}
+
+const ActiveClip* TransportController::findVoice(uint32_t voiceId,
+                                                 uint64_t startOrdinal) const noexcept {
+  for (size_t index = 0; index < m_activeClipCount; ++index) {
+    const ActiveClip& voice = m_activeClips[index];
+    if (voice.voiceId == voiceId && voice.startOrdinal == startOrdinal) {
+      return &voice;
+    }
+  }
+  return nullptr;
+}
+
+bool TransportController::acceptScheduledStart(uint32_t nodeIndex) noexcept {
+  const TransportCommand& command = m_commandNodes[nodeIndex].command;
+  const auto& schedule = command.data.schedule;
+  const auto refuse = [&](StartSettlementOutcome outcome) noexcept {
+    reportScheduledStartDropped(command, outcome);
+    return false;
+  };
+  if (m_startSettlementSequenceExhausted || command.startContext == nullptr) {
+    return refuse(StartSettlementOutcome::ScheduleMissed);
+  }
+
+  PendingScheduledStart pending{};
+  pending.nodeIndex = nodeIndex;
+  pending.requestTag = command.requestTag;
+  pending.handle = command.handle;
+  pending.routingGroup = command.startContext->routingGroup;
+  if (schedule.afterVoice) {
+    // The source is the newest voice started with the tag; it must still be playing.
+    const ActiveClip* source = nullptr;
+    for (size_t index = 0; index < m_activeClipCount; ++index) {
+      const ActiveClip& voice = m_activeClips[index];
+      if (voice.startRequestTag == schedule.afterRequestTag &&
+          (source == nullptr || isLaterStartOrdinal(voice.startOrdinal, source->startOrdinal))) {
+        source = &voice;
+      }
+    }
+    if (source == nullptr || source->isStopping || source->endedNaturally) {
+      return refuse(StartSettlementOutcome::ScheduleMissed);
+    }
+    pending.afterVoice = true;
+    pending.sourceVoiceId = source->voiceId;
+    pending.sourceStartOrdinal = source->startOrdinal;
+  } else {
+    if (schedule.transportSample < m_currentSample.load(std::memory_order_relaxed)) {
+      return refuse(StartSettlementOutcome::ScheduleMissed);
+    }
+    pending.transportSample = schedule.transportSample;
+  }
+  if (schedule.transition) {
+    const ActiveClip* outgoing = nullptr;
+    for (size_t index = 0; index < m_activeClipCount; ++index) {
+      const ActiveClip& voice = m_activeClips[index];
+      if (voice.voiceId == schedule.outgoingVoiceId && voice.handle == schedule.outgoingHandle) {
+        outgoing = &voice;
+      }
+    }
+    if (outgoing == nullptr || outgoing->isStopping) {
+      return refuse(StartSettlementOutcome::ScheduleMissed);
+    }
+    pending.transition = true;
+    pending.outgoingVoiceId = outgoing->voiceId;
+    pending.outgoingStartOrdinal = outgoing->startOrdinal;
+  }
+  // A pending schedule reserves one voice of the pool until it fires.
+  if (m_activeClipCount + m_scheduledStartCount >= m_config.maxActiveVoices ||
+      m_scheduledStartCount >= m_scheduledStarts.size()) {
+    return refuse(StartSettlementOutcome::ActiveVoiceLimitRejected);
+  }
+  m_scheduledStarts[m_scheduledStartCount++] = pending;
+  return true;
+}
+
+void TransportController::fireScheduledStart(size_t index) noexcept {
+  const PendingScheduledStart pending = takeScheduledStart(index);
+  const TransportCommand& command = m_commandNodes[pending.nodeIndex].command;
+  const auto& schedule = command.data.schedule;
+  releaseScheduledStartTag(command.requestTag);
+  const uint32_t voiceId = admitStart(command, schedule.startType);
+  if (voiceId != 0 && pending.transition) {
+    for (size_t voiceIndex = 0; voiceIndex < m_activeClipCount; ++voiceIndex) {
+      ActiveClip& voice = m_activeClips[voiceIndex];
+      if (voice.voiceId == voiceId) {
+        voice.transitionFadeInFrames = schedule.transitionFrames;
+        voice.transitionFadeInElapsed = 0;
+        voice.transitionFadeInCurve = schedule.transitionCurve;
+      } else if (voice.voiceId == pending.outgoingVoiceId &&
+                 voice.startOrdinal == pending.outgoingStartOrdinal &&
+                 voice.handle == schedule.outgoingHandle && !voice.isStopping) {
+        // The outgoing voice fades with the mirrored curve over the same frames, then retires.
+        voice.stopFadeOutSamples = schedule.transitionFrames;
+        voice.stopFadeOutCurve = schedule.transitionCurve;
+        beginOperatorStop(voice);
+        voice.stopFadeMirrored = true;
+      }
+    }
+  }
+  releaseCommandNode(pending.nodeIndex);
+}
+
+void TransportController::dropScheduledStart(size_t index,
+                                             StartSettlementOutcome outcome) noexcept {
+  const PendingScheduledStart pending = takeScheduledStart(index);
+  reportScheduledStartDropped(m_commandNodes[pending.nodeIndex].command, outcome);
+  releaseCommandNode(pending.nodeIndex);
+}
+
+template <typename Predicate>
+void TransportController::cancelScheduledStartsWhere(const Predicate& select) noexcept {
+  size_t index = 0;
+  while (index < m_scheduledStartCount) {
+    if (select(m_scheduledStarts[index])) {
+      dropScheduledStart(index, StartSettlementOutcome::ScheduleCancelled);
+    } else {
+      ++index;
+    }
+  }
+}
+
+void TransportController::resolveScheduledStarts() noexcept {
+  const auto endedNaturally = [this](const PendingScheduledStart& pending) noexcept {
+    for (size_t index = 0; index < m_naturalEndCount; ++index) {
+      if (m_naturalEnds[index].voiceId == pending.sourceVoiceId &&
+          m_naturalEnds[index].startOrdinal == pending.sourceStartOrdinal) {
+        return true;
+      }
+    }
+    return false;
+  };
+  // A firing start can cancel others through its choke, so each firing rescans from the start;
+  // every pass removes at least one entry.
+  size_t index = 0;
+  while (index < m_scheduledStartCount) {
+    const PendingScheduledStart& pending = m_scheduledStarts[index];
+    if (!pending.afterVoice) {
+      const int64_t now = m_currentSample.load(std::memory_order_relaxed);
+      if (pending.transportSample == now) {
+        fireScheduledStart(index);
+        index = 0;
+      } else if (pending.transportSample < now) {
+        dropScheduledStart(index, StartSettlementOutcome::ScheduleMissed);
+      } else {
+        ++index;
+      }
+      continue;
+    }
+    if (endedNaturally(pending)) {
+      fireScheduledStart(index);
+      index = 0;
+      continue;
+    }
+    // A source that left, was retriggered or began a stop never reaches its end by itself.
+    const ActiveClip* source = findVoice(pending.sourceVoiceId, pending.sourceStartOrdinal);
+    if (source == nullptr || source->isStopping) {
+      dropScheduledStart(index, StartSettlementOutcome::ScheduleCancelled);
+    } else {
+      ++index;
+    }
+  }
+  m_naturalEndCount = 0;
+}
+
+size_t TransportController::nextScheduledSplit(size_t frames) const noexcept {
+  size_t split = frames;
+  const int64_t now = m_currentSample.load(std::memory_order_relaxed);
+  for (size_t index = 0; index < m_scheduledStartCount; ++index) {
+    const PendingScheduledStart& pending = m_scheduledStarts[index];
+    int64_t offset = -1;
+    if (!pending.afterVoice) {
+      offset = pending.transportSample - now;
+    } else if (const ActiveClip* source =
+                   findVoice(pending.sourceVoiceId, pending.sourceStartOrdinal)) {
+      offset = outputFramesToProgramEnd(*source, split);
+    }
+    if (offset > 0 && offset < static_cast<int64_t>(split)) {
+      split = static_cast<size_t>(offset);
+    }
+  }
+  return split;
+}
+
+uint32_t TransportController::admitStart(const TransportCommand& command,
+                                         TransportCommand::Type startType) noexcept {
+  if (command.requestTag != 0 && m_startSettlementSequenceExhausted) {
+    settleStartPrime(command, false, 0);
+    return 0;
+  }
+
+  const TransportPosition position = getCurrentPosition();
+  const uint32_t voiceId =
+      command.startContext ? startVoiceWithMode(command.startContext, command.requestTag) : 0;
+  settleStartPrime(command, voiceId != 0,
+                   command.startContext ? programStartSample(command.startContext->trimInSamples,
+                                                             command.startContext->segmentCount,
+                                                             command.startContext->segments)
+                                        : 0);
+
+  if (command.requestTag != 0) {
+    publishStartSettlement(command.requestTag, command.handle, voiceId, position,
+                           voiceId != 0 ? StartSettlementOutcome::Started
+                                        : StartSettlementOutcome::ActiveVoiceLimitRejected);
+  }
+  if (voiceId == 0) {
+    return 0;
+  }
+  postVoiceEvent(TransportEventType::ClipStarted, command.handle, command.requestTag, voiceId,
+                 position);
+
+  // Admission is deliberately first. A voice-pool refusal may publish the existing typed
+  // rejection event, but it cannot mutate any peer. A choke shares the start's queue slot, so a
+  // full queue cannot partially mutate peers either. A choke also cancels the pending scheduled
+  // starts of the clips it stops.
+  const ClipHandle handle = command.handle;
+  if (startType == TransportCommand::Type::StartWithGroupChoke) {
+    // Only after the firing voice is live do same-group peers enter their normal configured
+    // stop fades. The firing handle is always spared so MonoWithFadeOverlap and other
+    // per-handle policies remain authoritative.
+    const RoutingGroupIndex group = command.startContext->routingGroup;
+    stopVoicesWhere([&](const ActiveClip& peer) {
+      return peer.handle != handle && peer.routingGroup == group && !peer.isStopping;
+    });
+    cancelScheduledStartsWhere([&](const PendingScheduledStart& pending) {
+      return pending.handle != handle && pending.routingGroup == group;
+    });
+  } else if (startType == TransportCommand::Type::StartWithStopOthers) {
+    stopVoicesWhere(
+        [&](const ActiveClip& peer) { return peer.handle != handle && !peer.isStopping; });
+    cancelScheduledStartsWhere(
+        [&](const PendingScheduledStart& pending) { return pending.handle != handle; });
+  }
+  return voiceId;
+}
+
 void TransportController::processCommands() {
   detachPendingCommands();
   size_t commandPosition = m_detachedCommandCount;
-  const auto settleStartPrime = [&](const TransportCommand& command, bool retain,
-                                    int64_t primedStart) noexcept {
-    if (command.startSource == nullptr || command.startPrime.pageMask == 0) {
-      return;
-    }
-    if (!retain || m_pendingStartReservationCount >= MAX_ACTIVE_CLIPS) {
-      command.startSource->releaseCommandPrime(command.startPrime);
-      return;
-    }
-    m_pendingStartReservations[m_pendingStartReservationCount++] = {
-        command.startSource, command.startPrime, primedStart};
-  };
-  const auto processStart = [&](const TransportCommand& command) -> uint32_t {
-    if (command.requestTag != 0 && m_startSettlementSequenceExhausted) {
-      settleStartPrime(command, false, 0);
-      return 0;
-    }
-
-    const TransportPosition position = getCurrentPosition();
-    const uint32_t voiceId =
-        command.startContext ? startVoiceWithMode(command.startContext, command.requestTag) : 0;
-    settleStartPrime(command, voiceId != 0,
-                     command.startContext ? programStartSample(command.startContext->trimInSamples,
-                                                               command.startContext->segmentCount,
-                                                               command.startContext->segments)
-                                          : 0);
-
-    if (command.requestTag != 0) {
-      publishStartSettlement(command.requestTag, command.handle, voiceId, position,
-                             voiceId != 0 ? StartSettlementOutcome::Started
-                                          : StartSettlementOutcome::ActiveVoiceLimitRejected);
-    }
-
-    if (voiceId != 0) {
-      postVoiceEvent(TransportEventType::ClipStarted, command.handle, command.requestTag, voiceId,
-                     position);
-    }
-    return voiceId;
-  };
-
-  // Every operator-stop command applies the same stop fade to the voices its
-  // predicate selects. None of them restarts an operator stop fade already in
-  // progress: restarting begins the envelope again at full gain, so a second
-  // stop on a fading voice would play the level back up before taking it down.
-  // StopAll alone also takes over a natural-end tail, whose own fade-out can be
-  // much longer than the operator's stop fade.
-  const auto stopVoicesWhere = [this](const auto& shouldStop) noexcept {
-    for (size_t i = 0; i < m_activeClipCount; ++i) {
-      ActiveClip& voice = m_activeClips[i];
-      if (shouldStop(voice)) {
-        beginOperatorStop(voice);
-      }
-    }
-  };
 
   const auto forEachVoiceOf = [this](ClipHandle handle, auto&& visit) {
     for (size_t i = 0; i < m_activeClipCount; ++i) {
@@ -1162,43 +1512,23 @@ void TransportController::processCommands() {
 
     switch (cmd.type) {
     case TransportCommand::Type::Start:
-      (void)processStart(cmd);
+    case TransportCommand::Type::StartWithGroupChoke:
+    case TransportCommand::Type::StartWithStopOthers:
+      (void)admitStart(cmd, cmd.type);
       break;
-
-    case TransportCommand::Type::StartWithGroupChoke: {
-      // Admission is deliberately first. A voice-pool refusal may publish the
-      // existing typed rejection event, but it cannot mutate any peer.
-      const uint32_t voiceId = processStart(cmd);
-      if (voiceId != 0) {
-        // Only after the firing voice is live do same-group peers enter their
-        // normal configured stop fades. The firing handle is always spared so
-        // MonoWithFadeOverlap and other per-handle policies remain authoritative.
-        const RoutingGroupIndex group = cmd.startContext->routingGroup;
-        stopVoicesWhere([&](const ActiveClip& peer) {
-          return peer.handle != cmd.handle && peer.routingGroup == group && !peer.isStopping;
-        });
-      }
-    } break;
-
-    case TransportCommand::Type::StartWithStopOthers: {
-      // Admission is deliberately first. The firing voice and the peer choke
-      // share one queue slot, so a full queue cannot partially mutate peers.
-      const uint32_t voiceId = processStart(cmd);
-      if (voiceId != 0) {
-        stopVoicesWhere(
-            [&](const ActiveClip& peer) { return peer.handle != cmd.handle && !peer.isStopping; });
-      }
-    } break;
 
     case TransportCommand::Type::Stop:
       // Multi-voice: Stop ALL voice instances for this handle
       stopVoicesWhere(
           [&](const ActiveClip& voice) { return voice.handle == cmd.handle && !voice.isStopping; });
+      cancelScheduledStartsWhere(
+          [&](const PendingScheduledStart& pending) { return pending.handle == cmd.handle; });
       break;
 
     case TransportCommand::Type::StopAll:
       stopVoicesWhere(
           [](const ActiveClip& voice) { return !voice.isStopping || voice.isNaturalEnding; });
+      cancelScheduledStartsWhere([](const PendingScheduledStart&) { return true; });
       break;
 
     case TransportCommand::Type::Panic:
@@ -1207,12 +1537,15 @@ void TransportController::processCommands() {
       while (m_activeClipCount != 0) {
         retireVoice(m_activeClips[0]);
       }
+      cancelScheduledStartsWhere([](const PendingScheduledStart&) { return true; });
       break;
 
     case TransportCommand::Type::StopOthers:
       // ORP127 G7: choke primitive — stop every voice except cmd.handle.
       stopVoicesWhere(
           [&](const ActiveClip& voice) { return voice.handle != cmd.handle && !voice.isStopping; });
+      cancelScheduledStartsWhere(
+          [&](const PendingScheduledStart& pending) { return pending.handle != cmd.handle; });
       break;
 
     case TransportCommand::Type::UpdateTrim:
@@ -1253,8 +1586,10 @@ void TransportController::processCommands() {
         voice.fadeOutSamples = outSamples;
         // Preserve updateClipFades()'s historical meaning for callers that
         // predate the independently configurable operator-stop fields.
-        voice.stopFadeOutCurve = cmd.data.fade.outCurve;
-        voice.stopFadeOutSamples = outSamples;
+        if (!voice.stopFadeMirrored) {
+          voice.stopFadeOutCurve = cmd.data.fade.outCurve;
+          voice.stopFadeOutSamples = outSamples;
+        }
       });
       break;
 
@@ -1367,8 +1702,11 @@ void TransportController::processCommands() {
         clip.fadeOutCurve = cmd.data.metadata.fadeOutCurve;
         clip.fadeInSamples = cmd.data.metadata.fadeInSamples;
         clip.fadeOutSamples = cmd.data.metadata.fadeOutSamples;
-        clip.stopFadeOutSamples = cmd.data.metadata.stopFadeOutSamples;
-        clip.stopFadeOutCurve = cmd.data.metadata.stopFadeOutCurve;
+        // A transition's outgoing fade keeps the length and curve it was scheduled with.
+        if (!clip.stopFadeMirrored) {
+          clip.stopFadeOutSamples = cmd.data.metadata.stopFadeOutSamples;
+          clip.stopFadeOutCurve = cmd.data.metadata.stopFadeOutCurve;
+        }
         clip.loopEnabled = cmd.data.metadata.loopEnabled;
         clip.gainLinear = cmd.data.metadata.gainLinear;
         clip.muted = cmd.data.metadata.muted;
@@ -1413,25 +1751,45 @@ void TransportController::processCommands() {
       });
       break;
 
+    case TransportCommand::Type::ScheduledStart:
+      // A held node stays owned until the schedule fires or is dropped.
+      if (acceptScheduledStart(nodeIndex)) {
+        incrementIngressCounter(m_ingressProcessed);
+        continue;
+      }
+      break;
+
+    case TransportCommand::Type::CancelScheduledStart:
+      cancelScheduledStartsWhere([&](const PendingScheduledStart& pending) {
+        return pending.requestTag == cmd.requestTag;
+      });
+      break;
+
     default:
       break;
     }
 
-    if (cmd.loopAnchorSource != nullptr) {
-      cmd.loopAnchorSource->commitLoopAnchorTransition(cmd.loopAnchorTransition);
-      cmd.loopAnchorSource = nullptr;
-    }
-    if (cmd.sourceLifetime) {
-      m_sourceRegistry.releaseSourceCommand(cmd.sourceLifetime);
-      cmd.sourceLifetime = nullptr;
-    }
-    // Detach the link before making this slot available.  The retained
-    // shared_ptr payload is intentionally left for the next producer to
-    // destroy, never on the audio thread.
-    node.next = UINT32_MAX;
     incrementIngressCounter(m_ingressProcessed);
-    node.ownership.store(0, std::memory_order_release);
+    releaseCommandNode(nodeIndex);
   }
+}
+
+void TransportController::releaseCommandNode(uint32_t nodeIndex) noexcept {
+  CommandNode& node = m_commandNodes[nodeIndex];
+  TransportCommand& cmd = node.command;
+  if (cmd.loopAnchorSource != nullptr) {
+    cmd.loopAnchorSource->commitLoopAnchorTransition(cmd.loopAnchorTransition);
+    cmd.loopAnchorSource = nullptr;
+  }
+  if (cmd.sourceLifetime) {
+    m_sourceRegistry.releaseSourceCommand(cmd.sourceLifetime);
+    cmd.sourceLifetime = nullptr;
+  }
+  // Detach the link before making this slot available.  The retained
+  // shared_ptr payload is intentionally left for the next producer to
+  // destroy, never on the audio thread.
+  node.next = UINT32_MAX;
+  node.ownership.store(0, std::memory_order_release);
 }
 
 void TransportController::releasePendingStartReservations() noexcept {
@@ -1578,6 +1936,9 @@ int64_t TransportController::restartVoiceInPlace(ActiveClip& clip, bool crossfad
   clip.hasLoopedOnce = false;
   clip.concealing = false;
   clip.concealFadeInRemaining = 0;
+  clip.stopFadeMirrored = false;
+  clip.transitionFadeInFrames = 0;
+  clip.transitionFadeInElapsed = 0;
   // Broadcast-safe restart crossfade to avoid a click at the reset point.
   clip.isRestarting = crossfade;
   clip.restartFadeFramesRemaining = crossfade ? static_cast<int64_t>(m_restartCrossfadeSamples) : 0;
@@ -1714,7 +2075,10 @@ bool TransportController::addActiveClip(const std::shared_ptr<ClipPlaybackContex
     replacementVoiceId = oldest->voiceId;
   }
 
-  if (m_activeClipCount >= m_config.maxActiveVoices && replacementVoiceId == 0) {
+  // Pending scheduled starts each hold one voice of the pool (the firing one has released its
+  // own reservation before it is admitted).
+  if (m_activeClipCount + m_scheduledStartCount >= m_config.maxActiveVoices &&
+      replacementVoiceId == 0) {
     postVoiceEvent(TransportEventType::ActiveClipLimitReached, handle, requestTag, 0,
                    getCurrentPosition());
     return false;
@@ -1812,6 +2176,9 @@ bool TransportController::addActiveClip(const std::shared_ptr<ClipPlaybackContex
   clip.hasLoopedOnce = false;
   clip.concealing = false;
   clip.concealFadeInRemaining = 0;
+  clip.stopFadeMirrored = false;
+  clip.transitionFadeInFrames = 0;
+  clip.transitionFadeInElapsed = 0;
 
   // Prime the streaming prefetcher at the first programmed source window
   // (no-op for prepared sources; reads remain position-explicit).

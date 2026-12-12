@@ -16,6 +16,8 @@ carries no dates. Supported platforms and backends are defined by
   operating system's decoder on macOS and Windows.
 - Device I/O: the Dummy driver on all platforms; CoreAudio on macOS, including
   directional endpoints, route-state telemetry and input capture.
+- Sample-accurate scheduled starts: after another voice ends, at a transport
+  sample, and as a crossfade from one exact voice.
 - Stable C ABI 1.0 for session, clip grid and offline render.
 - Installed CMake package (`TreefallSDK`) with a clean-prefix consumer gate.
 - Realtime evidence: static audio-thread audit, runtime harness and a

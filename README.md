@@ -441,6 +441,10 @@ The Treefall SDK provides deterministic session/transport control for profession
 - **Trim points** – Sample-accurate IN/OUT boundaries
 - **Fade curves** – Linear, EqualPower, Exponential
 - **Restart/Seek** – Gap-free position control (±0 samples)
+- **Scheduled starts** – Start a clip where another voice ends
+  (`startClipAfter()`), at a transport sample (`startClipAt()`), or as a
+  crossfade from one exact voice (`scheduleTransition()`), exact to the sample
+  inside a render block
 - **Cue points** – In-clip markers with seek-to-cue
 
 ### Audio I/O

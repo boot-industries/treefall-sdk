@@ -11,12 +11,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.9.7] - 2026-12-11
 
-Audio files are read and written without libsndfile, and the reader gains MP3
-and AAC. Rebuild all C++ consumers against matching headers and libraries:
-`AudioFileMetadata` and `AudioFileFormat` gain appended members. The C ABI and
-`IAudioFileReader` (no new pure virtual function) are unchanged.
+Audio files are read and written without libsndfile, the reader gains MP3
+and AAC, and the transport starts clips at an exact sample. Rebuild all C++
+consumers and `ITransportCallback` subclasses against matching headers and
+libraries: `AudioFileMetadata` and `AudioFileFormat` gain appended members, and
+`ITransportController` and `ITransportCallback` gain appended virtual functions.
+The C ABI and `IAudioFileReader` (no new pure virtual function) are unchanged.
 
 ### Added
+
+- **Scheduled clip starts.** `ITransportController::startClipAfter()` starts a
+  clip at the output sample where another voice's program ends by itself (its
+  trim OUT or the end of its last segment pass), at any playback rate, and
+  `startClipAt()` starts one at an absolute transport sample. The transport
+  cuts its render block at that sample, so the start, its voice mode and its
+  choke (`ScheduledStartChoke`) take effect exactly there, also inside a block;
+  `onClipStarted()` and the start settlement report that sample. The source is
+  prepared when the call is made, so firing decodes nothing. Up to
+  `kMaxScheduledStarts` (32) can be pending; each reserves one voice of the
+  pool. A pending start is cancelled by `cancelScheduledStart()`, by a stop,
+  Stop All, panic or choke that selects its clip, and, for `startClipAfter()`,
+  by a stop, retrigger or replacement of the source voice; a paused source
+  holds it and a looping source never ends.
+- **Scheduled transitions.** `scheduleTransition()` crossfades at a transport
+  sample: the incoming clip starts with a ramp of the chosen `FadeCurve` over
+  `durationSamples` while the exact outgoing voice (handle and voice id) fades
+  with the mirrored curve and is retired at the ramp end. For `EqualPower` the
+  gains are sin and cos of one angle. A voice retriggered since is not faded;
+  one that ended first leaves the incoming start in place.
+- **Scheduled-start outcomes.** `StartSettlementOutcome` gains `ScheduleMissed`
+  (the moment had passed when the audio thread consumed the request) and
+  `ScheduleCancelled`; `kStartSettlementSnapshotSchemaVersion` is 2.
+  `ITransportCallback::onScheduledStartDropped()` reports both as they happen.
 
 - **Lossless reading inside the SDK.** WAV (PCM, float, A-law, mu-law, ADPCM,
   `WAVE_FORMAT_EXTENSIBLE`, RF64 and BW64), AIFF and AIFF-C, and FLAC (8, 16
