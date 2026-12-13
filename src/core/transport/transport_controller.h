@@ -635,6 +635,12 @@ private:
   /// ending fade. Audio thread only.
   PlaybackBoundaryAction handlePlaybackBoundary(ActiveClip& clip, bool loopEnabled) noexcept;
 
+  /// Begin a voice's natural end: its program finished by itself (at a window end, or at a
+  /// resume held at or past the end of a program that does not loop). Starts the natural-end
+  /// fade and records the end, so a scheduled start that follows the voice fires there. Every
+  /// natural end goes through here. Audio thread only.
+  void beginNaturalEnd(ActiveClip& clip) noexcept;
+
   /// Post a POD transport event to the control-thread ring (audio thread only).
   /// Every attempt advances cumulative telemetry before the capacity check.
   void postTransportEvent(const TransportEvent& event) noexcept;

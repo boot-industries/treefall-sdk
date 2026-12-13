@@ -1048,6 +1048,59 @@ TEST_F(StateTest, APausedSourceHoldsTheScheduleUntilItEndsAfterTheResume) {
   ASSERT_NO_FATAL_FAILURE(expectFollowerAt(specs, *rig, *reference, end));
 }
 
+// A pause this close to OUT ramps down through OUT (kClipPauseRampSeconds is 480 frames at 48
+// kHz; A's last 112 frames remain at block 23), so the voice is held past its end and the resume
+// is its natural end: the follower starts at the resume sample.
+constexpr size_t kPauseNearEnd = 23; // transport sample 5888, 112 frames before A's OUT
+
+TEST_F(StateTest, ASourcePausedThroughItsEndFiresTheFollowerAtTheResume) {
+  const StateSpecs specs;
+  constexpr size_t kResume = 30; // transport sample 7680: the ramp has long reached silence
+  const BlockHook hook = [](size_t block, Rig& rig) {
+    if (block == kPauseNearEnd) {
+      EXPECT_EQ(rig.transport->pauseClip(kA), SessionGraphError::OK);
+    }
+    if (block == kResume) {
+      // A is held past OUT, so its natural end has not happened yet and nothing settled.
+      EXPECT_TRUE(rig.events.startsWithTag(kTagB).empty());
+      EXPECT_TRUE(rig.events.dropped.empty());
+      EXPECT_EQ(rig.transport->resumeClip(kA), SessionGraphError::OK);
+    }
+  };
+  const auto reference = run(specs, false, kLongRun + 10, hook);
+  const auto rig = run(specs, true, kLongRun + 10, hook);
+  const int64_t resume = static_cast<int64_t>(kResume * kStateBlock);
+  ASSERT_NO_FATAL_FAILURE(expectFollowerAt(specs, *rig, *reference, resume));
+  // The resume ended A without playing it again: A stops once, in the resume block.
+  const auto stopsOfA = std::count_if(rig->events.stopped.begin(), rig->events.stopped.end(),
+                                      [](const StartEvent& e) { return e.handle == kA; });
+  EXPECT_EQ(stopsOfA, 1);
+  for (const StartEvent& stop : rig->events.stopped) {
+    if (stop.handle == kA) {
+      EXPECT_EQ(stop.position, resume);
+    }
+  }
+}
+
+TEST_F(StateTest, ASourceResumedDuringAPauseRampThroughItsEndFiresTheFollowerAtTheResume) {
+  const StateSpecs specs;
+  constexpr size_t kResume = kPauseNearEnd + 1; // transport sample 6144: 224 ramp frames left
+  const BlockHook hook = [](size_t block, Rig& rig) {
+    if (block == kPauseNearEnd) {
+      EXPECT_EQ(rig.transport->pauseClip(kA), SessionGraphError::OK);
+    }
+    if (block == kResume) {
+      EXPECT_TRUE(rig.events.startsWithTag(kTagB).empty());
+      EXPECT_TRUE(rig.events.dropped.empty());
+      EXPECT_EQ(rig.transport->resumeClip(kA), SessionGraphError::OK);
+    }
+  };
+  const auto reference = run(specs, false, kLongRun + 10, hook);
+  const auto rig = run(specs, true, kLongRun + 10, hook);
+  ASSERT_NO_FATAL_FAILURE(
+      expectFollowerAt(specs, *rig, *reference, static_cast<int64_t>(kResume * kStateBlock)));
+}
+
 TEST_F(StateTest, CancelByTagSettlesAsCancelledAndStartsNothing) {
   const StateSpecs specs;
   SessionGraphError cancelResult = SessionGraphError::InternalError;
