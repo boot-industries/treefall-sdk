@@ -28,6 +28,8 @@
 #endif
 
 #include <algorithm>
+#include <array>
+#include <cassert>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -38,6 +40,7 @@
 #include <numeric>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -61,6 +64,44 @@ uint32_t framesFromReferenceTime(REFERENCE_TIME duration, uint32_t sample_rate) 
   return static_cast<uint32_t>(std::min<uint64_t>(frames, std::numeric_limits<uint32_t>::max()));
 }
 
+/// Every service the runtime holds between initialize() and cleanup().
+enum class ComService : uint8_t {
+  MtaUsage,
+  Enumerator,
+  Device,
+  Client,
+  RenderClient,
+  Clock,
+  Notifier,
+  Count,
+};
+
+#if !defined(NDEBUG)
+/// Diagnostic builds: the thread that acquired each service, checked when the
+/// service is released. Release builds keep nothing and check nothing.
+class ComServiceThreads final {
+public:
+  void acquired(ComService service) noexcept {
+    threads_[static_cast<size_t>(service)] = std::this_thread::get_id();
+  }
+  void released(ComService service) noexcept {
+    std::thread::id& owner = threads_[static_cast<size_t>(service)];
+    assert(owner == std::this_thread::get_id() &&
+           "a WASAPI service is released on a thread other than the one that acquired it");
+    owner = std::thread::id{};
+  }
+
+private:
+  std::array<std::thread::id, static_cast<size_t>(ComService::Count)> threads_{};
+};
+#else
+class ComServiceThreads final {
+public:
+  void acquired(ComService) noexcept {}
+  void released(ComService) noexcept {}
+};
+#endif
+
 class WASAPIComRenderRuntime final : public detail::IWASAPIRenderRuntime {
 public:
   ~WASAPIComRenderRuntime() override {
@@ -72,25 +113,28 @@ public:
     cleanup();
     last_error_.store(0, std::memory_order_release);
 
-    // The stream's COM objects are created on one thread, rendered to on a
-    // second and released on whichever thread stops or destroys the driver.
-    // Holding the multithreaded apartment for the runtime's lifetime keeps
-    // them valid on all of them, whatever apartment the caller is in.
+    // The driver's owner thread acquires and releases the stream's COM
+    // objects; the render thread, which joins the multithreaded apartment
+    // itself, renders through them. Holding the multithreaded apartment from
+    // here to cleanup() puts the owner thread in it, whatever thread that is.
     HRESULT result = CoIncrementMTAUsage(&mta_usage_);
     if (FAILED(result)) {
       mta_usage_ = nullptr;
       recordFailure(result);
       return SessionGraphError::InternalError;
     }
+    service_threads_.acquired(ComService::MtaUsage);
 
     result =
         CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                          __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(&enumerator_));
     if (FAILED(result)) {
+      enumerator_ = nullptr;
       recordFailure(result);
       cleanup();
       return SessionGraphError::InternalError;
     }
+    service_threads_.acquired(ComService::Enumerator);
 
     follows_default_ = requested.output_device_id.empty();
     if (follows_default_) {
@@ -98,6 +142,9 @@ public:
     } else {
       const std::wstring id = detail::wasapiUtf8ToWide(requested.output_device_id.substr(7));
       result = id.empty() ? E_INVALIDARG : enumerator_->GetDevice(id.c_str(), &device_);
+    }
+    if (device_ != nullptr) {
+      service_threads_.acquired(ComService::Device);
     }
     if (FAILED(result) || device_ == nullptr) {
       recordFailure(result);
@@ -224,6 +271,9 @@ public:
     if (SUCCEEDED(result) && buffer_frames_ != 0) {
       result = client_->GetService(__uuidof(IAudioRenderClient),
                                    reinterpret_cast<void**>(&render_client_));
+      if (render_client_ != nullptr) {
+        service_threads_.acquired(ComService::RenderClient);
+      }
     }
     if (FAILED(result) || buffer_frames_ == 0 || render_client_ == nullptr) {
       recordFailure(result);
@@ -235,10 +285,14 @@ public:
     if (FAILED(client_->GetService(__uuidof(IAudioClock), reinterpret_cast<void**>(&clock_)))) {
       clock_ = nullptr;
     }
+    if (clock_ != nullptr) {
+      service_threads_.acquired(ComService::Clock);
+    }
     LARGE_INTEGER counter_frequency{};
     if (clock_ != nullptr &&
         (FAILED(clock_->GetFrequency(&clock_frequency_)) || clock_frequency_ == 0 ||
          QueryPerformanceFrequency(&counter_frequency) == 0 || counter_frequency.QuadPart <= 0)) {
+      service_threads_.released(ComService::Clock);
       clock_->Release();
       clock_ = nullptr;
       clock_frequency_ = 0;
@@ -289,6 +343,9 @@ public:
           [this](const detail::WasapiEndpointNotification& notification) {
             onEndpointNotification(notification);
           });
+      if (notifier_) {
+        service_threads_.acquired(ComService::Notifier);
+      }
     }
     return SessionGraphError::OK;
   }
@@ -392,7 +449,10 @@ public:
 
   void cleanup() noexcept override {
     // First: once this returns no notification can touch the event below.
-    notifier_.reset();
+    if (notifier_) {
+      service_threads_.released(ComService::Notifier);
+      notifier_.reset();
+    }
     opened_endpoint_id_.clear();
     follows_default_ = false;
     default_moved_.store(false, std::memory_order_release);
@@ -405,26 +465,32 @@ public:
       event_ = nullptr;
     }
     if (clock_ != nullptr) {
+      service_threads_.released(ComService::Clock);
       clock_->Release();
       clock_ = nullptr;
     }
     if (render_client_ != nullptr) {
+      service_threads_.released(ComService::RenderClient);
       render_client_->Release();
       render_client_ = nullptr;
     }
     if (client_ != nullptr) {
+      service_threads_.released(ComService::Client);
       client_->Release();
       client_ = nullptr;
     }
     if (device_ != nullptr) {
+      service_threads_.released(ComService::Device);
       device_->Release();
       device_ = nullptr;
     }
     if (enumerator_ != nullptr) {
+      service_threads_.released(ComService::Enumerator);
       enumerator_->Release();
       enumerator_ = nullptr;
     }
     if (mta_usage_ != nullptr) {
+      service_threads_.released(ComService::MtaUsage);
       CoDecrementMTAUsage(mta_usage_);
       mta_usage_ = nullptr;
     }
@@ -544,8 +610,14 @@ private:
   }
 
   HRESULT activateClient() noexcept {
-    return device_->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
-                             reinterpret_cast<void**>(&client_));
+    const HRESULT result = device_->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                                             reinterpret_cast<void**>(&client_));
+    if (FAILED(result)) {
+      client_ = nullptr;
+    } else if (client_ != nullptr) {
+      service_threads_.acquired(ComService::Client);
+    }
+    return result;
   }
 
   /// Opens the stream through IAudioClient3 when the host asked for less than
@@ -585,11 +657,10 @@ private:
           // engine granted a buffer with no room for a late wake.
           client3->Release();
           client3 = nullptr;
+          service_threads_.released(ComService::Client);
           client_->Release();
           client_ = nullptr;
-          if (FAILED(activateClient())) {
-            client_ = nullptr;
-          }
+          (void)activateClient();
         }
       }
     }
@@ -619,6 +690,8 @@ private:
     }
   }
 
+  /// Diagnostic builds: where each held service was acquired.
+  ComServiceThreads service_threads_;
   CO_MTA_USAGE_COOKIE mta_usage_{nullptr};
   IMMDeviceEnumerator* enumerator_{nullptr};
   IMMDevice* device_{nullptr};
@@ -738,11 +811,32 @@ WASAPIAudioDriver::WASAPIAudioDriver(std::unique_ptr<detail::IWASAPIRenderRuntim
 }
 
 WASAPIAudioDriver::~WASAPIAudioDriver() {
-  (void)stop();
-  cleanup();
+  // The runtime ends on the owner thread too: whatever it still holds is
+  // released where it was acquired. The owner thread ends after this.
+  owner_.call([this]() noexcept {
+    (void)stopOnOwner();
+    cleanup();
+    runtime_.reset();
+  });
 }
 
 SessionGraphError WASAPIAudioDriver::initialize(const AudioDriverConfig& requested) {
+  if (!owner_.start()) {
+    return SessionGraphError::InternalError;
+  }
+  return owner_.call([this, &requested]() noexcept { return initializeOnOwner(requested); });
+}
+
+SessionGraphError WASAPIAudioDriver::start(IAudioCallback* callback) {
+  return owner_.call([this, callback]() noexcept { return startOnOwner(callback); });
+}
+
+SessionGraphError WASAPIAudioDriver::stop() {
+  return owner_.call([this]() noexcept { return stopOnOwner(); });
+}
+
+SessionGraphError
+WASAPIAudioDriver::initializeOnOwner(const AudioDriverConfig& requested) noexcept {
   if (running_.load(std::memory_order_acquire)) {
     return SessionGraphError::NotReady;
   }
@@ -767,7 +861,7 @@ SessionGraphError WASAPIAudioDriver::initialize(const AudioDriverConfig& request
   // Reinitialize is the explicit recovery boundary after any terminal worker or
   // backend failure. Join and release all previous COM/runtime state first.
   if (hasResources()) {
-    (void)stop();
+    (void)stopOnOwner();
   }
   clearCallback();
   runtime_->cleanup();
@@ -871,7 +965,7 @@ SessionGraphError WASAPIAudioDriver::initializeAudioOutput(const AudioOutputRout
   return initialize(*config);
 }
 
-SessionGraphError WASAPIAudioDriver::start(IAudioCallback* callback) {
+SessionGraphError WASAPIAudioDriver::startOnOwner(IAudioCallback* callback) noexcept {
   if (callback == nullptr) {
     return SessionGraphError::InvalidParameter;
   }
@@ -923,7 +1017,7 @@ SessionGraphError WASAPIAudioDriver::start(IAudioCallback* callback) {
   return SessionGraphError::OK;
 }
 
-SessionGraphError WASAPIAudioDriver::stop() {
+SessionGraphError WASAPIAudioDriver::stopOnOwner() noexcept {
   if (!hasResources()) {
     return SessionGraphError::OK;
   }

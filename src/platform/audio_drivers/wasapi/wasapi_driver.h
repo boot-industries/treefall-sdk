@@ -25,6 +25,7 @@
 
 #include "../../../core/common/realtime_borrowed_target.h"
 #include "wasapi_format_validation.h"
+#include "wasapi_owner_thread.h"
 
 namespace orpheus {
 
@@ -71,6 +72,15 @@ struct WASAPIResolvedFormat {
 };
 
 /// Testable boundary around COM/audio-client state and the worker wait path.
+///
+/// Threads: the driver destroys the runtime and calls initialize(),
+/// prefillSilence(), start(), signalStop(), stop(), reset() and cleanup() on
+/// its owner thread, one driver-owned thread that lives from the first
+/// initialize() to the driver's destruction. Every service the runtime
+/// acquires is therefore acquired and finally released on that one thread.
+/// wait(), getPadding(), acquire(), release(), clockPosition(),
+/// monotonicNanoseconds(), enterRenderThread() and leaveRenderThread() run on
+/// the render thread; the const queries may run on any thread.
 class IWASAPIRenderRuntime {
 public:
   virtual ~IWASAPIRenderRuntime() = default;
@@ -147,6 +157,12 @@ bool buildWASAPIRequestDescriptor(const void* mix_descriptor, size_t mix_bytes,
 /// Callback blocks never exceed the requested buffer size: a wake that has
 /// more room than that renders it in several blocks.
 ///
+/// Threads: initialize(), start(), stop() and destruction are synchronous and
+/// may come from different threads, one call at a time. Each runs on a thread
+/// the driver owns, which lives from the first initialize() to destruction, so
+/// every COM service of the stream is acquired and released on that one
+/// thread whichever thread calls. No call waits on the caller's thread.
+///
 /// Time reference: `device_sample_position` is the stream position of the
 /// block's first frame, counted in frames written since start() (the silence
 /// queued before the first block included). `host_time_nanoseconds` is the
@@ -174,6 +190,9 @@ public:
   void setPerformanceMonitor(IPerformanceMonitor* monitor) override;
 
 private:
+  SessionGraphError initializeOnOwner(const AudioDriverConfig& requested) noexcept;
+  SessionGraphError startOnOwner(IAudioCallback* callback) noexcept;
+  SessionGraphError stopOnOwner() noexcept;
   void audioLoop() noexcept;
   void renderChunk(BYTE* device_frames, uint32_t frames, uint64_t stream_position,
                    uint64_t host_time_ns, bool discontinuity) noexcept;
@@ -218,6 +237,9 @@ private:
   uint32_t requested_sample_rate_{0};
   uint32_t requested_buffer_size_{0};
   detail::WASAPIResolvedFormat resolved_{};
+  /// Declared last: it ends first, after the destructor has released
+  /// everything on it.
+  detail::WASAPIOwnerThread owner_;
 };
 
 } // namespace orpheus

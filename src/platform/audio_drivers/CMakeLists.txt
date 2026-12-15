@@ -138,6 +138,7 @@ if(WIN32 AND ORPHEUS_ENABLE_WASAPI)
         wasapi/wasapi_endpoint_monitor.h
         wasapi/wasapi_endpoint_notifier.cpp
         wasapi/wasapi_endpoint_notifier.h
+        wasapi/wasapi_owner_thread.h
         wasapi/wasapi_text.h
     )
 

@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 #include <ksmedia.h>
+#include <objbase.h>
 
 #include <algorithm>
 #include <array>
@@ -21,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <future>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -44,10 +46,29 @@ namespace {
 constexpr int32_t kDeviceInvalidatedCode = static_cast<int32_t>(AUDCLNT_E_DEVICE_INVALIDATED);
 constexpr int32_t kGenericFailureCode = static_cast<int32_t>(E_FAIL);
 
+/// The threads a runtime was called on. The test owns it, so it outlives a
+/// runtime the driver destroys.
+struct RuntimeThreadLog {
+  std::mutex mutex;
+  std::thread::id initialize;
+  std::thread::id last_cleanup;
+  std::thread::id destroyed;
+  std::thread::id render;
+  /// Every call that acquires, uses or releases the stream's services outside
+  /// the render loop: initialize, prefill, start, stop, reset, cleanup and
+  /// destruction.
+  std::vector<std::thread::id> service_calls;
+};
+
 class FakeRenderRuntime final : public detail::IWASAPIRenderRuntime {
 public:
+  ~FakeRenderRuntime() override {
+    logServiceCall(&RuntimeThreadLog::destroyed);
+  }
+
   SessionGraphError initialize(const AudioDriverConfig& requested,
                                detail::WASAPIResolvedFormat& resolved) override {
+    logServiceCall(&RuntimeThreadLog::initialize);
     ++initialize_calls;
     initialized = true; // Model partially acquired resources even on initialization failure.
     if (initialize_result != SessionGraphError::OK) {
@@ -105,6 +126,7 @@ public:
 
   detail::WASAPIRenderStatus prefillSilence(uint32_t target_frames,
                                             uint32_t& frames) noexcept override {
+    logServiceCall();
     ++prefill_calls;
     calls.emplace_back("prefill");
     prefill_target.store(target_frames);
@@ -117,6 +139,7 @@ public:
   }
 
   detail::WASAPIRenderStatus start() noexcept override {
+    logServiceCall();
     ++start_calls;
     calls.emplace_back("start");
     started = start_status == detail::WASAPIRenderStatus::Ready;
@@ -188,6 +211,7 @@ public:
   }
 
   detail::WASAPIRenderStatus stop() noexcept override {
+    logServiceCall();
     ++stop_calls;
     calls.emplace_back("stop");
     started = false;
@@ -195,12 +219,14 @@ public:
   }
 
   detail::WASAPIRenderStatus reset() noexcept override {
+    logServiceCall();
     ++reset_calls;
     calls.emplace_back("reset");
     return reset_status;
   }
 
   void cleanup() noexcept override {
+    logServiceCall(&RuntimeThreadLog::last_cleanup);
     ++cleanup_calls;
     initialized = false;
     started = false;
@@ -234,6 +260,10 @@ public:
     return last_error.load(std::memory_order_acquire);
   }
   bool enterRenderThread() noexcept override {
+    if (thread_log != nullptr) {
+      std::lock_guard<std::mutex> lock(thread_log->mutex);
+      thread_log->render = std::this_thread::get_id();
+    }
     enter_thread = std::this_thread::get_id();
     enter_calls.fetch_add(1, std::memory_order_acq_rel);
     return true;
@@ -283,6 +313,20 @@ public:
     std::unique_lock<std::mutex> lock(wait_mutex);
     return wait_cv.wait_for(lock, std::chrono::seconds(5), [this] { return wait_blocked; });
   }
+
+  void logServiceCall(std::thread::id RuntimeThreadLog::*slot = nullptr) noexcept {
+    if (thread_log == nullptr) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(thread_log->mutex);
+    const std::thread::id caller = std::this_thread::get_id();
+    if (slot != nullptr) {
+      thread_log->*slot = caller;
+    }
+    thread_log->service_calls.push_back(caller);
+  }
+
+  RuntimeThreadLog* thread_log{nullptr};
 
   uint32_t buffer_frames{4};
   /// Channel count of the endpoint's stream format.
@@ -2026,6 +2070,162 @@ TEST(WASAPIDriverTest, AClassicStreamKeepsItsWholeBufferQueued) {
   EXPECT_EQ(driver.stop(), SessionGraphError::OK);
 }
 
+/// Runs `step` on a thread of its own and returns that thread's id.
+template <typename Step> std::thread::id runOnNewThread(Step&& step) {
+  std::thread::id id;
+  std::thread thread([&id, &step] {
+    id = std::this_thread::get_id();
+    step();
+  });
+  thread.join();
+  return id;
+}
+
+/// Destroys `driver` on a thread of its own and returns that thread's id. The
+/// destruction must finish without the thread doing anything else: a thread
+/// that cannot serve requests (a blocked message loop) must be able to do it.
+template <typename Driver> std::thread::id destroyOnNewThread(std::unique_ptr<Driver> driver) {
+  auto destroyed = std::make_shared<std::promise<std::thread::id>>();
+  std::future<std::thread::id> finished = destroyed->get_future();
+  std::thread thread([destroyed, owned = std::move(driver)]() mutable {
+    owned.reset();
+    destroyed->set_value(std::this_thread::get_id());
+  });
+  if (finished.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
+    thread.detach();
+    ADD_FAILURE() << "destroying the driver did not return";
+    return {};
+  }
+  thread.join();
+  return finished.get();
+}
+
+/// The runtime's services were acquired, used and released on one thread
+/// that is none of the callers' and not the render thread.
+void expectOneOwnerThread(RuntimeThreadLog& log, std::initializer_list<std::thread::id> callers) {
+  std::lock_guard<std::mutex> lock(log.mutex);
+  const std::thread::id owner = log.initialize;
+  ASSERT_NE(owner, std::thread::id{});
+  EXPECT_EQ(log.last_cleanup, owner);
+  EXPECT_EQ(log.destroyed, owner);
+  for (const std::thread::id caller : log.service_calls) {
+    EXPECT_EQ(caller, owner);
+  }
+  for (const std::thread::id caller : callers) {
+    EXPECT_NE(caller, std::thread::id{});
+    EXPECT_NE(caller, owner);
+  }
+  if (log.render != std::thread::id{}) {
+    EXPECT_NE(log.render, owner);
+  }
+}
+
+struct OwnedDriver {
+  std::unique_ptr<WASAPIAudioDriver> driver;
+  FakeRenderRuntime* runtime{nullptr};
+};
+
+OwnedDriver makeLoggedDriver(RuntimeThreadLog& log) {
+  auto fake = std::make_unique<FakeRenderRuntime>();
+  OwnedDriver owned;
+  owned.runtime = fake.get();
+  owned.runtime->thread_log = &log;
+  owned.driver =
+      std::make_unique<WASAPIAudioDriver>(std::move(fake), owned.runtime->workerLauncher());
+  return owned;
+}
+
+TEST(WASAPIDriverTest, ServicesLiveOnTheDriversOwnThreadWhicheverThreadsCallIt) {
+  RuntimeThreadLog log;
+  OwnedDriver owned;
+  CaptureCallback callback;
+  const std::thread::id a = runOnNewThread([&] {
+    owned = makeLoggedDriver(log);
+    owned.runtime->resetWaits({detail::WASAPIRenderStatus::Ready});
+    EXPECT_EQ(owned.driver->initialize(validConfig()), SessionGraphError::OK);
+    EXPECT_EQ(owned.driver->start(&callback), SessionGraphError::OK);
+  });
+  ASSERT_TRUE(owned.runtime->waitForBlockedWait());
+  EXPECT_EQ(callback.callback_count.load(), 1u);
+  const std::thread::id c =
+      runOnNewThread([&] { EXPECT_EQ(owned.driver->stop(), SessionGraphError::OK); });
+  const std::thread::id b = destroyOnNewThread(std::move(owned.driver));
+  EXPECT_NE(log.render, std::thread::id{});
+  expectOneOwnerThread(log, {a, b, c});
+}
+
+TEST(WASAPIDriverTest, AFailedInitializeReleasesOnTheOwnerThread) {
+  RuntimeThreadLog log;
+  OwnedDriver owned;
+  const std::thread::id a = runOnNewThread([&] {
+    owned = makeLoggedDriver(log);
+    owned.runtime->initialize_result = SessionGraphError::NotReady;
+    EXPECT_EQ(owned.driver->initialize(validConfig()), SessionGraphError::NotReady);
+  });
+  EXPECT_FALSE(owned.runtime->initialized);
+  const std::thread::id b = destroyOnNewThread(std::move(owned.driver));
+  expectOneOwnerThread(log, {a, b});
+}
+
+TEST(WASAPIDriverTest, AReinitializeReusesTheOwnerThread) {
+  RuntimeThreadLog log;
+  OwnedDriver owned;
+  CaptureCallback callback;
+  const std::thread::id a = runOnNewThread([&] {
+    owned = makeLoggedDriver(log);
+    EXPECT_EQ(owned.driver->initialize(validConfig()), SessionGraphError::OK);
+  });
+  // The second initialize releases the stream the first one opened.
+  const std::thread::id c = runOnNewThread([&] {
+    owned.runtime->resetWaits({detail::WASAPIRenderStatus::Ready});
+    EXPECT_EQ(owned.driver->initialize(validConfig()), SessionGraphError::OK);
+    EXPECT_EQ(owned.driver->start(&callback), SessionGraphError::OK);
+  });
+  EXPECT_EQ(owned.runtime->initialize_calls.load(), 2u);
+  ASSERT_TRUE(owned.runtime->waitForBlockedWait());
+  const std::thread::id d =
+      runOnNewThread([&] { EXPECT_EQ(owned.driver->stop(), SessionGraphError::OK); });
+  const std::thread::id b = destroyOnNewThread(std::move(owned.driver));
+  expectOneOwnerThread(log, {a, b, c, d});
+}
+
+TEST(WASAPIDriverTest, AFailedStartRollsBackOnTheOwnerThread) {
+  RuntimeThreadLog log;
+  OwnedDriver owned;
+  CaptureCallback callback;
+  const std::thread::id a = runOnNewThread([&] {
+    owned = makeLoggedDriver(log);
+    EXPECT_EQ(owned.driver->initialize(validConfig()), SessionGraphError::OK);
+  });
+  owned.runtime->start_status = detail::WASAPIRenderStatus::BackendFailure;
+  const std::thread::id c = runOnNewThread(
+      [&] { EXPECT_EQ(owned.driver->start(&callback), SessionGraphError::InternalError); });
+  EXPECT_EQ(owned.runtime->calls, (std::vector<std::string>{"prefill", "start", "stop", "reset"}));
+  EXPECT_EQ(owned.runtime->enter_calls.load(), 0u);
+  const std::thread::id b = destroyOnNewThread(std::move(owned.driver));
+  expectOneOwnerThread(log, {a, b, c});
+}
+
+TEST(WASAPIDriverTest, AStopAfterATerminalRouteFailureReleasesOnTheOwnerThread) {
+  RuntimeThreadLog log;
+  OwnedDriver owned;
+  CaptureCallback callback;
+  const std::thread::id a = runOnNewThread([&] {
+    owned = makeLoggedDriver(log);
+    owned.runtime->resetWaits({detail::WASAPIRenderStatus::DeviceInvalidated});
+    EXPECT_EQ(owned.driver->initialize(validConfig()), SessionGraphError::OK);
+    EXPECT_EQ(owned.driver->start(&callback), SessionGraphError::OK);
+  });
+  waitUntilStopped(*owned.driver, *owned.runtime);
+  EXPECT_EQ(owned.driver->getTelemetry().route_outcome,
+            AudioRouteRuntimeOutcome::OutputRouteUnavailable);
+  const std::thread::id c =
+      runOnNewThread([&] { EXPECT_EQ(owned.driver->stop(), SessionGraphError::OK); });
+  const std::thread::id b = destroyOnNewThread(std::move(owned.driver));
+  EXPECT_NE(log.render, std::thread::id{});
+  expectOneOwnerThread(log, {a, b, c});
+}
+
 TEST(WASAPIDriverTest, RealRuntimeRenderThreadRaisesItsPriorityAndRestoresIt) {
   auto runtime = detail::createWASAPIRenderRuntime();
   int baseline = THREAD_PRIORITY_ERROR_RETURN;
@@ -2106,18 +2306,36 @@ public:
   std::atomic<uint32_t> host_times{0};
 };
 
-TEST(WASAPIDriverTest, RealDefaultEndpointRendersBoundedBlocksAndRestartsCleanly) {
-  // Renders silence on the machine's default render endpoint. A machine with
-  // no stereo-capable default endpoint (a hosted build runner) has nothing to
-  // open.
-  constexpr uint32_t kRequestedFrames = 256;
+bool hasStereoDefaultRenderEndpoint() {
   bool has_default_endpoint = false;
   for (const auto& device : createAudioDriverManager()->enumerateDevices()) {
     has_default_endpoint =
         has_default_endpoint ||
         (device.driverType == "WASAPI" && device.isDefaultDevice && device.maxChannels >= 2);
   }
-  if (!has_default_endpoint) {
+  return has_default_endpoint;
+}
+
+/// Whether anything in the process keeps a multithreaded apartment alive, seen
+/// from a fresh thread that has not joined one: such a thread is in the
+/// implicit apartment exactly while one exists.
+bool processHasMultithreadedApartment() {
+  bool present = false;
+  std::thread probe([&present] {
+    APTTYPE type{};
+    APTTYPEQUALIFIER qualifier{};
+    present = CoGetApartmentType(&type, &qualifier) == S_OK && type == APTTYPE_MTA;
+  });
+  probe.join();
+  return present;
+}
+
+TEST(WASAPIDriverTest, RealDefaultEndpointRendersBoundedBlocksAndRestartsCleanly) {
+  // Renders silence on the machine's default render endpoint. A machine with
+  // no stereo-capable default endpoint (a hosted build runner) has nothing to
+  // open.
+  constexpr uint32_t kRequestedFrames = 256;
+  if (!hasStereoDefaultRenderEndpoint()) {
     GTEST_SKIP() << "no stereo-capable default render endpoint on this machine";
   }
 
@@ -2160,6 +2378,57 @@ TEST(WASAPIDriverTest, RealDefaultEndpointRendersBoundedBlocksAndRestartsCleanly
                 callback.blocks.load(), callback.max_frames.load(), callback.host_times.load());
     EXPECT_EQ(driver->getAudioIoRouteState().state, AudioRouteState::Inactive);
     EXPECT_EQ(driver->getTelemetry().route_outcome, AudioRouteRuntimeOutcome::Healthy);
+  }
+}
+
+TEST(WASAPIDriverTest, RealDefaultEndpointReleasesItsServicesWhereItAcquiredThem) {
+  // The driver is created and opened on one thread, started and stopped on a
+  // second and destroyed on a third, twice in one process. A diagnostic
+  // (assert-enabled) build checks inside the runtime that every service is
+  // released on the thread that acquired it. The multithreaded apartment the
+  // stream held must be gone once the driver is.
+  constexpr uint32_t kRequestedFrames = 256;
+  if (!hasStereoDefaultRenderEndpoint()) {
+    GTEST_SKIP() << "no stereo-capable default render endpoint on this machine";
+  }
+  const bool apartment_before = processHasMultithreadedApartment();
+  if (apartment_before) {
+    std::printf("  the process already holds a multithreaded apartment; its release by the "
+                "driver is not observable here\n");
+  }
+
+  AudioOutputRouteRequest request;
+  request.output_channel_map = {0, 1};
+  request.requested_sample_rate = 48000;
+  request.requested_buffer_size = kRequestedFrames;
+  for (int round = 0; round < 2; ++round) {
+    SCOPED_TRACE(round);
+    std::unique_ptr<IAudioDriver> driver;
+    runOnNewThread([&driver, &request] {
+      driver = createWASAPIAudioDriver();
+      EXPECT_EQ(driver->initializeAudioOutput(request), SessionGraphError::OK);
+    });
+    ASSERT_NE(driver, nullptr);
+    ASSERT_EQ(driver->getAudioIoRouteState().state, AudioRouteState::Inactive);
+    EXPECT_TRUE(processHasMultithreadedApartment());
+
+    BoundedBlockCallback callback;
+    runOnNewThread([&driver, &callback] {
+      ASSERT_EQ(driver->start(&callback), SessionGraphError::OK);
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (callback.blocks.load(std::memory_order_acquire) < 16 &&
+             std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      EXPECT_EQ(driver->stop(), SessionGraphError::OK);
+    });
+    EXPECT_GE(callback.blocks.load(), 16u);
+    EXPECT_EQ(driver->getTelemetry().route_outcome, AudioRouteRuntimeOutcome::Healthy);
+
+    EXPECT_NE(destroyOnNewThread(std::move(driver)), std::thread::id{});
+    if (!apartment_before) {
+      EXPECT_FALSE(processHasMultithreadedApartment());
+    }
   }
 }
 
