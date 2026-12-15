@@ -19,6 +19,11 @@ class SessionGraph;
 ///
 /// Values are independently sampled, eventually consistent aggregates, not a
 /// same-moment callback snapshot. Queries do not block the audio thread.
+///
+/// The fields up to uptimeSeconds are driver scope: only recordAudioCallback()
+/// and reportUnderrun() change them (activeClipCount also takes the host-scope
+/// report). The host* fields are host scope: only recordHostProcessing()
+/// changes them. See IPerformanceMonitor for the recording rule.
 struct PerformanceMetrics {
   float cpuUsagePercent;          ///< CPU usage (0-100%)
   float latencyMs;                ///< Estimated callback-buffer duration in milliseconds;
@@ -26,8 +31,20 @@ struct PerformanceMetrics {
                                   ///< the last estimate (initially zero).
   uint32_t bufferUnderrunCount;   ///< Dropout count since the last ordered reset
   uint32_t activeClipCount;       ///< Last reported active clip count
-  uint64_t totalSamplesProcessed; ///< Lifetime sample count
+  uint64_t totalSamplesProcessed; ///< Lifetime frame count of recorded device callbacks
   double uptimeSeconds;           ///< Observation-time elapsed since monitor creation
+
+  /// Host processing blocks recorded by recordHostProcessing()
+  uint64_t hostProcessingCount = 0;
+  /// Lifetime sum of the host processing time of those blocks, in microseconds
+  uint64_t hostProcessingTimeUs = 0;
+  /// Lifetime sum of the audio duration of those blocks, in microseconds.
+  /// Over a polling window, 100 * delta(hostProcessingTimeUs) /
+  /// delta(hostBufferTimeUs) is the duration-weighted host load: a short block
+  /// weighs by its own duration, not as much as a full one.
+  uint64_t hostBufferTimeUs = 0;
+  /// Host blocks whose processing time exceeded their nonzero audio duration
+  uint64_t hostDeadlineMissCount = 0;
 };
 
 /// Performance monitor for realtime diagnostics.
@@ -36,11 +53,28 @@ struct PerformanceMetrics {
 /// for the audio engine. Audio-level metering is owned by the routing contract,
 /// not this diagnostics interface.
 ///
+/// Who records what:
+/// - Driver scope. recordAudioCallback() is called at most once per device
+///   callback, by the audio driver that owns the monitor through
+///   IAudioDriver::setPerformanceMonitor(), with the frames that callback
+///   actually rendered, however the driver splits them into host blocks.
+///   It alone adds to totalSamplesProcessed, sets the latencyMs buffer-duration
+///   estimate, feeds cpuUsagePercent and the peak, and adds a histogram entry.
+/// - Host scope. A host that times its own processing, for example inside
+///   IAudioCallback::processAudio(), calls recordHostProcessing() for each
+///   block. It never adds frames, never changes the duration estimate, the
+///   driver CPU figure, the peak or the histogram, so a device callback is
+///   counted once whether or not the host also records.
+/// - Device glitches (underruns, late or skipped device periods) are counted
+///   by reportUnderrun() and the driver's telemetry. They never enter
+///   cpuUsagePercent, which is computed from measured processing intervals only.
+///
 /// Thread Safety:
 /// - Query methods independently sample atomic aggregates; uptime is observation-time
 /// - Reset methods are thread-safe; peak reset is deferred to the next callback
 /// - recordAudioCallback() has one exclusive callback producer per monitor
-/// - No locks or allocations are used in the callback recording path
+/// - recordHostProcessing() may run on any thread, concurrently with the driver producer
+/// - No locks or allocations are used in either recording path
 ///
 /// latencyMs estimates bufferSize / sampleRate only. For measured route latency
 /// and unknown terms, use AudioRouteLatency::complete and the directional
@@ -107,17 +141,20 @@ public:
   /// @note Bucket counts are sampled independently, not as one coherent snapshot
   virtual std::vector<std::pair<float, uint32_t>> getCallbackTimingHistogram() const = 0;
 
-  /// Record audio callback performance (called by audio driver)
+  /// Record audio callback performance (driver scope, called by audio driver)
   ///
-  /// This method should be called by the audio driver after each audio callback
+  /// The audio driver calls this at most once per device callback, after it,
   /// to update performance metrics. It measures CPU usage as a percentage of
-  /// available time (callbackDuration / bufferDuration * 100).
+  /// available time (callbackDuration / bufferDuration * 100). Hosts record
+  /// their own processing with recordHostProcessing() instead.
   ///
   /// @param callbackDurationUs Audio callback execution time in microseconds
   /// @param bufferDurationUs Audio buffer duration in microseconds
   /// @param activeClips Number of currently active clips
-  /// @param sampleRate Sample rate in Hz; zero retains the last latencyMs estimate
-  /// @param bufferSize Buffer size in samples
+  /// @param sampleRate Rate in Hz of the frames in bufferSize; zero retains the
+  ///        last latencyMs estimate
+  /// @param bufferSize Frames the callback actually rendered (not the configured
+  ///        buffer size); added once to totalSamplesProcessed
   ///
   /// @note Thread-safe: One exclusive audio callback producer per monitor;
   ///       queries, resets, and underrun reports may run concurrently
@@ -125,11 +162,12 @@ public:
   /// @note This is the preferred way to measure audio CPU (deadline-based, not wall-clock)
   ///
   /// @code
-  /// auto start = std::chrono::high_resolution_clock::now();
-  /// callback->processAudio(inputs, outputs, channels, frames);
-  /// auto end = std::chrono::high_resolution_clock::now();
-  /// uint64_t durationUs = std::chrono::duration_cast<std::chrono::microseconds>(end -
-  /// start).count(); uint64_t bufferUs = (frames * 1'000'000) / sampleRate;
+  /// auto start = std::chrono::steady_clock::now();
+  /// // ... render every host block of this device callback (frames in total) ...
+  /// auto end = std::chrono::steady_clock::now();
+  /// uint64_t durationUs =
+  ///     std::chrono::duration_cast<std::chrono::microseconds>(end - start).count();
+  /// uint64_t bufferUs = (uint64_t{frames} * 1'000'000) / sampleRate;
   /// monitor->recordAudioCallback(durationUs, bufferUs, activeClips, sampleRate, frames);
   /// @endcode
   virtual void recordAudioCallback(uint64_t callbackDurationUs, uint64_t bufferDurationUs,
@@ -144,6 +182,30 @@ public:
   /// @note Thread-safe: Should be called from audio thread
   /// @note Performance: <10 CPU cycles (single atomic increment)
   virtual void reportUnderrun() = 0;
+
+  /// Record one block of host processing (host scope)
+  ///
+  /// Adds the block to the host* fields of PerformanceMetrics and stores
+  /// activeClips as the last reported active clip count. It never adds to
+  /// totalSamplesProcessed, never changes latencyMs, cpuUsagePercent, the peak
+  /// or the callback timing histogram. A block whose processing time exceeds a
+  /// nonzero bufferDurationUs counts one host deadline miss.
+  ///
+  /// The default body records nothing, so monitors implemented outside the SDK
+  /// keep compiling; the SDK's monitors implement it.
+  ///
+  /// @param processingDurationUs Host processing time of the block in microseconds
+  /// @param bufferDurationUs Audio duration of the block in microseconds
+  /// @param activeClips Number of currently active clips
+  ///
+  /// @note Thread-safe: may be called from any thread, concurrently with the
+  ///       driver-scope producer; bounded atomic operations, no locks or allocation
+  virtual void recordHostProcessing(uint64_t processingDurationUs, uint64_t bufferDurationUs,
+                                    uint32_t activeClips) {
+    (void)processingDurationUs;
+    (void)bufferDurationUs;
+    (void)activeClips;
+  }
 };
 
 /// Create performance monitor instance

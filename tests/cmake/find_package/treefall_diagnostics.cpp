@@ -38,5 +38,11 @@ int main() {
       std::fabs(monitor->getMetrics().latencyMs - 10.666667f) > 0.00001f) {
     return 5;
   }
+  monitor->recordHostProcessing(2000, 1000, 2);
+  const auto metrics = monitor->getMetrics();
+  if (metrics.totalSamplesProcessed != 512 + 2048 || metrics.hostProcessingCount != 1 ||
+      metrics.hostDeadlineMissCount != 1 || std::fabs(metrics.latencyMs - 10.666667f) > 0.00001f) {
+    return 6;
+  }
   return 0;
 }
