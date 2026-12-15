@@ -165,6 +165,10 @@ if(WIN32 AND ORPHEUS_ENABLE_WASAPI)
         PUBLIC
             ORPHEUS_ENABLE_WASAPI
     )
+    if(ORPHEUS_ENABLE_AUDIO_CALLBACK_TIMING)
+        target_compile_definitions(orpheus_audio_driver_wasapi
+            PRIVATE ORPHEUS_ENABLE_AUDIO_CALLBACK_TIMING)
+    endif()
 
     orpheus_enable_warnings(orpheus_audio_driver_wasapi)
     orpheus_enable_sanitizers(orpheus_audio_driver_wasapi)

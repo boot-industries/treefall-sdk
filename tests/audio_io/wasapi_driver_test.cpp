@@ -6,6 +6,7 @@
 
 #include <orpheus/audio_driver.h>
 #include <orpheus/audio_driver_manager.h>
+#include <orpheus/performance_monitor.h>
 
 #include <gtest/gtest.h>
 #include <ksmedia.h>
@@ -2258,6 +2259,183 @@ TEST(WASAPIDriverTest, AStreamResolvedAtAnotherRateThanTheRequestIsRefusedBefore
   EXPECT_EQ(driver.getConfig().sample_rate, 48000u);
   EXPECT_EQ(driver.getAudioIoRouteState().output_client_sample_rate, 48000u);
   EXPECT_EQ(driver.getAudioIoRouteState().output_physical_sample_rate, 44100u);
+}
+
+/// Every recordAudioCallback entry, in order.
+class RecordingMonitor final : public IPerformanceMonitor {
+public:
+  struct Entry {
+    uint64_t duration_us{0};
+    uint64_t buffer_us{0};
+    uint32_t active_clips{0};
+    uint32_t sample_rate{0};
+    uint32_t frames{0};
+  };
+
+  PerformanceMetrics getMetrics() const override {
+    return {};
+  }
+  void resetUnderrunCount() override {}
+  float getPeakCpuUsage() const override {
+    return 0.0f;
+  }
+  void resetPeakCpuUsage() override {}
+  std::vector<std::pair<float, uint32_t>> getCallbackTimingHistogram() const override {
+    return {};
+  }
+  void recordAudioCallback(uint64_t callbackDurationUs, uint64_t bufferDurationUs,
+                           uint32_t activeClips, uint32_t sampleRate,
+                           uint32_t bufferSize) override {
+    const uint32_t index = count.load(std::memory_order_relaxed);
+    if (index < entries.size()) {
+      entries[index] = {callbackDurationUs, bufferDurationUs, activeClips, sampleRate, bufferSize};
+    }
+    count.store(index + 1, std::memory_order_release);
+  }
+  void reportUnderrun() override {
+    underruns.fetch_add(1, std::memory_order_acq_rel);
+  }
+
+  /// Read once the render thread is parked or joined.
+  std::array<Entry, 16> entries{};
+  std::atomic<uint32_t> count{0};
+  std::atomic<uint32_t> underruns{0};
+};
+
+/// Counts its active-clip queries; can stall the fake clock inside one block.
+class ClipCountingCallback final : public IAudioCallback {
+public:
+  void processAudio(const AudioProcessBlock& block) noexcept override {
+    const uint32_t index = blocks.fetch_add(1, std::memory_order_acq_rel);
+    if (clock != nullptr && index == spike_block) {
+      clock->fetch_add(spike_ns, std::memory_order_acq_rel);
+    }
+    frames.fetch_add(block.num_frames, std::memory_order_acq_rel);
+  }
+  uint32_t activeClipCount() const noexcept override {
+    clip_queries.fetch_add(1, std::memory_order_acq_rel);
+    return 7;
+  }
+
+  std::atomic<uint64_t>* clock{nullptr};
+  uint32_t spike_block{std::numeric_limits<uint32_t>::max()};
+  uint64_t spike_ns{0};
+  std::atomic<uint32_t> blocks{0};
+  std::atomic<uint64_t> frames{0};
+  mutable std::atomic<uint32_t> clip_queries{0};
+};
+
+/// A 480-frame endpoint buffer, rendered in blocks of at most 128 frames, on a
+/// fake clock that advances 250 us per reading.
+std::unique_ptr<FakeRenderRuntime> refillRuntime() {
+  auto fake = std::make_unique<FakeRenderRuntime>();
+  fake->buffer_frames = 480;
+  fake->monotonic_step_ns.store(250'000ULL);
+  return fake;
+}
+
+AudioDriverConfig refillConfig() {
+  AudioDriverConfig config = validConfig();
+  config.buffer_size = 128;
+  return config;
+}
+
+TEST(WASAPIDriverTest, OneWakeIsOneMonitorEntryCarryingEveryFrameItRendered) {
+  auto fake = refillRuntime();
+  auto* runtime = fake.get();
+  runtime->resetWaits({detail::WASAPIRenderStatus::Ready});
+  WASAPIAudioDriver driver(std::move(fake), runtime->workerLauncher());
+  ASSERT_EQ(driver.initialize(refillConfig()), SessionGraphError::OK);
+  RecordingMonitor monitor;
+  driver.setPerformanceMonitor(&monitor);
+
+  ClipCountingCallback callback;
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  ASSERT_TRUE(runtime->waitForBlockedWait());
+  // 128 + 128 + 128 + 96 in one wake.
+  EXPECT_EQ(callback.blocks.load(), 4u);
+  EXPECT_EQ(callback.frames.load(), 480u);
+  if (!detail::wasapiCallbackTimingCompiled()) {
+    // Nothing reads the clip count, so the host is never asked for it.
+    EXPECT_EQ(monitor.count.load(), 0u);
+    EXPECT_EQ(callback.clip_queries.load(), 0u);
+  } else {
+    ASSERT_EQ(monitor.count.load(), 1u);
+    const RecordingMonitor::Entry& entry = monitor.entries[0];
+    EXPECT_EQ(entry.frames, 480u);
+    EXPECT_EQ(entry.sample_rate, 48000u);
+    EXPECT_EQ(entry.buffer_us, 10'000u);
+    EXPECT_EQ(entry.duration_us, 250u);
+    EXPECT_EQ(entry.active_clips, 7u);
+    EXPECT_EQ(callback.clip_queries.load(), 1u);
+  }
+  EXPECT_EQ(monitor.underruns.load(), 0u);
+  EXPECT_EQ(driver.stop(), SessionGraphError::OK);
+}
+
+TEST(WASAPIDriverTest, WithoutAMonitorTheActiveClipCountIsNeverQueried) {
+  auto fake = refillRuntime();
+  auto* runtime = fake.get();
+  runtime->resetWaits({detail::WASAPIRenderStatus::Ready, detail::WASAPIRenderStatus::Ready});
+  WASAPIAudioDriver driver(std::move(fake), runtime->workerLauncher());
+  ASSERT_EQ(driver.initialize(refillConfig()), SessionGraphError::OK);
+
+  ClipCountingCallback callback;
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  ASSERT_TRUE(runtime->waitForBlockedWait());
+  EXPECT_EQ(callback.blocks.load(), 8u);
+  EXPECT_EQ(callback.clip_queries.load(), 0u);
+  EXPECT_EQ(driver.stop(), SessionGraphError::OK);
+}
+
+TEST(WASAPIDriverTest, MonitorTotalsEqualTheFramesRenderedAcrossUnequalWakesAndASpike) {
+  // Three wakes with 0, 100 and 300 frames still queued: 480, 380 and 180
+  // frames in blocks of 128 + 128 + 128 + 96, 128 + 128 + 124 and 128 + 52.
+  // The stream runs at 48 kHz on a 44.1 kHz endpoint, and the sixth block (in
+  // the second wake) stalls 40 ms.
+  auto fake = refillRuntime();
+  auto* runtime = fake.get();
+  runtime->mix_sample_rate = 44100;
+  runtime->padding_sequence = {0, 100, 300};
+  runtime->resetWaits({detail::WASAPIRenderStatus::Ready, detail::WASAPIRenderStatus::Ready,
+                       detail::WASAPIRenderStatus::Ready});
+  WASAPIAudioDriver driver(std::move(fake), runtime->workerLauncher());
+  ASSERT_EQ(driver.initialize(refillConfig()), SessionGraphError::OK);
+  ASSERT_TRUE(driver.getAudioIoRouteState().output_conversion_active);
+  RecordingMonitor monitor;
+  driver.setPerformanceMonitor(&monitor);
+
+  ClipCountingCallback callback;
+  callback.clock = &runtime->monotonic_ns;
+  callback.spike_block = 5;
+  callback.spike_ns = 40'000'000ULL;
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  ASSERT_TRUE(runtime->waitForBlockedWait());
+  EXPECT_EQ(callback.blocks.load(), 9u);
+  EXPECT_EQ(callback.frames.load(), 1040u);
+  if (!detail::wasapiCallbackTimingCompiled()) {
+    EXPECT_EQ(monitor.count.load(), 0u);
+    EXPECT_EQ(callback.clip_queries.load(), 0u);
+  } else {
+    ASSERT_EQ(monitor.count.load(), 3u);
+    constexpr std::array<uint32_t, 3> kFrames{480, 380, 180};
+    // Durations of the frames at the client rate, 48 kHz.
+    constexpr std::array<uint64_t, 3> kBufferUs{10'000, 7'916, 3'750};
+    constexpr std::array<uint64_t, 3> kDurationUs{250, 40'250, 250};
+    uint64_t recorded_frames = 0;
+    for (size_t wake = 0; wake < kFrames.size(); ++wake) {
+      SCOPED_TRACE(wake);
+      const RecordingMonitor::Entry& entry = monitor.entries[wake];
+      EXPECT_EQ(entry.frames, kFrames[wake]);
+      EXPECT_EQ(entry.sample_rate, 48000u);
+      EXPECT_EQ(entry.buffer_us, kBufferUs[wake]);
+      EXPECT_EQ(entry.duration_us, kDurationUs[wake]);
+      recorded_frames += entry.frames;
+    }
+    EXPECT_EQ(recorded_frames, callback.frames.load());
+    EXPECT_EQ(callback.clip_queries.load(), 3u);
+  }
+  EXPECT_EQ(driver.stop(), SessionGraphError::OK);
 }
 
 TEST(WASAPIDriverTest, RealRuntimeRenderThreadRaisesItsPriorityAndRestoresIt) {

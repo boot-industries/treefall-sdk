@@ -131,6 +131,11 @@ public:
 
 using WASAPIWorkerLauncher = std::function<std::thread(std::function<void()>)>;
 
+/// Whether the driver library was built with callback timing
+/// (ORPHEUS_ENABLE_AUDIO_CALLBACK_TIMING): only then does the render thread
+/// feed an attached performance monitor.
+bool wasapiCallbackTimingCompiled() noexcept;
+
 std::unique_ptr<IWASAPIRenderRuntime> createWASAPIRenderRuntime();
 
 /// Validates a byte-bounded native descriptor; failure clears shape.
@@ -167,6 +172,10 @@ bool buildWASAPIRequestDescriptor(const void* mix_descriptor, size_t mix_bytes,
 /// the driver owns, which lives from the first initialize() to destruction, so
 /// every COM service of the stream is acquired and released on that one
 /// thread whichever thread calls. No call waits on the caller's thread.
+///
+/// Performance monitor (with ORPHEUS_ENABLE_AUDIO_CALLBACK_TIMING): one
+/// device wake is one recorded callback, carrying every frame rendered in it
+/// and the time spent rendering them, whatever number of blocks it took.
 ///
 /// Time reference: `device_sample_position` is the stream position of the
 /// block's first frame, counted in frames written since start() (the silence

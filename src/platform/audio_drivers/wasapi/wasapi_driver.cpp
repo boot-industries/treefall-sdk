@@ -30,7 +30,6 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -794,6 +793,14 @@ std::unique_ptr<IWASAPIRenderRuntime> createWASAPIRenderRuntime() {
   return std::make_unique<WASAPIComRenderRuntime>();
 }
 
+bool wasapiCallbackTimingCompiled() noexcept {
+#if defined(ORPHEUS_ENABLE_AUDIO_CALLBACK_TIMING)
+  return true;
+#else
+  return false;
+#endif
+}
+
 } // namespace detail
 
 WASAPIAudioDriver::WASAPIAudioDriver()
@@ -1215,25 +1222,15 @@ void WASAPIAudioDriver::renderChunk(BYTE* device_frames, uint32_t frames, uint64
     std::fill_n(channel, frames, 0.0f);
   }
 
-  [[maybe_unused]] uint32_t active_clips = 0;
-#if defined(ORPHEUS_ENABLE_AUDIO_CALLBACK_TIMING)
-  auto monitor_lease = performance_monitor_target_.tryAcquire();
-  const auto callback_start =
-      monitor_lease ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-#endif
-  {
-    auto callback_lease = callback_target_.tryAcquire();
-    if (callback_lease) {
-      AudioProcessBlock block;
-      block.output_buffers = planar_pointers_.data();
-      block.num_output_channels = static_cast<uint16_t>(planar_pointers_.size());
-      block.num_frames = frames;
-      block.device_sample_position = stream_position;
-      block.host_time_nanoseconds = host_time_ns;
-      block.discontinuity = discontinuity;
-      callback_lease.get()->processAudio(block);
-      active_clips = callback_lease.get()->activeClipCount();
-    }
+  if (auto callback_lease = callback_target_.tryAcquire()) {
+    AudioProcessBlock block;
+    block.output_buffers = planar_pointers_.data();
+    block.num_output_channels = static_cast<uint16_t>(planar_pointers_.size());
+    block.num_frames = frames;
+    block.device_sample_position = stream_position;
+    block.host_time_nanoseconds = host_time_ns;
+    block.discontinuity = discontinuity;
+    callback_lease.get()->processAudio(block);
   }
 
   // Host channels land on the endpoint lanes the route names; every other
@@ -1268,16 +1265,6 @@ void WASAPIAudioDriver::renderChunk(BYTE* device_frames, uint32_t frames, uint64
       }
     }
   }
-
-#if defined(ORPHEUS_ENABLE_AUDIO_CALLBACK_TIMING)
-  if (auto* monitor = monitor_lease.get()) {
-    const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now() - callback_start);
-    const uint64_t budget = (static_cast<uint64_t>(frames) * 1'000'000ULL) / config_.sample_rate;
-    monitor->recordAudioCallback(static_cast<uint64_t>(elapsed.count()), budget, active_clips,
-                                 config_.sample_rate, frames);
-  }
-#endif
 }
 
 void WASAPIAudioDriver::audioLoop() noexcept {
@@ -1377,6 +1364,14 @@ void WASAPIAudioDriver::audioLoop() noexcept {
     uint64_t clock_time_ns = 0;
     const bool clock_valid = runtime_->clockPosition(played_frames, clock_time_ns);
 
+#if defined(ORPHEUS_ENABLE_AUDIO_CALLBACK_TIMING)
+    // One wake is one device callback, however many blocks it takes: the
+    // monitor gets one entry with every frame rendered and the time spent
+    // rendering them. Waiting for the device, acquiring and releasing its
+    // buffer stay out of it.
+    auto monitor_lease = performance_monitor_target_.tryAcquire();
+    const uint64_t render_start_ns = monitor_lease ? runtime_->monotonicNanoseconds() : 0;
+#endif
     for (uint32_t offset = 0; offset < frames;) {
       const uint32_t chunk = std::min(chunk_frames_, frames - offset);
       const uint64_t position = frames_written_ + offset;
@@ -1392,6 +1387,23 @@ void WASAPIAudioDriver::audioLoop() noexcept {
                   host_time_ns, discontinuity && offset == 0);
       offset += chunk;
     }
+#if defined(ORPHEUS_ENABLE_AUDIO_CALLBACK_TIMING)
+    if (auto* monitor = monitor_lease.get()) {
+      const uint64_t render_end_ns = runtime_->monotonicNanoseconds();
+      const uint64_t render_us =
+          render_end_ns > render_start_ns ? (render_end_ns - render_start_ns) / 1'000ULL : 0;
+      // The clip count is a snapshot the host computes on demand: it is asked
+      // for once per recorded wake, outside the measured time.
+      uint32_t active_clips = 0;
+      if (auto callback_lease = callback_target_.tryAcquire()) {
+        active_clips = callback_lease.get()->activeClipCount();
+      }
+      // The frames last as long as the client rate says: the stream runs at it.
+      const uint64_t buffer_us =
+          static_cast<uint64_t>(frames) * 1'000'000ULL / static_cast<uint64_t>(sample_rate);
+      monitor->recordAudioCallback(render_us, buffer_us, active_clips, config_.sample_rate, frames);
+    }
+#endif
 
     const auto release_result = runtime_->release(frames);
     if (release_result != detail::WASAPIRenderStatus::Ready) {
