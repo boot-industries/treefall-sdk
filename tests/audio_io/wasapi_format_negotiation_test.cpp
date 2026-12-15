@@ -163,13 +163,37 @@ TEST(WASAPIFormatNegotiationTest, ChannelCountStaysExact) {
   EXPECT_EQ(detail::chooseWASAPIFormat(same_rate).error, SessionGraphError::InvalidParameter);
 }
 
-TEST(WASAPIFormatNegotiationTest, ClosestWithADifferentRateThatIsNotTheMixRateIsUsedAsProposed) {
+TEST(WASAPIFormatNegotiationTest, ClosestWithARateThatIsNeitherTheRequestNorTheMixIsRefused) {
+  // A 32 kHz client stream would consume the host's 48 kHz transport at two
+  // thirds speed; converting it to the mix rate does not repair that.
   auto proposed = offer(detail::WASAPIFormatSupport::Closest, 48000, 44100);
   proposed.closest_rate = 32000;
   const auto choice = detail::chooseWASAPIFormat(proposed);
+  EXPECT_EQ(choice.error, SessionGraphError::NotSupported);
+  EXPECT_EQ(choice.source, detail::WASAPIFormatSource::None);
+  EXPECT_EQ(choice.stream_flags, 0u);
+
+  // The same refusal when the request is the mix rate and the proposal is not.
+  auto at_mix = offer(detail::WASAPIFormatSupport::Closest, 48000, 48000);
+  at_mix.closest_rate = 44100;
+  EXPECT_EQ(detail::chooseWASAPIFormat(at_mix).error, SessionGraphError::NotSupported);
+}
+
+TEST(WASAPIFormatNegotiationTest, ClosestAtTheRequestedRateIsUsedAsProposed) {
+  // Another encoding at the requested rate: the device's descriptor is used,
+  // converted to a differing mix rate like the request would be.
+  auto converted = offer(detail::WASAPIFormatSupport::Closest, 48000, 44100);
+  converted.closest_rate = 48000;
+  const auto choice = detail::chooseWASAPIFormat(converted);
   EXPECT_EQ(choice.error, SessionGraphError::OK);
   EXPECT_EQ(choice.source, detail::WASAPIFormatSource::Closest);
   EXPECT_EQ(choice.stream_flags, kBothConversionFlags);
+
+  const auto native =
+      detail::chooseWASAPIFormat(offer(detail::WASAPIFormatSupport::Closest, 48000, 48000));
+  EXPECT_EQ(native.error, SessionGraphError::OK);
+  EXPECT_EQ(native.source, detail::WASAPIFormatSource::Closest);
+  EXPECT_EQ(native.stream_flags, 0u);
 }
 
 TEST(WASAPIFormatNegotiationTest, UnsupportedAndFailedAnswersAreDistinguished) {

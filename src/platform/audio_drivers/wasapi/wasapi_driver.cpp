@@ -900,6 +900,13 @@ WASAPIAudioDriver::initializeOnOwner(const AudioDriverConfig& requested) noexcep
       runtime_->cleanup();
       return SessionGraphError::InvalidParameter;
     }
+    // The selected stream format must carry the rate the host asked for: the
+    // host's transport runs at that rate, so a stream consuming another one
+    // would play everything at the wrong speed and pitch.
+    if (resolved.sample_rate != requested.sample_rate) {
+      runtime_->cleanup();
+      return SessionGraphError::NotSupported;
+    }
     // A lane the endpoint does not have cannot be routed, and nothing is
     // folded down to make it fit.
     for (const uint16_t lane : lanes) {

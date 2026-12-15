@@ -127,7 +127,7 @@ enum class WASAPIFormatSupport : uint8_t {
 enum class WASAPIFormatSource : uint8_t {
   None,      ///< The request is refused; see `error`
   Requested, ///< Initialize with the self-authored request
-  Closest,   ///< Initialize with the format the device proposed
+  Closest,   ///< Initialize with the format the device proposed, at the requested rate
 };
 
 struct WASAPIFormatOffer {
@@ -149,9 +149,12 @@ struct WASAPIFormatChoice {
 /// Chooses the shared-mode format to initialize with.
 ///
 /// The stream is opened at the endpoint's own channel count, so a device that
-/// proposes a different count than its mix format is refused. A rate-only
-/// difference is not a refusal: the request is kept and the engine converts it
-/// (AUTOCONVERTPCM with the default sample-rate-conversion quality).
+/// proposes a different count than its mix format is refused. The client rate
+/// is always the requested one: the host's transport runs at it. A device that
+/// proposes its own mix rate keeps the request and the engine converts it
+/// (AUTOCONVERTPCM with the default sample-rate-conversion quality); a proposal
+/// at the requested rate in another encoding is used as proposed; a proposal
+/// at any other rate is refused with NotSupported.
 constexpr WASAPIFormatChoice chooseWASAPIFormat(const WASAPIFormatOffer& offer) noexcept {
   switch (offer.support) {
   case WASAPIFormatSupport::Exact:
@@ -161,12 +164,15 @@ constexpr WASAPIFormatChoice chooseWASAPIFormat(const WASAPIFormatOffer& offer) 
     if (offer.closest_channels != offer.requested_channels) {
       return {SessionGraphError::InvalidParameter, WASAPIFormatSource::None, 0u};
     }
-    if (offer.requested_rate != offer.mix_rate && offer.closest_rate == offer.mix_rate) {
+    if (offer.closest_rate == offer.requested_rate) {
+      return {SessionGraphError::OK, WASAPIFormatSource::Closest,
+              wasapiRateConversionFlags(offer.closest_rate, offer.mix_rate)};
+    }
+    if (offer.closest_rate == offer.mix_rate) {
       return {SessionGraphError::OK, WASAPIFormatSource::Requested,
               wasapiRateConversionFlags(offer.requested_rate, offer.mix_rate)};
     }
-    return {SessionGraphError::OK, WASAPIFormatSource::Closest,
-            wasapiRateConversionFlags(offer.closest_rate, offer.mix_rate)};
+    return {SessionGraphError::NotSupported, WASAPIFormatSource::None, 0u};
   case WASAPIFormatSupport::Unsupported:
     return {SessionGraphError::InvalidParameter, WASAPIFormatSource::None, 0u};
   case WASAPIFormatSupport::Failed:

@@ -157,6 +157,11 @@ bool buildWASAPIRequestDescriptor(const void* mix_descriptor, size_t mix_bytes,
 /// Callback blocks never exceed the requested buffer size: a wake that has
 /// more room than that renders it in several blocks.
 ///
+/// Sample rate: the stream runs at the requested rate or does not open. An
+/// endpoint whose mix rate differs converts the stream in the engine; an
+/// endpoint that would only take a third rate is refused with
+/// SessionGraphError::NotSupported.
+///
 /// Threads: initialize(), start(), stop() and destruction are synchronous and
 /// may come from different threads, one call at a time. Each runs on a thread
 /// the driver owns, which lives from the first initialize() to destruction, so

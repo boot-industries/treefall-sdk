@@ -2226,6 +2226,40 @@ TEST(WASAPIDriverTest, AStopAfterATerminalRouteFailureReleasesOnTheOwnerThread) 
   expectOneOwnerThread(log, {a, b, c});
 }
 
+TEST(WASAPIDriverTest, AStreamResolvedAtAnotherRateThanTheRequestIsRefusedBeforeAnyRender) {
+  // The host's transport runs at the requested 48 kHz: a 32 kHz client stream
+  // would play it at two thirds speed, whatever the engine converts it to.
+  auto fake = std::make_unique<FakeRenderRuntime>();
+  auto* runtime = fake.get();
+  runtime->mix_sample_rate = 44100;
+  runtime->mutate_resolved = [](detail::WASAPIResolvedFormat& resolved) {
+    resolved.sample_rate = 32000;
+    resolved.format_shape.sample_rate = 32000;
+    resolved.format_shape.average_bytes_per_second = 32000u * resolved.format_shape.block_align;
+  };
+  runtime->resetWaits({detail::WASAPIRenderStatus::Ready});
+  WASAPIAudioDriver driver(std::move(fake), runtime->workerLauncher());
+  EXPECT_EQ(driver.initialize(validConfig()), SessionGraphError::NotSupported);
+  EXPECT_EQ(runtime->cleanup_calls.load(), 2u);
+  EXPECT_FALSE(runtime->initialized);
+
+  CaptureCallback callback;
+  EXPECT_EQ(driver.start(&callback), SessionGraphError::NotReady);
+  EXPECT_EQ(runtime->prefill_calls.load(), 0u);
+  EXPECT_EQ(runtime->start_calls.load(), 0u);
+  EXPECT_EQ(runtime->acquire_calls.load(), 0u);
+  EXPECT_EQ(callback.callback_count.load(), 0u);
+  EXPECT_EQ(driver.getAudioIoRouteState().state, AudioRouteState::Inactive);
+
+  // The same endpoint resolved at the requested rate opens, converted to its
+  // mix rate, and reports the rate the stream runs at.
+  runtime->mutate_resolved = {};
+  ASSERT_EQ(driver.initialize(validConfig()), SessionGraphError::OK);
+  EXPECT_EQ(driver.getConfig().sample_rate, 48000u);
+  EXPECT_EQ(driver.getAudioIoRouteState().output_client_sample_rate, 48000u);
+  EXPECT_EQ(driver.getAudioIoRouteState().output_physical_sample_rate, 44100u);
+}
+
 TEST(WASAPIDriverTest, RealRuntimeRenderThreadRaisesItsPriorityAndRestoresIt) {
   auto runtime = detail::createWASAPIRenderRuntime();
   int baseline = THREAD_PRIORITY_ERROR_RETURN;
