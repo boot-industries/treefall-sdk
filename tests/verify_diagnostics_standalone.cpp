@@ -149,6 +149,19 @@ int main() {
     return 8; // Reset callback's instant CPU is included; consumed requests do not replay.
   }
 
+  // Host scope never adds frames or changes the driver-scope estimate.
+  auto scoped = orpheus::createStandalonePerformanceMonitor();
+  scoped->recordHostProcessing(4000, 5333, 2);
+  scoped->recordAudioCallback(4500, 5333, 2, 48000, 256);
+  scoped->recordHostProcessing(6000, 5333, 2);
+  const auto scopedMetrics = scoped->getMetrics();
+  if (scopedMetrics.totalSamplesProcessed != 256 || scopedMetrics.hostProcessingCount != 2 ||
+      scopedMetrics.hostProcessingTimeUs != 10000 || scopedMetrics.hostBufferTimeUs != 10666 ||
+      scopedMetrics.hostDeadlineMissCount != 1 ||
+      std::fabs(scopedMetrics.latencyMs - 5.333333f) > 0.00001f) {
+    return 9;
+  }
+
   orpheus::LoudnessMeter meter(48000.0);
   float silence = 0.0f;
   meter.processBuffer(&silence, 1);

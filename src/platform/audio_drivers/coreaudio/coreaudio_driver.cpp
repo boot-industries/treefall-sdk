@@ -741,6 +741,10 @@ void CoreAudioDriver::setPerformanceMonitor(IPerformanceMonitor* monitor) {
   performance_monitor_target_.replaceAndDrain(monitor);
 }
 
+uint64_t CoreAudioDriver::hostClockNanos() noexcept {
+  return AudioConvertHostTimeToNanos(AudioGetCurrentHostTime());
+}
+
 OSStatus CoreAudioDriver::renderCallbackForTesting(void* inRefCon,
                                                    AudioUnitRenderActionFlags* ioActionFlags,
                                                    const AudioTimeStamp* inTimeStamp,
@@ -856,8 +860,10 @@ OSStatus CoreAudioDriver::renderCallback(void* inRefCon, AudioUnitRenderActionFl
     host_base = AudioConvertHostTimeToNanos(inTimeStamp->mHostTime);
   }
 
+  // Driver scope (see IPerformanceMonitor): one record per device callback,
+  // with the host-rate frames rendered across every chunk of it.
   auto monitor_lease = driver->performance_monitor_target_.tryAcquire();
-  const UInt64 callback_start = monitor_lease ? AudioGetCurrentHostTime() : UInt64{0};
+  const uint64_t callback_start_ns = monitor_lease ? driver->callback_clock_ns_() : 0u;
   IAudioCallback* callback = callback_lease.get();
   const uint64_t session_callback_base = driver->session_frame_position_;
   bool first_chunk = true;
@@ -988,9 +994,9 @@ OSStatus CoreAudioDriver::renderCallback(void* inRefCon, AudioUnitRenderActionFl
   }
 
   if (monitor_lease) {
-    const UInt64 callback_end = AudioGetCurrentHostTime();
-    const uint64_t duration_ns = AudioConvertHostTimeToNanos(callback_end - callback_start);
-    const uint64_t callback_duration_us = duration_ns / 1000u;
+    const uint64_t callback_end_ns = driver->callback_clock_ns_();
+    const uint64_t callback_duration_us =
+        (callback_end_ns > callback_start_ns ? callback_end_ns - callback_start_ns : 0u) / 1000u;
     const uint64_t buffer_duration_us =
         (static_cast<uint64_t>(native_frames) * 1'000'000ull) /
         (driver->output_physical_rate_ == 0 ? sample_rate : driver->output_physical_rate_);

@@ -7,6 +7,8 @@
 
 #include <CoreAudio/CoreAudio.h>
 
+#include <orpheus/performance_monitor.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -101,6 +103,43 @@ struct CoreAudioDriverTestAccess {
     driver.route_monitor_ = std::make_unique<CoreAudioRouteMonitor>(
         *driver.property_api_, 48000, 128,
         std::vector<CoreAudioRouteDevice>{{7201, false, true, false, 48000}},
+        std::vector<CoreAudioRouteStream>{});
+    driver.refreshActiveRouteLocked();
+    return driver.prepareConverters() &&
+                   driver.allocateRenderBuffers(driver.render_capacity_frames_)
+               ? SessionGraphError::OK
+               : SessionGraphError::InternalError;
+  }
+
+  // Synthetic output-only route at a 48 kHz host rate whose device runs at
+  // `physical_rate` (output conversion when it differs), delivering at most
+  // `device_frames` per callback that the driver renders in host blocks of at
+  // most `host_block_frames`. The monitor's callback interval is timed by `clock`.
+  static SessionGraphError prepareMonitoredOutput(CoreAudioDriver& driver, AudioUnit output,
+                                                  detail::CoreAudioDriverControlTestHooks hooks,
+                                                  detail::AudioOutputUnitStartFunction start_unit,
+                                                  uint32_t physical_rate, uint32_t device_frames,
+                                                  uint32_t host_block_frames,
+                                                  uint64_t (*clock)() noexcept) {
+    driver.control_test_hooks_ = hooks;
+    driver.audio_unit_start_ = start_unit;
+    driver.callback_clock_ns_ = clock;
+    driver.config_.sample_rate = 48000;
+    driver.config_.buffer_size = host_block_frames;
+    driver.config_.num_inputs = 0;
+    driver.config_.num_outputs = 2;
+    driver.output_device_id_ = 7201;
+    driver.device_id_ = 7201;
+    driver.audio_unit_ = output;
+    driver.output_physical_rate_ = physical_rate;
+    driver.output_conversion_active_ = physical_rate != 48000;
+    driver.output_client_channels_ = 2;
+    driver.available_output_channels_ = 2;
+    driver.output_channel_map_ = {0, 1};
+    driver.render_capacity_frames_ = device_frames;
+    driver.route_monitor_ = std::make_unique<CoreAudioRouteMonitor>(
+        *driver.property_api_, physical_rate, device_frames,
+        std::vector<CoreAudioRouteDevice>{{7201, false, true, false, physical_rate}},
         std::vector<CoreAudioRouteStream>{});
     driver.refreshActiveRouteLocked();
     return driver.prepareConverters() &&
@@ -1262,6 +1301,170 @@ TEST(CoreAudioOutputOnlyInjectedTest, DeviceTimelineJumpsAreCountedButNeverTheFi
   // and its successor, then the restart's first block.
   EXPECT_EQ(fixture.callback.discontinuities,
             (std::vector<bool>{true, false, true, false, true, true, true}));
+}
+
+// Scripted monitor clock: each device callback reads it twice (start, end).
+// Callback n starts at n seconds and lasts g_callback_duration_ns.
+std::atomic<uint64_t> g_clock_reads{0};
+std::atomic<uint64_t> g_callback_duration_ns{0};
+
+uint64_t scriptedCallbackClock() noexcept {
+  const uint64_t read = g_clock_reads.fetch_add(1, std::memory_order_relaxed);
+  const uint64_t start = (read / 2) * 1'000'000'000ull;
+  return (read % 2) == 0 ? start : start + g_callback_duration_ns.load(std::memory_order_relaxed);
+}
+
+// A host that reports each block it renders in host scope, as a host timing
+// its own processing does, and counts the frames it was asked to render.
+class HostScopeRecorder final : public IAudioCallback {
+public:
+  explicit HostScopeRecorder(IPerformanceMonitor& monitor) : monitor_(monitor) {}
+
+  void processAudio(const AudioProcessBlock& block) noexcept override {
+    frames_rendered += block.num_frames;
+    ++blocks;
+    monitor_.recordHostProcessing(25, (uint64_t{block.num_frames} * 1'000'000u) / 48000u, 3);
+  }
+
+  uint32_t activeClipCount() const noexcept override {
+    return 3;
+  }
+
+  uint64_t frames_rendered = 0;
+  uint64_t blocks = 0;
+
+private:
+  IPerformanceMonitor& monitor_;
+};
+
+constexpr uint32_t kMonitoredMaxFrames = 512;
+
+struct MonitoredOutputStartup {
+  SyntheticUnit output;
+  std::shared_ptr<test_support::FakeCoreAudioPropertyApi> properties =
+      std::make_shared<test_support::FakeCoreAudioPropertyApi>();
+  std::unique_ptr<IPerformanceMonitor> monitor = createStandalonePerformanceMonitor();
+  HostScopeRecorder host{*monitor};
+  std::unique_ptr<CoreAudioDriver> driver; // Destroyed before the host and monitor it borrows.
+  alignas(AudioBufferList) std::array<
+      std::byte, sizeof(AudioBufferList) + (kRenderLanes - 1) * sizeof(AudioBuffer)> storage{};
+  std::array<std::array<float, kMonitoredMaxFrames>, kRenderLanes> lanes{};
+
+  SessionGraphError start(uint32_t physical_rate, uint32_t host_block_frames) {
+    g_clock_reads.store(0);
+    g_callback_duration_ns.store(1'000'000); // 1 ms per device callback
+    driver = std::make_unique<CoreAudioDriver>(
+        std::make_shared<OutputOnlyRouteQuery>(7201, 2, static_cast<double>(physical_rate)),
+        properties);
+    properties->setAlive(7201, 1);
+    properties->setRate(7201, physical_rate);
+    properties->setBuffer(7201, kMonitoredMaxFrames);
+    properties->setDeviceUID(7201, "synthetic.output");
+    properties->setLatency(7201, kAudioObjectPropertyScopeOutput, 0);
+    properties->setSafetyOffset(7201, kAudioObjectPropertyScopeOutput, 0);
+    properties->setStreams(7201, kAudioObjectPropertyScopeOutput, {7301});
+    properties->setStreamLatency(7301, 0);
+    detail::CoreAudioDriverControlTestHooks hooks;
+    hooks.stopUnit = &SyntheticUnit::stop;
+    hooks.uninitializeUnit = &SyntheticUnit::uninitialize;
+    hooks.disposeUnit = &SyntheticUnit::dispose;
+    hooks.getUnitProperty = &SyntheticUnit::getProperty;
+    const auto prepared = CoreAudioDriverTestAccess::prepareMonitoredOutput(
+        *driver, output.handle(), hooks, &SyntheticUnit::start, physical_rate, kMonitoredMaxFrames,
+        host_block_frames, &scriptedCallbackClock);
+    if (prepared != SessionGraphError::OK) {
+      return prepared;
+    }
+    driver->setPerformanceMonitor(monitor.get());
+    return driver->start(&host);
+  }
+
+  // One device callback of `device_frames` at the device rate.
+  void render(uint32_t device_frames) {
+    auto* buffers = reinterpret_cast<AudioBufferList*>(storage.data());
+    buffers->mNumberBuffers = kRenderLanes;
+    for (uint16_t lane = 0; lane < kRenderLanes; ++lane) {
+      buffers->mBuffers[lane].mNumberChannels = 1u;
+      buffers->mBuffers[lane].mDataByteSize = device_frames * sizeof(float);
+      buffers->mBuffers[lane].mData = lanes[lane].data();
+    }
+    AudioUnitRenderActionFlags action_flags = 0;
+    ASSERT_EQ(CoreAudioDriver::renderCallbackForTesting(driver.get(), &action_flags, nullptr, 0,
+                                                        device_frames, buffers),
+              noErr);
+  }
+
+  uint64_t histogramTotal() const {
+    uint64_t total = 0;
+    for (const auto& bucket : monitor->getCallbackTimingHistogram()) {
+      total += bucket.second;
+    }
+    return total;
+  }
+};
+
+TEST(CoreAudioMonitorAccountingTest, HostRecordingCountsA256FrameCallbackOnce) {
+  MonitoredOutputStartup fixture;
+  ASSERT_EQ(fixture.start(48000, 256), SessionGraphError::OK);
+
+  ASSERT_NO_FATAL_FAILURE(fixture.render(256));
+
+  const auto metrics = fixture.monitor->getMetrics();
+  EXPECT_EQ(fixture.host.blocks, 1u);
+  EXPECT_EQ(metrics.totalSamplesProcessed, 256u);
+  EXPECT_EQ(fixture.histogramTotal(), 1u);
+  EXPECT_NEAR(metrics.latencyMs, 256.0f / 48.0f, 0.00001f);
+  // Driver CPU: 1 ms of a 5333 us callback, smoothed once from zero.
+  EXPECT_NEAR(metrics.cpuUsagePercent, 0.1f * (1000.0f / 5333.0f) * 100.0f, 0.0001f);
+  EXPECT_EQ(metrics.activeClipCount, 3u);
+  EXPECT_EQ(metrics.hostProcessingCount, 1u);
+  EXPECT_EQ(metrics.hostProcessingTimeUs, 25u);
+  EXPECT_EQ(metrics.hostBufferTimeUs, 5333u);
+  EXPECT_EQ(fixture.driver->stop(), SessionGraphError::OK);
+}
+
+TEST(CoreAudioMonitorAccountingTest, UnequalCallbacksAndAnIsolatedSpikeTotalFramesRendered) {
+  MonitoredOutputStartup fixture;
+  ASSERT_EQ(fixture.start(48000, 128), SessionGraphError::OK);
+
+  // 480 renders as 128 + 128 + 128 + 96; the 200-frame callback is the spike.
+  const std::array<uint32_t, 5> device_frames = {480, 96, 200, 512, 256};
+  uint64_t delivered = 0;
+  for (size_t index = 0; index < device_frames.size(); ++index) {
+    g_callback_duration_ns.store(index == 2 ? 40'000'000u : 1'000'000u);
+    ASSERT_NO_FATAL_FAILURE(fixture.render(device_frames[index]));
+    delivered += device_frames[index];
+  }
+
+  const auto metrics = fixture.monitor->getMetrics();
+  EXPECT_EQ(fixture.host.frames_rendered, delivered);
+  EXPECT_EQ(metrics.totalSamplesProcessed, delivered);
+  EXPECT_EQ(fixture.histogramTotal(), device_frames.size());
+  EXPECT_EQ(fixture.monitor->getCallbackTimingHistogram()[6].second, 1u);
+  EXPECT_GT(fixture.monitor->getPeakCpuUsage(), 100.0f);
+  EXPECT_NEAR(metrics.latencyMs, 256.0f / 48.0f, 0.00001f);
+  EXPECT_EQ(metrics.hostProcessingCount, 4u + 1u + 2u + 4u + 2u);
+  EXPECT_EQ(metrics.hostProcessingCount, fixture.host.blocks);
+  EXPECT_EQ(metrics.hostDeadlineMissCount, 0u);
+  EXPECT_EQ(fixture.driver->stop(), SessionGraphError::OK);
+}
+
+TEST(CoreAudioMonitorAccountingTest, ConvertedOutputTotalsTheHostFramesRendered) {
+  MonitoredOutputStartup fixture;
+  ASSERT_EQ(fixture.start(44100, 128), SessionGraphError::OK);
+
+  for (int callback = 0; callback < 8; ++callback) {
+    ASSERT_NO_FATAL_FAILURE(fixture.render(callback % 2 == 0 ? 512 : 441));
+  }
+
+  const auto metrics = fixture.monitor->getMetrics();
+  // The host renders at 48 kHz for a 44.1 kHz device: the total is the frames
+  // the host rendered, each counted once, never the device frames.
+  EXPECT_GT(fixture.host.frames_rendered, 4u * 512u + 4u * 441u);
+  EXPECT_EQ(metrics.totalSamplesProcessed, fixture.host.frames_rendered);
+  EXPECT_EQ(fixture.histogramTotal(), 8u);
+  EXPECT_EQ(metrics.hostProcessingCount, fixture.host.blocks);
+  EXPECT_EQ(fixture.driver->stop(), SessionGraphError::OK);
 }
 
 } // namespace

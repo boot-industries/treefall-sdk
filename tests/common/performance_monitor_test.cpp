@@ -3,11 +3,13 @@
 #include <orpheus/performance_monitor.h>
 #include <orpheus/session_graph.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include "../support/sanitizer_guard.hpp"
 
@@ -344,4 +346,110 @@ TEST_F(PerformanceMonitorTest, LongRunningUptime) {
 
   auto metrics2 = m_monitor->getMetrics();
   EXPECT_GE(metrics2.uptimeSeconds - metrics1.uptimeSeconds, 0.1);
+}
+
+namespace {
+
+uint64_t histogramTotal(const IPerformanceMonitor& monitor) {
+  uint64_t total = 0;
+  for (const auto& bucket : monitor.getCallbackTimingHistogram()) {
+    total += bucket.second;
+  }
+  return total;
+}
+
+} // namespace
+
+TEST_F(PerformanceMonitorTest, HostRecordingLeavesOneDeviceCallbackCountedOnce) {
+  // One 256-frame device callback rendered as one 256-frame host block: the
+  // host times its block, the driver records the callback.
+  m_monitor->recordHostProcessing(1600, 5333, 4);
+  m_monitor->recordAudioCallback(2000, 5333, 4, 48000, 256);
+
+  const auto metrics = m_monitor->getMetrics();
+  EXPECT_EQ(metrics.totalSamplesProcessed, 256u);
+  EXPECT_EQ(histogramTotal(*m_monitor), 1u);
+  EXPECT_NEAR(metrics.latencyMs, 5.333333f, 0.00001f);
+  EXPECT_NEAR(metrics.cpuUsagePercent, 0.1f * (2000.0f / 5333.0f) * 100.0f, 0.0001f);
+  EXPECT_EQ(metrics.activeClipCount, 4u);
+  EXPECT_EQ(metrics.hostProcessingCount, 1u);
+  EXPECT_EQ(metrics.hostProcessingTimeUs, 1600u);
+  EXPECT_EQ(metrics.hostBufferTimeUs, 5333u);
+  EXPECT_EQ(metrics.hostDeadlineMissCount, 0u);
+}
+
+TEST_F(PerformanceMonitorTest, HostRecordingAloneNeverChangesDriverScope) {
+  m_monitor->recordHostProcessing(9000, 1000, 3); // Far over its budget.
+  m_monitor->recordHostProcessing(500, 0, 2);     // No budget: no miss.
+
+  const auto metrics = m_monitor->getMetrics();
+  EXPECT_EQ(metrics.totalSamplesProcessed, 0u);
+  EXPECT_EQ(metrics.latencyMs, 0.0f);
+  EXPECT_EQ(metrics.cpuUsagePercent, 0.0f);
+  EXPECT_EQ(m_monitor->getPeakCpuUsage(), 0.0f);
+  EXPECT_EQ(histogramTotal(*m_monitor), 0u);
+  EXPECT_EQ(metrics.activeClipCount, 2u);
+  EXPECT_EQ(metrics.hostProcessingCount, 2u);
+  EXPECT_EQ(metrics.hostProcessingTimeUs, 9500u);
+  EXPECT_EQ(metrics.hostBufferTimeUs, 1000u);
+  EXPECT_EQ(metrics.hostDeadlineMissCount, 1u);
+}
+
+TEST_F(PerformanceMonitorTest, UnequalBlocksRateConversionAndSpikeTotalFramesRendered) {
+  struct DeviceCallback {
+    uint32_t host_frames; // Frames the host rendered at the host rate
+    uint64_t duration_us;
+  };
+  // 48 kHz host rate. A 480-frame refill split at a 128-frame limit, a short
+  // final block, a 44.1 kHz device's 512-frame period converted to 557 and 558
+  // host frames, and one isolated 40 ms spike.
+  const std::vector<DeviceCallback> callbacks = {
+      {480, 3000}, {96, 400}, {557, 2000}, {558, 40000}, {256, 1000}};
+  constexpr uint32_t kHostBlockLimit = 128;
+  uint64_t rendered = 0;
+  uint64_t host_blocks = 0;
+  for (const auto& callback : callbacks) {
+    for (uint32_t offset = 0; offset < callback.host_frames; offset += kHostBlockLimit) {
+      const uint32_t block = std::min(kHostBlockLimit, callback.host_frames - offset);
+      const uint64_t block_us = (uint64_t{block} * 1'000'000) / 48000;
+      m_monitor->recordHostProcessing(block_us / 4, block_us, 1);
+      ++host_blocks;
+    }
+    const uint64_t buffer_us = (uint64_t{callback.host_frames} * 1'000'000) / 48000;
+    m_monitor->recordAudioCallback(callback.duration_us, buffer_us, 1, 48000, callback.host_frames);
+    rendered += callback.host_frames;
+  }
+
+  const auto metrics = m_monitor->getMetrics();
+  EXPECT_EQ(metrics.totalSamplesProcessed, rendered);
+  EXPECT_EQ(histogramTotal(*m_monitor), callbacks.size());
+  EXPECT_NEAR(metrics.latencyMs, 256.0f / 48.0f, 0.00001f);
+  EXPECT_EQ(metrics.hostProcessingCount, host_blocks);
+  EXPECT_EQ(metrics.hostDeadlineMissCount, 0u);
+  // The spike reaches the driver peak and the 50 ms bucket only once.
+  EXPECT_GT(m_monitor->getPeakCpuUsage(), 100.0f);
+  const auto histogram = m_monitor->getCallbackTimingHistogram();
+  EXPECT_EQ(histogram[6].second, 1u);
+}
+
+TEST_F(PerformanceMonitorTest, HostAndDriverProducersRecordConcurrently) {
+  constexpr int kCallbacks = 2000;
+  std::thread host([&] {
+    for (int i = 0; i < kCallbacks; ++i) {
+      m_monitor->recordHostProcessing(100, 2666, 1);
+      m_monitor->recordHostProcessing(100, 2666, 1);
+    }
+  });
+  for (int i = 0; i < kCallbacks; ++i) {
+    m_monitor->recordAudioCallback(300, 5333, 1, 48000, 256);
+    (void)m_monitor->getMetrics();
+  }
+  host.join();
+
+  const auto metrics = m_monitor->getMetrics();
+  EXPECT_EQ(metrics.totalSamplesProcessed, uint64_t{kCallbacks} * 256u);
+  EXPECT_EQ(histogramTotal(*m_monitor), uint64_t{kCallbacks});
+  EXPECT_EQ(metrics.hostProcessingCount, uint64_t{kCallbacks} * 2u);
+  EXPECT_EQ(metrics.hostProcessingTimeUs, uint64_t{kCallbacks} * 200u);
+  EXPECT_EQ(metrics.hostBufferTimeUs, uint64_t{kCallbacks} * 5332u);
 }
