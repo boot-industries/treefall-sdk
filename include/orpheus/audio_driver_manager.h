@@ -56,6 +56,26 @@ struct AudioEndpointCapabilities {
   uint32_t current_buffer_size = 0;
   bool is_running_somewhere = false;
 };
+
+/// Outcome of the platform's native endpoint query (CoreAudio on macOS, WASAPI
+/// on Windows).
+enum class AudioEndpointQueryStatus : uint8_t {
+  Succeeded,   ///< The native query ran; zero native endpoints is a valid answer
+  Unavailable, ///< No native endpoint query in this build, on this platform or in this manager
+  Failed,      ///< The native query failed at runtime; native endpoints may be missing
+};
+
+/// An endpoint list together with the outcome of the native query behind it.
+struct AudioEndpointEnumeration {
+  /// Exactly what enumerateEndpointCapabilities() returns: the Dummy endpoint
+  /// first, then the native endpoints the query delivered, then optional
+  /// vendor backends.
+  std::vector<AudioEndpointCapabilities> endpoints;
+  /// Whether the native query ran. A Dummy-only list with Succeeded means the
+  /// system has no native endpoints; with Failed it means the query failed.
+  AudioEndpointQueryStatus native_status = AudioEndpointQueryStatus::Unavailable;
+};
+
 /// Audio device information
 struct AudioDeviceInfo {
   std::string deviceId;                       ///< Unique device identifier
@@ -199,6 +219,20 @@ public:
   /// this method retries the registration.
   virtual void setEndpointChangeCallback(std::function<void()> callback) {
     (void)callback;
+  }
+
+  /// Enumerate endpoint capabilities and report whether the native query
+  /// succeeded. Control thread only.
+  ///
+  /// `endpoints` equals what enumerateEndpointCapabilities() returns at the
+  /// same moment; `native_status` tells success with zero native endpoints
+  /// apart from a failed native query. Optional vendor backends never change
+  /// the status. The default body reports Unavailable for managers implemented
+  /// outside the SDK.
+  virtual AudioEndpointEnumeration enumerateEndpointCapabilitiesWithStatus() {
+    AudioEndpointEnumeration enumeration;
+    enumeration.endpoints = enumerateEndpointCapabilities();
+    return enumeration;
   }
 };
 

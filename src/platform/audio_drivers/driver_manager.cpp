@@ -25,6 +25,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <cwchar>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -229,20 +230,23 @@ CoTaskMemPtr<wchar_t> readDefaultRenderId(IMMDeviceEnumerator& enumerator) {
 
 #if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
 // Reads every CoreAudio device's properties once; both the device list and the capability
-// records are projected from these facts.
-std::vector<detail::CoreAudioEndpointFacts> readCoreAudioEndpointFacts() {
+// records are projected from these facts. Null when the device list itself cannot be read;
+// an empty list is a system without devices.
+std::optional<std::vector<detail::CoreAudioEndpointFacts>> readCoreAudioEndpointFacts() {
   std::vector<detail::CoreAudioEndpointFacts> endpoints;
   const AudioObjectPropertyAddress devices_address = propertyAddress(kAudioHardwarePropertyDevices);
   UInt32 devices_size = 0;
   if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &devices_address, 0, nullptr,
-                                     &devices_size) != noErr ||
-      devices_size == 0) {
+                                     &devices_size) != noErr) {
+    return std::nullopt;
+  }
+  if (devices_size == 0) {
     return endpoints;
   }
   std::vector<AudioDeviceID> device_ids(devices_size / sizeof(AudioDeviceID));
   if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &devices_address, 0, nullptr,
                                  &devices_size, device_ids.data()) != noErr) {
-    return endpoints;
+    return std::nullopt;
   }
 
   const auto read_string = [](AudioDeviceID device_id,
@@ -359,9 +363,11 @@ class AudioDriverManager : public IAudioDriverManager {
 public:
   using DriverFactory = std::function<std::unique_ptr<IAudioDriver>(const std::string&)>;
   using EndpointMonitorFactory = detail::EndpointMonitorFactory;
+  using NativeEndpointQuery = detail::NativeEndpointQuery;
 
   AudioDriverManager();
-  explicit AudioDriverManager(DriverFactory factory, EndpointMonitorFactory monitor_factory = {});
+  explicit AudioDriverManager(DriverFactory factory, EndpointMonitorFactory monitor_factory = {},
+                              NativeEndpointQuery native_endpoint_query = {});
   ~AudioDriverManager() override;
 
   std::vector<AudioDeviceInfo> enumerateDevices() override;
@@ -377,17 +383,19 @@ public:
   std::optional<AudioEndpointCapabilities>
   getEndpointCapabilities(const std::string& deviceId) override;
   void setEndpointChangeCallback(std::function<void()> callback) override;
+  AudioEndpointEnumeration enumerateEndpointCapabilitiesWithStatus() override;
 
 private:
   std::vector<AudioDeviceInfo> enumerateCoreAudioDevices();
   std::vector<AudioDeviceInfo> enumerateWindowsDevices();
-  std::vector<detail::WasapiEndpointFacts> enumerateWindowsEndpointFacts();
+  std::optional<std::vector<detail::WasapiEndpointFacts>> enumerateWindowsEndpointFacts();
   std::optional<detail::WasapiEndpointFacts>
   lookupWindowsEndpointFacts(const std::string& device_id);
-  std::vector<AudioEndpointCapabilities> enumerateCoreAudioEndpointCapabilities();
+  AudioEndpointEnumeration queryPlatformEndpoints();
   AudioDeviceInfo getDummyDeviceInfo();
   std::unique_ptr<IAudioDriver> createDriverForDevice(const std::string& deviceId);
   EndpointMonitorFactory m_endpointMonitorFactory;
+  NativeEndpointQuery m_nativeEndpointQuery;
   std::unique_ptr<detail::PlatformEndpointMonitor> m_endpointMonitor;
 
   std::unique_ptr<IAudioDriver> m_activeDriver;
@@ -405,10 +413,14 @@ AudioDriverManager::AudioDriverManager()
           [this](const std::string& deviceId) { return createDriverForDevice(deviceId); }) {}
 
 AudioDriverManager::AudioDriverManager(DriverFactory factory,
-                                       EndpointMonitorFactory monitor_factory)
+                                       EndpointMonitorFactory monitor_factory,
+                                       NativeEndpointQuery native_endpoint_query)
     : m_endpointMonitorFactory(
           monitor_factory ? std::move(monitor_factory)
                           : EndpointMonitorFactory(&detail::createPlatformEndpointMonitor)),
+      m_nativeEndpointQuery(native_endpoint_query
+                                ? std::move(native_endpoint_query)
+                                : NativeEndpointQuery([this] { return queryPlatformEndpoints(); })),
       m_driverFactory(std::move(factory)) {}
 
 AudioDriverManager::~AudioDriverManager() {
@@ -622,6 +634,10 @@ IAudioDriver* AudioDriverManager::getActiveDriver() {
 }
 
 std::vector<AudioEndpointCapabilities> AudioDriverManager::enumerateEndpointCapabilities() {
+  return enumerateEndpointCapabilitiesWithStatus().endpoints;
+}
+
+AudioEndpointEnumeration AudioDriverManager::enumerateEndpointCapabilitiesWithStatus() {
   AudioEndpointCapabilities dummy;
   dummy.device_id = "dummy";
   dummy.display_name = "Dummy Audio Driver";
@@ -637,23 +653,47 @@ std::vector<AudioEndpointCapabilities> AudioDriverManager::enumerateEndpointCapa
   dummy.nominal_sample_rate = 48000;
   dummy.current_buffer_size = 512;
 
-  std::vector<AudioEndpointCapabilities> endpoints;
-  endpoints.push_back(std::move(dummy));
-#if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
-  auto core_audio_endpoints = enumerateCoreAudioEndpointCapabilities();
-  endpoints.insert(endpoints.end(), core_audio_endpoints.begin(), core_audio_endpoints.end());
-#endif
-#if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
-  for (const auto& facts : enumerateWindowsEndpointFacts()) {
-    endpoints.push_back(detail::makeWasapiEndpointCapabilities(facts));
-  }
-#endif
+  AudioEndpointEnumeration native = m_nativeEndpointQuery();
+  AudioEndpointEnumeration enumeration;
+  enumeration.native_status = native.native_status;
+  enumeration.endpoints.reserve(1 + native.endpoints.size());
+  enumeration.endpoints.push_back(std::move(dummy));
+  std::move(native.endpoints.begin(), native.endpoints.end(),
+            std::back_inserter(enumeration.endpoints));
 #if defined(_WIN32) && defined(ORPHEUS_ENABLE_ASIO)
   for (auto& asio_endpoint : detail::asioEndpointCapabilities()) {
-    endpoints.push_back(std::move(asio_endpoint));
+    enumeration.endpoints.push_back(std::move(asio_endpoint));
   }
 #endif
-  return endpoints;
+  return enumeration;
+}
+
+AudioEndpointEnumeration AudioDriverManager::queryPlatformEndpoints() {
+  AudioEndpointEnumeration native;
+#if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
+  const auto facts = readCoreAudioEndpointFacts();
+  if (!facts) {
+    native.native_status = AudioEndpointQueryStatus::Failed;
+    return native;
+  }
+  native.native_status = AudioEndpointQueryStatus::Succeeded;
+  native.endpoints.reserve(facts->size());
+  for (const auto& endpoint : *facts) {
+    native.endpoints.push_back(detail::makeCoreAudioEndpointCapabilities(endpoint));
+  }
+#elif defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
+  const auto facts = enumerateWindowsEndpointFacts();
+  if (!facts) {
+    native.native_status = AudioEndpointQueryStatus::Failed;
+    return native;
+  }
+  native.native_status = AudioEndpointQueryStatus::Succeeded;
+  native.endpoints.reserve(facts->size());
+  for (const auto& endpoint : *facts) {
+    native.endpoints.push_back(detail::makeWasapiEndpointCapabilities(endpoint));
+  }
+#endif
+  return native;
 }
 
 std::optional<AudioEndpointCapabilities>
@@ -709,18 +749,13 @@ AudioDeviceInfo AudioDriverManager::getDummyDeviceInfo() {
 }
 
 #if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
-std::vector<AudioEndpointCapabilities>
-AudioDriverManager::enumerateCoreAudioEndpointCapabilities() {
-  std::vector<AudioEndpointCapabilities> endpoints;
-  for (const auto& facts : readCoreAudioEndpointFacts()) {
-    endpoints.push_back(detail::makeCoreAudioEndpointCapabilities(facts));
-  }
-  return endpoints;
-}
-
 std::vector<AudioDeviceInfo> AudioDriverManager::enumerateCoreAudioDevices() {
   std::vector<AudioDeviceInfo> devices;
-  for (const auto& facts : readCoreAudioEndpointFacts()) {
+  const auto endpoint_facts = readCoreAudioEndpointFacts();
+  if (!endpoint_facts) {
+    return devices;
+  }
+  for (const auto& facts : *endpoint_facts) {
     if (auto info =
             detail::makeCoreAudioDeviceInfo(detail::makeCoreAudioEndpointCapabilities(facts))) {
       devices.push_back(std::move(*info));
@@ -731,30 +766,36 @@ std::vector<AudioDeviceInfo> AudioDriverManager::enumerateCoreAudioDevices() {
 #endif
 
 #if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
-std::vector<detail::WasapiEndpointFacts> AudioDriverManager::enumerateWindowsEndpointFacts() {
-  std::vector<detail::WasapiEndpointFacts> devices;
+// Null when the active render endpoints cannot be listed; an empty list is a
+// system without them. An endpoint whose facts cannot be read is left out.
+std::optional<std::vector<detail::WasapiEndpointFacts>>
+AudioDriverManager::enumerateWindowsEndpointFacts() {
   const ScopedMtaUsage mta_usage;
   if (!mta_usage.held()) {
-    return devices;
+    return std::nullopt;
   }
   const ComPtr<IMMDeviceEnumerator> enumerator = createDeviceEnumerator();
   if (!enumerator) {
-    return devices;
+    return std::nullopt;
   }
   IMMDeviceCollection* raw_collection = nullptr;
   if (FAILED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &raw_collection)) ||
       raw_collection == nullptr) {
-    return devices;
+    return std::nullopt;
   }
   const ComPtr<IMMDeviceCollection> collection(raw_collection);
+  UINT count = 0;
+  if (FAILED(collection->GetCount(&count))) {
+    return std::nullopt;
+  }
   const CoTaskMemPtr<wchar_t> default_id = readDefaultRenderId(*enumerator);
 
-  UINT count = 0;
-  collection->GetCount(&count);
+  std::vector<detail::WasapiEndpointFacts> devices;
+  devices.reserve(count);
   for (UINT index = 0; index < count; ++index) {
     IMMDevice* raw_device = nullptr;
     if (FAILED(collection->Item(index, &raw_device)) || raw_device == nullptr) {
-      continue;
+      return std::nullopt;
     }
     const ComPtr<IMMDevice> device(raw_device);
     if (auto facts = readEndpointFacts(*device, default_id.get())) {
@@ -810,7 +851,11 @@ AudioDriverManager::lookupWindowsEndpointFacts(const std::string& device_id) {
 
 std::vector<AudioDeviceInfo> AudioDriverManager::enumerateWindowsDevices() {
   std::vector<AudioDeviceInfo> devices;
-  for (auto& facts : enumerateWindowsEndpointFacts()) {
+  auto endpoint_facts = enumerateWindowsEndpointFacts();
+  if (!endpoint_facts) {
+    return devices;
+  }
+  for (auto& facts : *endpoint_facts) {
     devices.push_back(std::move(facts.info));
   }
   return devices;
@@ -846,9 +891,9 @@ namespace detail {
 
 std::unique_ptr<IAudioDriverManager> createAudioDriverManagerForTesting(
     std::function<std::unique_ptr<IAudioDriver>(const std::string&)> factory,
-    EndpointMonitorFactory endpoint_monitor_factory) {
-  return std::make_unique<AudioDriverManager>(std::move(factory),
-                                              std::move(endpoint_monitor_factory));
+    EndpointMonitorFactory endpoint_monitor_factory, NativeEndpointQuery native_endpoint_query) {
+  return std::make_unique<AudioDriverManager>(
+      std::move(factory), std::move(endpoint_monitor_factory), std::move(native_endpoint_query));
 }
 
 } // namespace detail

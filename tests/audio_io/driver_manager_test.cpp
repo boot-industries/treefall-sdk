@@ -205,6 +205,127 @@ TEST_F(AudioDriverManagerTest, EndpointCapabilitiesExposeStableDirectionalChanne
   EXPECT_FALSE(manager->getEndpointCapabilities("missing-endpoint").has_value());
 }
 
+namespace endpoint_status {
+
+std::vector<std::string> deviceIds(const std::vector<AudioEndpointCapabilities>& endpoints) {
+  std::vector<std::string> ids;
+  for (const auto& endpoint : endpoints) {
+    ids.push_back(endpoint.device_id);
+  }
+  return ids;
+}
+
+// Endpoints that neither the Dummy driver nor an optional vendor backend supplied.
+size_t nativeCount(const std::vector<AudioEndpointCapabilities>& endpoints) {
+  return static_cast<size_t>(
+      std::count_if(endpoints.begin(), endpoints.end(), [](const AudioEndpointCapabilities& e) {
+        return e.device_id != "dummy" && e.device_id.rfind("asio:", 0) != 0;
+      }));
+}
+
+std::unique_ptr<IAudioDriverManager> managerWithNativeQuery(AudioEndpointEnumeration native) {
+  return detail::createAudioDriverManagerForTesting(
+      [](const std::string&) { return std::unique_ptr<IAudioDriver>(); }, {},
+      [native] { return native; });
+}
+
+} // namespace endpoint_status
+
+TEST(AudioDriverManagerEndpointStatusTest, FailedNativeQueryIsReportedAndDummyStaysListed) {
+  AudioEndpointEnumeration failed;
+  failed.native_status = AudioEndpointQueryStatus::Failed;
+  auto manager = endpoint_status::managerWithNativeQuery(failed);
+
+  const auto enumeration = manager->enumerateEndpointCapabilitiesWithStatus();
+  EXPECT_EQ(enumeration.native_status, AudioEndpointQueryStatus::Failed);
+  ASSERT_FALSE(enumeration.endpoints.empty());
+  EXPECT_EQ(enumeration.endpoints.front().device_id, "dummy");
+  EXPECT_EQ(endpoint_status::nativeCount(enumeration.endpoints), 0u);
+  EXPECT_EQ(endpoint_status::deviceIds(manager->enumerateEndpointCapabilities()),
+            endpoint_status::deviceIds(enumeration.endpoints));
+}
+
+TEST(AudioDriverManagerEndpointStatusTest, ZeroNativeEndpointsIsASuccessWithDummyListed) {
+  AudioEndpointEnumeration none;
+  none.native_status = AudioEndpointQueryStatus::Succeeded;
+  auto manager = endpoint_status::managerWithNativeQuery(none);
+
+  const auto enumeration = manager->enumerateEndpointCapabilitiesWithStatus();
+  EXPECT_EQ(enumeration.native_status, AudioEndpointQueryStatus::Succeeded);
+  ASSERT_FALSE(enumeration.endpoints.empty());
+  EXPECT_EQ(enumeration.endpoints.front().device_id, "dummy");
+  EXPECT_EQ(endpoint_status::nativeCount(enumeration.endpoints), 0u);
+  EXPECT_EQ(endpoint_status::deviceIds(manager->enumerateEndpointCapabilities()),
+            endpoint_status::deviceIds(enumeration.endpoints));
+}
+
+TEST(AudioDriverManagerEndpointStatusTest, NativeEndpointsFollowTheDummyEndpoint) {
+  AudioEndpointEnumeration native;
+  native.native_status = AudioEndpointQueryStatus::Succeeded;
+  native.endpoints.resize(2);
+  native.endpoints[0].device_id = "native:a";
+  native.endpoints[1].device_id = "native:b";
+  auto manager = endpoint_status::managerWithNativeQuery(native);
+
+  const auto enumeration = manager->enumerateEndpointCapabilitiesWithStatus();
+  EXPECT_EQ(enumeration.native_status, AudioEndpointQueryStatus::Succeeded);
+  ASSERT_GE(enumeration.endpoints.size(), 3u);
+  EXPECT_EQ(enumeration.endpoints[0].device_id, "dummy");
+  EXPECT_EQ(enumeration.endpoints[1].device_id, "native:a");
+  EXPECT_EQ(enumeration.endpoints[2].device_id, "native:b");
+  EXPECT_EQ(endpoint_status::deviceIds(manager->enumerateEndpointCapabilities()),
+            endpoint_status::deviceIds(enumeration.endpoints));
+  EXPECT_TRUE(manager->getEndpointCapabilities("native:b").has_value());
+}
+
+TEST_F(AudioDriverManagerTest, PlatformEnumerationWithStatusListsTheSameEndpoints) {
+  const auto enumeration = manager->enumerateEndpointCapabilitiesWithStatus();
+  ASSERT_FALSE(enumeration.endpoints.empty());
+  EXPECT_EQ(enumeration.endpoints.front().device_id, "dummy");
+  if (enumeration.native_status != AudioEndpointQueryStatus::Succeeded) {
+    EXPECT_EQ(endpoint_status::nativeCount(enumeration.endpoints), 0u);
+  }
+}
+
+// A manager implemented outside the SDK that predates the status query.
+class ListOnlyManager final : public IAudioDriverManager {
+public:
+  std::vector<AudioDeviceInfo> enumerateDevices() override {
+    return {};
+  }
+  std::optional<AudioDeviceInfo> getDeviceInfo(const std::string&) override {
+    return std::nullopt;
+  }
+  SessionGraphError setActiveDevice(const std::string&, uint32_t, uint32_t) override {
+    return SessionGraphError::NotSupported;
+  }
+  std::optional<std::string> getCurrentDevice() const override {
+    return std::nullopt;
+  }
+  uint32_t getCurrentSampleRate() const override {
+    return 0;
+  }
+  uint32_t getCurrentBufferSize() const override {
+    return 0;
+  }
+  void setDeviceChangeCallback(std::function<void()>) override {}
+  IAudioDriver* getActiveDriver() override {
+    return nullptr;
+  }
+  std::vector<AudioEndpointCapabilities> enumerateEndpointCapabilities() override {
+    AudioEndpointCapabilities endpoint;
+    endpoint.device_id = "custom";
+    return {endpoint};
+  }
+};
+
+TEST(AudioDriverManagerEndpointStatusTest, ManagerWithoutTheStatusQueryReportsUnavailable) {
+  ListOnlyManager manager;
+  const auto enumeration = manager.enumerateEndpointCapabilitiesWithStatus();
+  EXPECT_EQ(enumeration.native_status, AudioEndpointQueryStatus::Unavailable);
+  EXPECT_EQ(endpoint_status::deviceIds(enumeration.endpoints), std::vector<std::string>{"custom"});
+}
+
 /// Test: Device enumeration returns valid device info
 TEST_F(AudioDriverManagerTest, EnumerateDevices_ValidDeviceInfo) {
   auto devices = manager->enumerateDevices();

@@ -289,5 +289,21 @@ int main() {
   }
 
   auto manager = orpheus::createAudioDriverManager();
-  return manager != nullptr && routing->maxBlockFrames() >= 1 ? 0 : 1;
+  if (manager == nullptr) {
+    return 1;
+  }
+  // Whatever the native query's outcome, the list starts with Dummy, and a
+  // query that did not succeed contributes no native endpoint.
+  const orpheus::AudioEndpointEnumeration endpoints =
+      manager->enumerateEndpointCapabilitiesWithStatus();
+  size_t nonVendorEndpoints = 0;
+  for (const auto& endpoint : endpoints.endpoints) {
+    nonVendorEndpoints += endpoint.device_id.rfind("asio:", 0) == 0 ? 0 : 1;
+  }
+  if (endpoints.endpoints.empty() || endpoints.endpoints.front().device_id != "dummy" ||
+      (endpoints.native_status != orpheus::AudioEndpointQueryStatus::Succeeded &&
+       nonVendorEndpoints != 1)) {
+    return 22;
+  }
+  return routing->maxBlockFrames() >= 1 ? 0 : 1;
 }

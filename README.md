@@ -395,6 +395,11 @@ for (const auto& endpoint : manager->enumerateEndpointCapabilities()) {
 }
 ```
 
+`enumerateEndpointCapabilitiesWithStatus()` returns the same list with the
+outcome of the native query: `Succeeded` (a Dummy-only list means the system
+has no native endpoints), `Failed` (the native query failed, so native
+endpoints may be missing) or `Unavailable` (no native backend in this build).
+
 An empty `AudioOutputRouteRequest::output_device_id` follows the current
 default output. A non-empty ID is strict: unsupported, unavailable, or
 directionally incompatible IDs fail initialization rather than falling back.
