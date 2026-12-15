@@ -223,66 +223,231 @@ size_t nativeCount(const std::vector<AudioEndpointCapabilities>& endpoints) {
       }));
 }
 
-std::unique_ptr<IAudioDriverManager> managerWithNativeQuery(AudioEndpointEnumeration native) {
-  return detail::createAudioDriverManagerForTesting(
-      [](const std::string&) { return std::unique_ptr<IAudioDriver>(); }, {},
-      [native] { return native; });
+std::vector<std::string> deviceIds(const std::vector<AudioDeviceInfo>& devices) {
+  std::vector<std::string> ids;
+  for (const auto& device : devices) {
+    if (device.deviceId.rfind("asio:", 0) != 0) {
+      ids.push_back(device.deviceId);
+    }
+  }
+  return ids;
+}
+
+// Endpoint IDs without optional vendor backends.
+std::vector<std::string> listedIds(const std::vector<AudioEndpointCapabilities>& endpoints) {
+  std::vector<std::string> ids;
+  for (const auto& endpoint : endpoints) {
+    if (endpoint.device_id.rfind("asio:", 0) != 0) {
+      ids.push_back(endpoint.device_id);
+    }
+  }
+  return ids;
+}
+
+// A native device list that answers from a script: open() fails when the list
+// is unreadable, then each entry has a fixed outcome.
+template <typename Facts> class ScriptedList final : public detail::NativeEndpointList<Facts> {
+public:
+  struct Entry {
+    detail::NativeEndpointRead outcome;
+    Facts facts;
+  };
+
+  ScriptedList(bool readable, std::vector<Entry> entries)
+      : readable_(readable), entries_(std::move(entries)) {}
+
+  std::optional<uint32_t> open() override {
+    if (!readable_) {
+      return std::nullopt;
+    }
+    return static_cast<uint32_t>(entries_.size());
+  }
+
+  detail::NativeEndpointRead read(uint32_t index, Facts& facts) override {
+    const Entry& entry = entries_.at(index);
+    if (entry.outcome == detail::NativeEndpointRead::Read) {
+      facts = entry.facts;
+    }
+    return entry.outcome;
+  }
+
+private:
+  bool readable_;
+  std::vector<Entry> entries_;
+};
+
+detail::CoreAudioEndpointFacts coreAudioFacts(const std::string& uid) {
+  detail::CoreAudioEndpointFacts facts;
+  facts.device_id = uid;
+  facts.display_name = uid;
+  facts.output_channel_count = 2;
+  facts.sample_rate_ranges = {{48000.0, 48000.0}};
+  facts.buffer_size_ranges = {{512.0, 512.0}};
+  facts.nominal_sample_rate = 48000;
+  facts.current_buffer_size = 512;
+  return facts;
 }
 
 } // namespace endpoint_status
 
-TEST(AudioDriverManagerEndpointStatusTest, FailedNativeQueryIsReportedAndDummyStaysListed) {
-  AudioEndpointEnumeration failed;
-  failed.native_status = AudioEndpointQueryStatus::Failed;
-  auto manager = endpoint_status::managerWithNativeQuery(failed);
+TEST(NativeEndpointListTest, UnreadableListDeliversNothingAndIsIncomplete) {
+  endpoint_status::ScriptedList<detail::CoreAudioEndpointFacts> list(
+      false, {{detail::NativeEndpointRead::Read, endpoint_status::coreAudioFacts("a")}});
+  const auto listing = detail::readNativeEndpointList(list);
+  EXPECT_FALSE(listing.complete);
+  EXPECT_TRUE(listing.facts.empty());
+}
+
+TEST(NativeEndpointListTest, EmptyListIsComplete) {
+  endpoint_status::ScriptedList<detail::CoreAudioEndpointFacts> list(true, {});
+  const auto listing = detail::readNativeEndpointList(list);
+  EXPECT_TRUE(listing.complete);
+  EXPECT_TRUE(listing.facts.empty());
+}
+
+TEST(NativeEndpointListTest, FailedEntryKeepsTheOthersAndMakesTheListIncomplete) {
+  using detail::NativeEndpointRead;
+  endpoint_status::ScriptedList<detail::CoreAudioEndpointFacts> list(
+      true, {{NativeEndpointRead::Read, endpoint_status::coreAudioFacts("a")},
+             {NativeEndpointRead::Failed, endpoint_status::coreAudioFacts("b")},
+             {NativeEndpointRead::Unreadable, endpoint_status::coreAudioFacts("c")},
+             {NativeEndpointRead::Read, endpoint_status::coreAudioFacts("d")}});
+  const auto listing = detail::readNativeEndpointList(list);
+  EXPECT_FALSE(listing.complete);
+  ASSERT_EQ(listing.facts.size(), 2u);
+  EXPECT_EQ(listing.facts[0].device_id, "a");
+  EXPECT_EQ(listing.facts[1].device_id, "d");
+}
+
+TEST(NativeEndpointListTest, UnreadableEntryIsLeftOutAndTheListStaysComplete) {
+  using detail::NativeEndpointRead;
+  endpoint_status::ScriptedList<detail::CoreAudioEndpointFacts> list(
+      true, {{NativeEndpointRead::Unreadable, endpoint_status::coreAudioFacts("a")},
+             {NativeEndpointRead::Read, endpoint_status::coreAudioFacts("b")}});
+  const auto listing = detail::readNativeEndpointList(list);
+  EXPECT_TRUE(listing.complete);
+  ASSERT_EQ(listing.facts.size(), 1u);
+  EXPECT_EQ(listing.facts[0].device_id, "b");
+}
+
+// The manager reads the running platform's own device list through the seam,
+// so these cases exercise its status mapping and both list calls.
+#if (defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)) ||                                   \
+    (defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI))
+namespace endpoint_status {
+
+#if defined(__APPLE__)
+using PlatformFacts = detail::CoreAudioEndpointFacts;
+
+std::string platformId(const std::string& name) {
+  return name;
+}
+
+PlatformFacts platformFacts(const std::string& name) {
+  return coreAudioFacts(platformId(name));
+}
+#else
+using PlatformFacts = detail::WasapiEndpointFacts;
+
+std::string platformId(const std::string& name) {
+  return "wasapi:" + name;
+}
+
+PlatformFacts platformFacts(const std::string& name) {
+  PlatformFacts facts;
+  facts.info.deviceId = platformId(name);
+  facts.info.name = name;
+  facts.info.driverType = "WASAPI";
+  facts.info.minChannels = 2;
+  facts.info.maxChannels = 2;
+  facts.info.supportedSampleRates = {48000};
+  facts.info.supportedBufferSizes = {512};
+  facts.info.isDefaultDevice = false;
+  return facts;
+}
+#endif
+
+using PlatformEntry = ScriptedList<PlatformFacts>::Entry;
+
+std::unique_ptr<IAudioDriverManager> managerWithList(bool readable,
+                                                     std::vector<PlatformEntry> entries) {
+  detail::NativeEndpointLists lists;
+  auto make = [readable, entries] {
+    return std::make_unique<ScriptedList<PlatformFacts>>(readable, entries);
+  };
+#if defined(__APPLE__)
+  lists.core_audio = make;
+#else
+  lists.wasapi = make;
+#endif
+  return detail::createAudioDriverManagerForTesting(
+      [](const std::string&) { return std::unique_ptr<IAudioDriver>(); }, {}, std::move(lists));
+}
+
+} // namespace endpoint_status
+
+TEST(AudioDriverManagerEndpointStatusTest, UnreadableDeviceListReportsFailedWithDummyOnly) {
+  auto manager = endpoint_status::managerWithList(
+      false, {{detail::NativeEndpointRead::Read, endpoint_status::platformFacts("a")}});
 
   const auto enumeration = manager->enumerateEndpointCapabilitiesWithStatus();
   EXPECT_EQ(enumeration.native_status, AudioEndpointQueryStatus::Failed);
-  ASSERT_FALSE(enumeration.endpoints.empty());
-  EXPECT_EQ(enumeration.endpoints.front().device_id, "dummy");
-  EXPECT_EQ(endpoint_status::nativeCount(enumeration.endpoints), 0u);
-  EXPECT_EQ(endpoint_status::deviceIds(manager->enumerateEndpointCapabilities()),
-            endpoint_status::deviceIds(enumeration.endpoints));
+  EXPECT_EQ(endpoint_status::listedIds(enumeration.endpoints), std::vector<std::string>{"dummy"});
+  EXPECT_EQ(endpoint_status::listedIds(manager->enumerateEndpointCapabilities()),
+            endpoint_status::listedIds(enumeration.endpoints));
+  EXPECT_EQ(endpoint_status::deviceIds(manager->enumerateDevices()),
+            std::vector<std::string>{"dummy"});
 }
 
-TEST(AudioDriverManagerEndpointStatusTest, ZeroNativeEndpointsIsASuccessWithDummyListed) {
-  AudioEndpointEnumeration none;
-  none.native_status = AudioEndpointQueryStatus::Succeeded;
-  auto manager = endpoint_status::managerWithNativeQuery(none);
+TEST(AudioDriverManagerEndpointStatusTest, ZeroDevicesReportsSucceededWithDummyOnly) {
+  auto manager = endpoint_status::managerWithList(true, {});
 
   const auto enumeration = manager->enumerateEndpointCapabilitiesWithStatus();
   EXPECT_EQ(enumeration.native_status, AudioEndpointQueryStatus::Succeeded);
-  ASSERT_FALSE(enumeration.endpoints.empty());
-  EXPECT_EQ(enumeration.endpoints.front().device_id, "dummy");
-  EXPECT_EQ(endpoint_status::nativeCount(enumeration.endpoints), 0u);
-  EXPECT_EQ(endpoint_status::deviceIds(manager->enumerateEndpointCapabilities()),
-            endpoint_status::deviceIds(enumeration.endpoints));
+  EXPECT_EQ(endpoint_status::listedIds(enumeration.endpoints), std::vector<std::string>{"dummy"});
+  EXPECT_EQ(endpoint_status::listedIds(manager->enumerateEndpointCapabilities()),
+            endpoint_status::listedIds(enumeration.endpoints));
+  EXPECT_EQ(endpoint_status::deviceIds(manager->enumerateDevices()),
+            std::vector<std::string>{"dummy"});
 }
 
-TEST(AudioDriverManagerEndpointStatusTest, NativeEndpointsFollowTheDummyEndpoint) {
-  AudioEndpointEnumeration native;
-  native.native_status = AudioEndpointQueryStatus::Succeeded;
-  native.endpoints.resize(2);
-  native.endpoints[0].device_id = "native:a";
-  native.endpoints[1].device_id = "native:b";
-  auto manager = endpoint_status::managerWithNativeQuery(native);
+TEST(AudioDriverManagerEndpointStatusTest, OneFailedEntryKeepsTheOtherEndpointsAndReportsFailed) {
+  using detail::NativeEndpointRead;
+  auto manager = endpoint_status::managerWithList(
+      true, {{NativeEndpointRead::Read, endpoint_status::platformFacts("a")},
+             {NativeEndpointRead::Failed, endpoint_status::platformFacts("b")},
+             {NativeEndpointRead::Read, endpoint_status::platformFacts("c")}});
+  const std::vector<std::string> expected = {"dummy", endpoint_status::platformId("a"),
+                                             endpoint_status::platformId("c")};
+
+  const auto enumeration = manager->enumerateEndpointCapabilitiesWithStatus();
+  EXPECT_EQ(enumeration.native_status, AudioEndpointQueryStatus::Failed);
+  EXPECT_EQ(endpoint_status::listedIds(enumeration.endpoints), expected);
+  // The list calls keep what was read, as they did before the status existed.
+  EXPECT_EQ(endpoint_status::listedIds(manager->enumerateEndpointCapabilities()), expected);
+  EXPECT_EQ(endpoint_status::deviceIds(manager->enumerateDevices()), expected);
+}
+
+TEST(AudioDriverManagerEndpointStatusTest, UnreadableEntryIsLeftOutAndReportsSucceeded) {
+  using detail::NativeEndpointRead;
+  auto manager = endpoint_status::managerWithList(
+      true, {{NativeEndpointRead::Unreadable, endpoint_status::platformFacts("a")},
+             {NativeEndpointRead::Read, endpoint_status::platformFacts("b")}});
 
   const auto enumeration = manager->enumerateEndpointCapabilitiesWithStatus();
   EXPECT_EQ(enumeration.native_status, AudioEndpointQueryStatus::Succeeded);
-  ASSERT_GE(enumeration.endpoints.size(), 3u);
-  EXPECT_EQ(enumeration.endpoints[0].device_id, "dummy");
-  EXPECT_EQ(enumeration.endpoints[1].device_id, "native:a");
-  EXPECT_EQ(enumeration.endpoints[2].device_id, "native:b");
-  EXPECT_EQ(endpoint_status::deviceIds(manager->enumerateEndpointCapabilities()),
-            endpoint_status::deviceIds(enumeration.endpoints));
-  EXPECT_TRUE(manager->getEndpointCapabilities("native:b").has_value());
+  EXPECT_EQ(endpoint_status::listedIds(enumeration.endpoints),
+            (std::vector<std::string>{"dummy", endpoint_status::platformId("b")}));
+  EXPECT_EQ(endpoint_status::deviceIds(manager->enumerateDevices()),
+            (std::vector<std::string>{"dummy", endpoint_status::platformId("b")}));
 }
+#endif
 
 TEST_F(AudioDriverManagerTest, PlatformEnumerationWithStatusListsTheSameEndpoints) {
   const auto enumeration = manager->enumerateEndpointCapabilitiesWithStatus();
   ASSERT_FALSE(enumeration.endpoints.empty());
   EXPECT_EQ(enumeration.endpoints.front().device_id, "dummy");
-  if (enumeration.native_status != AudioEndpointQueryStatus::Succeeded) {
+  if (enumeration.native_status == AudioEndpointQueryStatus::Unavailable) {
     EXPECT_EQ(endpoint_status::nativeCount(enumeration.endpoints), 0u);
   }
 }
