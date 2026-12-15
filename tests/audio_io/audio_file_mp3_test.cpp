@@ -634,8 +634,9 @@ Bytes apeV2Footer() {
 
 Bytes lyrics3v2Tag() {
   const std::string body = "LYRICSBEGININD0000210LYR00010a la la la";
-  char size[7];
-  std::snprintf(size, sizeof(size), "%06zu", body.size());
+  // The size field is six decimal digits, zero padded.
+  std::string size = std::to_string(body.size());
+  size.insert(0, 6 - size.size(), '0');
   const std::string tag = body + size + "LYRICS200";
   return Bytes(tag.begin(), tag.end());
 }
