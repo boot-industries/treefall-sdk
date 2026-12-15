@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <future>
@@ -2085,6 +2086,8 @@ template <typename Step> std::thread::id runOnNewThread(Step&& step) {
 /// Destroys `driver` on a thread of its own and returns that thread's id. The
 /// destruction must finish without the thread doing anything else: a thread
 /// that cannot serve requests (a blocked message loop) must be able to do it.
+/// A destruction that does not return aborts the process: the thread cannot
+/// be abandoned while the driver it destroys still writes to test state.
 template <typename Driver> std::thread::id destroyOnNewThread(std::unique_ptr<Driver> driver) {
   auto destroyed = std::make_shared<std::promise<std::thread::id>>();
   std::future<std::thread::id> finished = destroyed->get_future();
@@ -2093,9 +2096,9 @@ template <typename Driver> std::thread::id destroyOnNewThread(std::unique_ptr<Dr
     destroyed->set_value(std::this_thread::get_id());
   });
   if (finished.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
-    thread.detach();
-    ADD_FAILURE() << "destroying the driver did not return";
-    return {};
+    std::fprintf(stderr, "destroying the driver did not return within 10 s\n");
+    std::fflush(stderr);
+    std::abort();
   }
   thread.join();
   return finished.get();

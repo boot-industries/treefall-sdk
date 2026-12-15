@@ -78,6 +78,8 @@ struct WASAPIResolvedFormat {
 /// its owner thread, one driver-owned thread that lives from the first
 /// initialize() to the driver's destruction. Every service the runtime
 /// acquires is therefore acquired and finally released on that one thread.
+/// Before the first initialize() the runtime holds no service, and start(),
+/// stop() and destruction of the driver run on the caller's thread.
 /// wait(), getPadding(), acquire(), release(), clockPosition(),
 /// monotonicNanoseconds(), enterRenderThread() and leaveRenderThread() run on
 /// the render thread; the const queries may run on any thread.
@@ -171,7 +173,9 @@ bool buildWASAPIRequestDescriptor(const void* mix_descriptor, size_t mix_bytes,
 /// may come from different threads, one call at a time. Each runs on a thread
 /// the driver owns, which lives from the first initialize() to destruction, so
 /// every COM service of the stream is acquired and released on that one
-/// thread whichever thread calls. No call waits on the caller's thread.
+/// thread whichever thread calls. No call waits on the caller's thread. This
+/// holds from the first initialize(): before it no service exists, and
+/// start(), stop() and destruction run on the caller's thread.
 ///
 /// Performance monitor (with ORPHEUS_ENABLE_AUDIO_CALLBACK_TIMING): one
 /// device wake is one recorded callback, carrying every frame rendered in it
