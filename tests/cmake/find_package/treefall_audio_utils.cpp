@@ -15,5 +15,9 @@ int main() {
   if (treefall::preflightAudioFileWrite(config) == treefall::SessionGraphError::InvalidParameter) {
     return 2;
   }
+  const treefall::AudioFileMetadata metadata{};
+  if (metadata.stream_truncated || metadata.undecoded_bytes != 0) {
+    return 3;
+  }
   return 0;
 }

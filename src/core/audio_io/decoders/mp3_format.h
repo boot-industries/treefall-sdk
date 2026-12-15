@@ -87,6 +87,9 @@ struct StreamLayout {
   uint64_t audio_bytes = 0;            ///< Bytes of those frames
   bool constant_bitrate = true;        ///< Every frame has the first frame's bit rate
   std::vector<uint64_t> frame_offsets; ///< frame_count + 1 entries (last = end); Read only
+  /// Bytes between the end of the last frame and audioEndOffset(): nonzero when
+  /// the scan stopped at an invalid, inconsistent or cut-short frame.
+  uint64_t undecoded_bytes = 0;
 };
 
 enum class ScanStatus : uint8_t {
@@ -99,13 +102,13 @@ enum class ScanStatus : uint8_t {
 
 /// Scans the stream's view: finds the first frame, parses a leading tag frame,
 /// then walks frame headers (no decoding) while each is valid, complete and
-/// consistent with the first. Bytes after the last such frame, trailing ID3v1,
-/// APEv2 and appended ID3v2 tags included, are ignored. `keep_offsets` stores the
-/// frame index.
+/// consistent with the first. Trailing tags (audioEndOffset()) are not audio;
+/// any other bytes after the last such frame are ignored and counted in
+/// `undecoded_bytes`. `keep_offsets` stores the frame index.
 ScanStatus scanStream(AudioFileStream& stream, bool keep_offsets, StreamLayout& layout);
 
-/// Start of the trailing tags (ID3v1, APEv2, appended ID3v2) of the view; the
-/// view's size when there are none.
+/// Start of the trailing tags (ID3v1, APEv2, Lyrics3 v1 and v2, appended ID3v2)
+/// of the view; the view's size when there are none.
 uint64_t audioEndOffset(AudioFileStream& stream) noexcept;
 
 } // namespace orpheus::audio_io::mp3

@@ -37,6 +37,16 @@ struct AudioFileMetadata {
   uint32_t leading_trim_frames = 0;  ///< Frames removed before frame 0 (encoder and decoder delay)
   uint32_t trailing_trim_frames = 0; ///< Frames removed after the last frame (encoder padding)
   bool gapless_info_present = false; ///< True when the trims come from the file, not a default
+  /// True when decoding stops before the end of the file's audio data: an MP3
+  /// whose frames stop at an invalid, inconsistent or cut-short frame with
+  /// bytes left that are not a recognised trailing tag (ID3v1, APEv2, Lyrics3,
+  /// appended ID3v2). duration_samples still counts exactly the frames the
+  /// reader returns. False for a stream that ends on its last valid frame, and
+  /// for formats that do not report it.
+  bool stream_truncated = false;
+  /// Bytes of audio data that were not decoded because of the stop above
+  /// (0 when stream_truncated is false).
+  uint64_t undecoded_bytes = 0;
 
   /// Derived: Duration in seconds
   double durationSeconds() const {

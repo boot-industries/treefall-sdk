@@ -124,7 +124,8 @@ std::string render(const std::filesystem::path& source, const std::filesystem::p
   require(probe.isOk() && probe.value.sample_rate == kRate &&
               probe.value.num_channels == kChannels &&
               probe.value.duration_samples == int64_t(kSourceFrames) &&
-              probe.value.file_hash_sha256.empty(),
+              probe.value.file_hash_sha256.empty() && !probe.value.stream_truncated &&
+              probe.value.undecoded_bytes == 0,
           "source probe mismatch");
   auto reader = orpheus::createAudioFileReader();
   auto writer = orpheus::createAudioFileWriter();

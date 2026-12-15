@@ -668,7 +668,11 @@ streaming source that shares the media worker.
 - MP3: up to 32 KiB of junk may precede the first frame; ID3v2 tags of any
   size are skipped before that count. Decoding stops at the first invalid,
   incomplete or changed frame (version, layer, rate or channels); it does not
-  resynchronise mid-stream. ID3v1, APEv2 and appended ID3v2.4 tags are ignored.
+  resynchronise mid-stream. ID3v1, APEv2, Lyrics3 and appended ID3v2.4 tags
+  are ignored. When the frames stop before the end of the audio data with other
+  bytes left, `AudioFileMetadata::stream_truncated` is set and
+  `undecoded_bytes` counts those bytes; `duration_samples` still ends on the
+  last decoded sample.
 - AIFF is read by dr_wav, which does not support AIFF ADPCM or AIFF metadata
   [1]; a 20-bit AIFF reports a bit depth of 24. Only 16, 24 and 32-bit integer
   and 32-bit float sources report a bit depth and a `codec` of `PCM_16`,

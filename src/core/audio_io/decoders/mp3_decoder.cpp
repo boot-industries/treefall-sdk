@@ -88,6 +88,8 @@ public:
     metadata.leading_trim_frames = static_cast<uint32_t>(leading);
     metadata.trailing_trim_frames = static_cast<uint32_t>(trailing);
     metadata.gapless_info_present = tag.has_lame;
+    metadata.stream_truncated = layout.undecoded_bytes != 0;
+    metadata.undecoded_bytes = layout.undecoded_bytes;
 
     if (read_mode) {
       stream_ = std::move(stream);
