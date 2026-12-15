@@ -226,97 +226,145 @@ CoTaskMemPtr<wchar_t> readDefaultRenderId(IMMDeviceEnumerator& enumerator) {
   }
   return CoTaskMemPtr<wchar_t>(id);
 }
+
+// The active render endpoint collection, read while this object holds the MTA.
+// The list fails when the MTA, the enumerator, the collection or its count is
+// unavailable; an entry the collection cannot deliver makes it incomplete; an
+// endpoint whose facts cannot be read is left out.
+class WasapiRenderEndpointList final
+    : public detail::NativeEndpointList<detail::WasapiEndpointFacts> {
+public:
+  std::optional<uint32_t> open() override {
+    if (!mta_usage_.held()) {
+      return std::nullopt;
+    }
+    enumerator_ = createDeviceEnumerator();
+    if (!enumerator_) {
+      return std::nullopt;
+    }
+    IMMDeviceCollection* raw_collection = nullptr;
+    if (FAILED(enumerator_->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &raw_collection)) ||
+        raw_collection == nullptr) {
+      return std::nullopt;
+    }
+    collection_.reset(raw_collection);
+    UINT count = 0;
+    if (FAILED(collection_->GetCount(&count))) {
+      return std::nullopt;
+    }
+    default_id_ = readDefaultRenderId(*enumerator_);
+    return static_cast<uint32_t>(count);
+  }
+
+  detail::NativeEndpointRead read(uint32_t index, detail::WasapiEndpointFacts& facts) override {
+    IMMDevice* raw_device = nullptr;
+    if (FAILED(collection_->Item(static_cast<UINT>(index), &raw_device)) || raw_device == nullptr) {
+      return detail::NativeEndpointRead::Failed;
+    }
+    const ComPtr<IMMDevice> device(raw_device);
+    auto endpoint = readEndpointFacts(*device, default_id_.get());
+    if (!endpoint) {
+      return detail::NativeEndpointRead::Unreadable;
+    }
+    facts = std::move(*endpoint);
+    return detail::NativeEndpointRead::Read;
+  }
+
+private:
+  // Released in reverse order: the COM objects before the MTA usage.
+  ScopedMtaUsage mta_usage_;
+  ComPtr<IMMDeviceEnumerator> enumerator_;
+  ComPtr<IMMDeviceCollection> collection_;
+  CoTaskMemPtr<wchar_t> default_id_;
+};
 #endif
 
 #if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
-// Reads every CoreAudio device's properties once; both the device list and the capability
-// records are projected from these facts. Null when the device list itself cannot be read;
-// an empty list is a system without devices.
-std::optional<std::vector<detail::CoreAudioEndpointFacts>> readCoreAudioEndpointFacts() {
-  std::vector<detail::CoreAudioEndpointFacts> endpoints;
-  const AudioObjectPropertyAddress devices_address = propertyAddress(kAudioHardwarePropertyDevices);
-  UInt32 devices_size = 0;
-  if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &devices_address, 0, nullptr,
-                                     &devices_size) != noErr) {
-    return std::nullopt;
+std::string readDeviceString(AudioDeviceID device_id, AudioObjectPropertySelector selector) {
+  const AudioObjectPropertyAddress address = propertyAddress(selector);
+  CFStringRef value = nullptr;
+  UInt32 size = sizeof(value);
+  if (AudioObjectGetPropertyData(device_id, &address, 0, nullptr, &size, &value) != noErr ||
+      value == nullptr) {
+    return {};
   }
-  if (devices_size == 0) {
-    return endpoints;
-  }
-  std::vector<AudioDeviceID> device_ids(devices_size / sizeof(AudioDeviceID));
-  if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &devices_address, 0, nullptr,
-                                 &devices_size, device_ids.data()) != noErr) {
-    return std::nullopt;
-  }
+  char buffer[1024] = {};
+  const Boolean converted =
+      CFStringGetCString(value, buffer, sizeof(buffer), kCFStringEncodingUTF8);
+  CFRelease(value);
+  return converted ? std::string(buffer) : std::string{};
+}
 
-  const auto read_string = [](AudioDeviceID device_id,
-                              AudioObjectPropertySelector selector) -> std::string {
-    const AudioObjectPropertyAddress address = propertyAddress(selector);
-    CFStringRef value = nullptr;
-    UInt32 size = sizeof(value);
-    if (AudioObjectGetPropertyData(device_id, &address, 0, nullptr, &size, &value) != noErr ||
-        value == nullptr) {
-      return {};
+uint32_t readDeviceUInt32(AudioDeviceID device_id, AudioObjectPropertySelector selector,
+                          AudioObjectPropertyScope scope) {
+  const AudioObjectPropertyAddress address = propertyAddress(selector, scope);
+  UInt32 value = 0;
+  UInt32 size = sizeof(value);
+  return AudioObjectGetPropertyData(device_id, &address, 0, nullptr, &size, &value) == noErr ? value
+                                                                                             : 0;
+}
+
+uint32_t readDeviceNominalRate(AudioDeviceID device_id) {
+  const AudioObjectPropertyAddress address = propertyAddress(kAudioDevicePropertyNominalSampleRate);
+  Float64 value = 0.0;
+  UInt32 size = sizeof(value);
+  if (AudioObjectGetPropertyData(device_id, &address, 0, nullptr, &size, &value) != noErr ||
+      value <= 0.0) {
+    return 0;
+  }
+  return static_cast<uint32_t>(value);
+}
+
+// The CoreAudio device list. Every device's properties are read once; both the
+// device list and the capability records are projected from these facts. The
+// list fails when the system's device list cannot be read; a device without a
+// UID (one that went away) cannot be described and is left out.
+class CoreAudioDeviceList final
+    : public detail::NativeEndpointList<detail::CoreAudioEndpointFacts> {
+public:
+  std::optional<uint32_t> open() override {
+    const AudioObjectPropertyAddress devices_address =
+        propertyAddress(kAudioHardwarePropertyDevices);
+    UInt32 devices_size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &devices_address, 0, nullptr,
+                                       &devices_size) != noErr) {
+      return std::nullopt;
     }
-    char buffer[1024] = {};
-    const Boolean converted =
-        CFStringGetCString(value, buffer, sizeof(buffer), kCFStringEncodingUTF8);
-    CFRelease(value);
-    return converted ? std::string(buffer) : std::string{};
-  };
-  CoreAudioPropertyApi property_api;
-  const auto read_channel_count = [&property_api](AudioDeviceID device_id,
-                                                  AudioObjectPropertyScope scope) -> uint32_t {
-    uint32_t channels = 0;
-    return readStreamChannelCount(property_api, device_id, scope, channels) == noErr ? channels : 0;
-  };
-  const auto read_uint32 = [](AudioDeviceID device_id, AudioObjectPropertySelector selector,
-                              AudioObjectPropertyScope scope) -> uint32_t {
-    const AudioObjectPropertyAddress address = propertyAddress(selector, scope);
-    UInt32 value = 0;
-    UInt32 size = sizeof(value);
-    return AudioObjectGetPropertyData(device_id, &address, 0, nullptr, &size, &value) == noErr
-               ? value
-               : 0;
-  };
-  const auto read_nominal_rate = [](AudioDeviceID device_id) -> uint32_t {
-    const AudioObjectPropertyAddress address =
-        propertyAddress(kAudioDevicePropertyNominalSampleRate);
-    Float64 value = 0.0;
-    UInt32 size = sizeof(value);
-    if (AudioObjectGetPropertyData(device_id, &address, 0, nullptr, &size, &value) != noErr ||
-        value <= 0.0) {
-      return 0;
+    device_ids_.assign(devices_size / sizeof(AudioDeviceID), 0);
+    if (device_ids_.empty()) {
+      return 0u;
     }
-    return static_cast<uint32_t>(value);
-  };
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &devices_address, 0, nullptr,
+                                   &devices_size, device_ids_.data()) != noErr) {
+      return std::nullopt;
+    }
 
-  AudioDeviceID default_input = 0;
-  AudioDeviceID default_output = 0;
-  const AudioObjectPropertyAddress default_input_address =
-      propertyAddress(kAudioHardwarePropertyDefaultInputDevice);
-  const AudioObjectPropertyAddress default_output_address =
-      propertyAddress(kAudioHardwarePropertyDefaultOutputDevice);
-  UInt32 default_size = sizeof(default_input);
-  AudioObjectGetPropertyData(kAudioObjectSystemObject, &default_input_address, 0, nullptr,
-                             &default_size, &default_input);
-  default_size = sizeof(default_output);
-  AudioObjectGetPropertyData(kAudioObjectSystemObject, &default_output_address, 0, nullptr,
-                             &default_size, &default_output);
+    const AudioObjectPropertyAddress default_input_address =
+        propertyAddress(kAudioHardwarePropertyDefaultInputDevice);
+    const AudioObjectPropertyAddress default_output_address =
+        propertyAddress(kAudioHardwarePropertyDefaultOutputDevice);
+    UInt32 default_size = sizeof(default_input_);
+    AudioObjectGetPropertyData(kAudioObjectSystemObject, &default_input_address, 0, nullptr,
+                               &default_size, &default_input_);
+    default_size = sizeof(default_output_);
+    AudioObjectGetPropertyData(kAudioObjectSystemObject, &default_output_address, 0, nullptr,
+                               &default_size, &default_output_);
+    return static_cast<uint32_t>(device_ids_.size());
+  }
 
-  for (const AudioDeviceID device_id : device_ids) {
-    const std::string uid = read_string(device_id, kAudioDevicePropertyDeviceUID);
+  detail::NativeEndpointRead read(uint32_t index, detail::CoreAudioEndpointFacts& facts) override {
+    const AudioDeviceID device_id = device_ids_[index];
+    const std::string uid = readDeviceString(device_id, kAudioDevicePropertyDeviceUID);
     if (uid.empty()) {
-      continue;
+      return detail::NativeEndpointRead::Unreadable;
     }
 
-    detail::CoreAudioEndpointFacts facts;
     facts.device_id = uid;
-    facts.display_name = read_string(device_id, kAudioDevicePropertyDeviceNameCFString);
-    facts.is_default_input = device_id == default_input;
-    facts.is_default_output = device_id == default_output;
-    facts.input_channel_count = read_channel_count(device_id, kAudioObjectPropertyScopeInput);
-    facts.output_channel_count = read_channel_count(device_id, kAudioObjectPropertyScopeOutput);
+    facts.display_name = readDeviceString(device_id, kAudioDevicePropertyDeviceNameCFString);
+    facts.is_default_input = device_id == default_input_;
+    facts.is_default_output = device_id == default_output_;
+    facts.input_channel_count = readChannelCount(device_id, kAudioObjectPropertyScopeInput);
+    facts.output_channel_count = readChannelCount(device_id, kAudioObjectPropertyScopeOutput);
 
     const AudioObjectPropertyAddress rates_address =
         propertyAddress(kAudioDevicePropertyAvailableNominalSampleRates);
@@ -334,7 +382,7 @@ std::optional<std::vector<detail::CoreAudioEndpointFacts>> readCoreAudioEndpoint
         }
       }
     }
-    facts.nominal_sample_rate = read_nominal_rate(device_id);
+    facts.nominal_sample_rate = readDeviceNominalRate(device_id);
 
     const AudioObjectPropertyAddress buffer_range_address =
         propertyAddress(kAudioDevicePropertyBufferFrameSizeRange);
@@ -345,16 +393,26 @@ std::optional<std::vector<detail::CoreAudioEndpointFacts>> readCoreAudioEndpoint
       facts.buffer_size_ranges.push_back(
           {static_cast<double>(buffer_range.mMinimum), static_cast<double>(buffer_range.mMaximum)});
     }
-    facts.current_buffer_size = read_uint32(device_id, kAudioDevicePropertyBufferFrameSize,
-                                            kAudioObjectPropertyScopeGlobal);
+    facts.current_buffer_size = readDeviceUInt32(device_id, kAudioDevicePropertyBufferFrameSize,
+                                                 kAudioObjectPropertyScopeGlobal);
     facts.is_running_somewhere =
-        read_uint32(device_id, kAudioDevicePropertyDeviceIsRunningSomewhere,
-                    kAudioObjectPropertyScopeGlobal) != 0;
-
-    endpoints.push_back(std::move(facts));
+        readDeviceUInt32(device_id, kAudioDevicePropertyDeviceIsRunningSomewhere,
+                         kAudioObjectPropertyScopeGlobal) != 0;
+    return detail::NativeEndpointRead::Read;
   }
-  return endpoints;
-}
+
+private:
+  uint32_t readChannelCount(AudioDeviceID device_id, AudioObjectPropertyScope scope) {
+    uint32_t channels = 0;
+    return readStreamChannelCount(property_api_, device_id, scope, channels) == noErr ? channels
+                                                                                      : 0;
+  }
+
+  CoreAudioPropertyApi property_api_;
+  std::vector<AudioDeviceID> device_ids_;
+  AudioDeviceID default_input_ = 0;
+  AudioDeviceID default_output_ = 0;
+};
 #endif
 
 } // anonymous namespace
@@ -363,11 +421,10 @@ class AudioDriverManager : public IAudioDriverManager {
 public:
   using DriverFactory = std::function<std::unique_ptr<IAudioDriver>(const std::string&)>;
   using EndpointMonitorFactory = detail::EndpointMonitorFactory;
-  using NativeEndpointQuery = detail::NativeEndpointQuery;
 
   AudioDriverManager();
   explicit AudioDriverManager(DriverFactory factory, EndpointMonitorFactory monitor_factory = {},
-                              NativeEndpointQuery native_endpoint_query = {});
+                              detail::NativeEndpointLists native_lists = {});
   ~AudioDriverManager() override;
 
   std::vector<AudioDeviceInfo> enumerateDevices() override;
@@ -388,14 +445,13 @@ public:
 private:
   std::vector<AudioDeviceInfo> enumerateCoreAudioDevices();
   std::vector<AudioDeviceInfo> enumerateWindowsDevices();
-  std::optional<std::vector<detail::WasapiEndpointFacts>> enumerateWindowsEndpointFacts();
   std::optional<detail::WasapiEndpointFacts>
   lookupWindowsEndpointFacts(const std::string& device_id);
   AudioEndpointEnumeration queryPlatformEndpoints();
   AudioDeviceInfo getDummyDeviceInfo();
   std::unique_ptr<IAudioDriver> createDriverForDevice(const std::string& deviceId);
   EndpointMonitorFactory m_endpointMonitorFactory;
-  NativeEndpointQuery m_nativeEndpointQuery;
+  detail::NativeEndpointLists m_nativeLists;
   std::unique_ptr<detail::PlatformEndpointMonitor> m_endpointMonitor;
 
   std::unique_ptr<IAudioDriver> m_activeDriver;
@@ -414,14 +470,22 @@ AudioDriverManager::AudioDriverManager()
 
 AudioDriverManager::AudioDriverManager(DriverFactory factory,
                                        EndpointMonitorFactory monitor_factory,
-                                       NativeEndpointQuery native_endpoint_query)
+                                       detail::NativeEndpointLists native_lists)
     : m_endpointMonitorFactory(
           monitor_factory ? std::move(monitor_factory)
                           : EndpointMonitorFactory(&detail::createPlatformEndpointMonitor)),
-      m_nativeEndpointQuery(native_endpoint_query
-                                ? std::move(native_endpoint_query)
-                                : NativeEndpointQuery([this] { return queryPlatformEndpoints(); })),
-      m_driverFactory(std::move(factory)) {}
+      m_nativeLists(std::move(native_lists)), m_driverFactory(std::move(factory)) {
+#if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
+  if (!m_nativeLists.core_audio) {
+    m_nativeLists.core_audio = [] { return std::make_unique<CoreAudioDeviceList>(); };
+  }
+#endif
+#if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
+  if (!m_nativeLists.wasapi) {
+    m_nativeLists.wasapi = [] { return std::make_unique<WasapiRenderEndpointList>(); };
+  }
+#endif
+}
 
 AudioDriverManager::~AudioDriverManager() {
   m_endpointMonitor.reset();
@@ -653,7 +717,7 @@ AudioEndpointEnumeration AudioDriverManager::enumerateEndpointCapabilitiesWithSt
   dummy.nominal_sample_rate = 48000;
   dummy.current_buffer_size = 512;
 
-  AudioEndpointEnumeration native = m_nativeEndpointQuery();
+  AudioEndpointEnumeration native = queryPlatformEndpoints();
   AudioEndpointEnumeration enumeration;
   enumeration.native_status = native.native_status;
   enumeration.endpoints.reserve(1 + native.endpoints.size());
@@ -671,27 +735,23 @@ AudioEndpointEnumeration AudioDriverManager::enumerateEndpointCapabilitiesWithSt
 AudioEndpointEnumeration AudioDriverManager::queryPlatformEndpoints() {
   AudioEndpointEnumeration native;
 #if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
-  const auto facts = readCoreAudioEndpointFacts();
-  if (!facts) {
-    native.native_status = AudioEndpointQueryStatus::Failed;
-    return native;
+  const auto list = m_nativeLists.core_audio();
+  const auto listing = detail::readNativeEndpointList(*list);
+  native.endpoints.reserve(listing.facts.size());
+  for (const auto& facts : listing.facts) {
+    native.endpoints.push_back(detail::makeCoreAudioEndpointCapabilities(facts));
   }
-  native.native_status = AudioEndpointQueryStatus::Succeeded;
-  native.endpoints.reserve(facts->size());
-  for (const auto& endpoint : *facts) {
-    native.endpoints.push_back(detail::makeCoreAudioEndpointCapabilities(endpoint));
-  }
+  native.native_status =
+      listing.complete ? AudioEndpointQueryStatus::Succeeded : AudioEndpointQueryStatus::Failed;
 #elif defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
-  const auto facts = enumerateWindowsEndpointFacts();
-  if (!facts) {
-    native.native_status = AudioEndpointQueryStatus::Failed;
-    return native;
+  const auto list = m_nativeLists.wasapi();
+  const auto listing = detail::readNativeEndpointList(*list);
+  native.endpoints.reserve(listing.facts.size());
+  for (const auto& facts : listing.facts) {
+    native.endpoints.push_back(detail::makeWasapiEndpointCapabilities(facts));
   }
-  native.native_status = AudioEndpointQueryStatus::Succeeded;
-  native.endpoints.reserve(facts->size());
-  for (const auto& endpoint : *facts) {
-    native.endpoints.push_back(detail::makeWasapiEndpointCapabilities(endpoint));
-  }
+  native.native_status =
+      listing.complete ? AudioEndpointQueryStatus::Succeeded : AudioEndpointQueryStatus::Failed;
 #endif
   return native;
 }
@@ -751,11 +811,8 @@ AudioDeviceInfo AudioDriverManager::getDummyDeviceInfo() {
 #if defined(__APPLE__) && defined(ORPHEUS_ENABLE_COREAUDIO)
 std::vector<AudioDeviceInfo> AudioDriverManager::enumerateCoreAudioDevices() {
   std::vector<AudioDeviceInfo> devices;
-  const auto endpoint_facts = readCoreAudioEndpointFacts();
-  if (!endpoint_facts) {
-    return devices;
-  }
-  for (const auto& facts : *endpoint_facts) {
+  const auto list = m_nativeLists.core_audio();
+  for (const auto& facts : detail::readNativeEndpointList(*list).facts) {
     if (auto info =
             detail::makeCoreAudioDeviceInfo(detail::makeCoreAudioEndpointCapabilities(facts))) {
       devices.push_back(std::move(*info));
@@ -766,45 +823,6 @@ std::vector<AudioDeviceInfo> AudioDriverManager::enumerateCoreAudioDevices() {
 #endif
 
 #if defined(_WIN32) && defined(ORPHEUS_ENABLE_WASAPI)
-// Null when the active render endpoints cannot be listed; an empty list is a
-// system without them. An endpoint whose facts cannot be read is left out.
-std::optional<std::vector<detail::WasapiEndpointFacts>>
-AudioDriverManager::enumerateWindowsEndpointFacts() {
-  const ScopedMtaUsage mta_usage;
-  if (!mta_usage.held()) {
-    return std::nullopt;
-  }
-  const ComPtr<IMMDeviceEnumerator> enumerator = createDeviceEnumerator();
-  if (!enumerator) {
-    return std::nullopt;
-  }
-  IMMDeviceCollection* raw_collection = nullptr;
-  if (FAILED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &raw_collection)) ||
-      raw_collection == nullptr) {
-    return std::nullopt;
-  }
-  const ComPtr<IMMDeviceCollection> collection(raw_collection);
-  UINT count = 0;
-  if (FAILED(collection->GetCount(&count))) {
-    return std::nullopt;
-  }
-  const CoTaskMemPtr<wchar_t> default_id = readDefaultRenderId(*enumerator);
-
-  std::vector<detail::WasapiEndpointFacts> devices;
-  devices.reserve(count);
-  for (UINT index = 0; index < count; ++index) {
-    IMMDevice* raw_device = nullptr;
-    if (FAILED(collection->Item(index, &raw_device)) || raw_device == nullptr) {
-      return std::nullopt;
-    }
-    const ComPtr<IMMDevice> device(raw_device);
-    if (auto facts = readEndpointFacts(*device, default_id.get())) {
-      devices.push_back(std::move(*facts));
-    }
-  }
-  return devices;
-}
-
 std::optional<detail::WasapiEndpointFacts>
 AudioDriverManager::lookupWindowsEndpointFacts(const std::string& device_id) {
   constexpr size_t kPrefixLength = sizeof("wasapi:") - 1;
@@ -851,11 +869,8 @@ AudioDriverManager::lookupWindowsEndpointFacts(const std::string& device_id) {
 
 std::vector<AudioDeviceInfo> AudioDriverManager::enumerateWindowsDevices() {
   std::vector<AudioDeviceInfo> devices;
-  auto endpoint_facts = enumerateWindowsEndpointFacts();
-  if (!endpoint_facts) {
-    return devices;
-  }
-  for (auto& facts : *endpoint_facts) {
+  const auto list = m_nativeLists.wasapi();
+  for (auto& facts : detail::readNativeEndpointList(*list).facts) {
     devices.push_back(std::move(facts.info));
   }
   return devices;
@@ -891,9 +906,9 @@ namespace detail {
 
 std::unique_ptr<IAudioDriverManager> createAudioDriverManagerForTesting(
     std::function<std::unique_ptr<IAudioDriver>(const std::string&)> factory,
-    EndpointMonitorFactory endpoint_monitor_factory, NativeEndpointQuery native_endpoint_query) {
+    EndpointMonitorFactory endpoint_monitor_factory, NativeEndpointLists native_lists) {
   return std::make_unique<AudioDriverManager>(
-      std::move(factory), std::move(endpoint_monitor_factory), std::move(native_endpoint_query));
+      std::move(factory), std::move(endpoint_monitor_factory), std::move(native_lists));
 }
 
 } // namespace detail
