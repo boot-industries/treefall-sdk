@@ -282,6 +282,56 @@ StreamTag parseTagFrame(const uint8_t* frame, size_t size, const FrameHeader& he
   return tag;
 }
 
+namespace {
+
+constexpr char kLyricsBegin[] = "LYRICSBEGIN";
+constexpr size_t kLyricsBeginBytes = sizeof(kLyricsBegin) - 1;
+// Lyrics3 v1 holds at most 5100 bytes of lyrics between its markers.
+constexpr size_t kLyrics3v1MaxBytes = kLyricsBeginBytes + 5100 + 9;
+
+// Bytes of a Lyrics3 tag (v2: 6-digit size then "LYRICS200"; v1: "LYRICSBEGIN"
+// ... "LYRICSEND") ending at `end`, or 0 when there is none.
+uint64_t lyrics3Bytes(AudioFileStream& stream, uint64_t end) noexcept {
+  uint8_t tail[15];
+  if (end < sizeof(tail) || stream.readAt(end - sizeof(tail), tail, sizeof(tail)) != sizeof(tail)) {
+    return 0;
+  }
+  uint8_t begin[kLyricsBeginBytes];
+  if (std::memcmp(tail + 6, "LYRICS200", 9) == 0) {
+    uint64_t size = 0;
+    for (size_t i = 0; i < 6; ++i) {
+      if (tail[i] < '0' || tail[i] > '9') {
+        return 0;
+      }
+      size = size * 10 + (tail[i] - '0');
+    }
+    const uint64_t total = size + sizeof(tail);
+    if (size < kLyricsBeginBytes || total > end ||
+        stream.readAt(end - total, begin, sizeof(begin)) != sizeof(begin) ||
+        std::memcmp(begin, kLyricsBegin, kLyricsBeginBytes) != 0) {
+      return 0;
+    }
+    return total;
+  }
+  if (std::memcmp(tail + 6, "LYRICSEND", 9) != 0) {
+    return 0;
+  }
+  uint8_t window[kLyrics3v1MaxBytes];
+  const size_t span = static_cast<size_t>(std::min<uint64_t>(end, sizeof(window)));
+  if (span < kLyricsBeginBytes + 9 || stream.readAt(end - span, window, span) != span) {
+    return 0;
+  }
+  // The last "LYRICSBEGIN" that fits before the end marker starts the tag.
+  for (size_t at = span - 9 - kLyricsBeginBytes + 1; at-- > 0;) {
+    if (std::memcmp(window + at, kLyricsBegin, kLyricsBeginBytes) == 0) {
+      return span - at;
+    }
+  }
+  return 0;
+}
+
+} // namespace
+
 uint64_t audioEndOffset(AudioFileStream& stream) noexcept {
   uint64_t end = stream.size();
   for (int pass = 0; pass < 4; ++pass) {
@@ -310,6 +360,10 @@ uint64_t audioEndOffset(AudioFileStream& stream) noexcept {
         end -= body + 20; // ID3v2.4 appended: header, body and footer
         continue;
       }
+    }
+    if (const uint64_t lyrics = lyrics3Bytes(stream, end); lyrics != 0) {
+      end -= lyrics;
+      continue;
     }
     break;
   }
@@ -379,6 +433,7 @@ ScanStatus scanStream(AudioFileStream& stream, bool keep_offsets, StreamLayout& 
   if (keep_offsets) {
     layout.frame_offsets.push_back(position);
   }
+  layout.undecoded_bytes = end - position;
   return ScanStatus::Ok;
 }
 

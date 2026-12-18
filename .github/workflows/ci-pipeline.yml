@@ -225,7 +225,7 @@ jobs:
         command_ingress_test voice_state_tsan_test callback_loss_telemetry_test
         realtime_harness_test streaming_seek_test performance_monitor_test
         performance_integration_test realtime_diagnostics_test callback_queue_stress_test
-        endpoint_monitor_core_test streaming_lossy_test
+        endpoint_monitor_core_test streaming_lossy_test wasapi_owner_thread_test
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4
         with:

@@ -121,6 +121,8 @@ private:
   friend struct CoreAudioDriverTestAccess;
   void observeControlLock(detail::CoreAudioDriverControlTestHooks::Operation) const;
   std::chrono::steady_clock::time_point primeNow() const;
+  /// Host clock in nanoseconds that times the device callback for the monitor.
+  static uint64_t hostClockNanos() noexcept;
   void waitForPrimePoll() const;
   static OSStatus renderCallback(void* inRefCon, AudioUnitRenderActionFlags* ioActionFlags,
                                  const AudioTimeStamp* inTimeStamp, UInt32 inBusNumber,
@@ -253,6 +255,8 @@ private:
   detail::RealtimeBorrowedTarget<CoreAudioDriver> output_callback_target_;
   detail::RealtimeBorrowedTarget<IAudioCallback> callback_target_;
   detail::RealtimeBorrowedTarget<IPerformanceMonitor> performance_monitor_target_;
+  /// Clock for the monitor's callback interval; tests substitute a scripted one.
+  uint64_t (*callback_clock_ns_)() noexcept {&CoreAudioDriver::hostClockNanos};
   uint64_t expected_stream_sample_{0};
   uint64_t session_frame_position_{0};
   bool stream_timeline_initialized_{false};

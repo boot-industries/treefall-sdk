@@ -25,7 +25,10 @@
 // A frame whose bit reservoir is not satisfied decodes to silence, as in a
 // sequential decode. Decoding stops at the first frame that is invalid, cut
 // short or not the first frame's version, layer, sample rate and channel
-// count; what follows is ignored.
+// count; what follows is ignored. The stream ends where it should when the
+// last frame ends at the end of the file or at its trailing tags (ID3v1,
+// APEv2, Lyrics3, appended ID3v2); otherwise `stream_truncated` is set and
+// `undecoded_bytes` counts the bytes up to those tags that were not decoded.
 //
 // Threads. `readFrames` takes no lock and does not allocate; `open`, `seekFrame`
 // and `close` may allocate.

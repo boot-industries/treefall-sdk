@@ -185,6 +185,12 @@ endif()
 orpheus_add_gtest(wasapi_format_negotiation_test
     INCLUDES ${CMAKE_SOURCE_DIR}/include)
 
+# The thread the Windows driver acquires and releases its stream services on.
+# Host-neutral, so its ordering is verified on every platform and under TSan.
+find_package(Threads REQUIRED)
+orpheus_add_gtest(wasapi_owner_thread_test
+    LIBS Threads::Threads)
+
 if(WIN32 AND ORPHEUS_ENABLE_WASAPI)
     orpheus_add_gtest(wasapi_driver_test
         SOURCES wasapi_driver_test.cpp

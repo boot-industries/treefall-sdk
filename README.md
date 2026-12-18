@@ -12,7 +12,7 @@ slug still resolves.
 Treefall provides deterministic session/transport control, sample-accurate clip
 playback, and real-time audio infrastructure.
 
-**Current version:** 0.9.7 (pre-1.0 SDK; stable C ABI 1.0). The authoritative
+**Current version:** 0.9.8 (pre-1.0 SDK; stable C ABI 1.0). The authoritative
 value is `project(orpheus VERSION ...)` in [`CMakeLists.txt`](CMakeLists.txt);
 `tools/version_contract.py` synchronizes public claims and CI rejects drift.
 
@@ -395,6 +395,11 @@ for (const auto& endpoint : manager->enumerateEndpointCapabilities()) {
 }
 ```
 
+`enumerateEndpointCapabilitiesWithStatus()` returns the same list with the
+outcome of the native query: `Succeeded` (a Dummy-only list means the system
+has no native endpoints), `Failed` (the native query failed, so native
+endpoints may be missing) or `Unavailable` (no native backend in this build).
+
 An empty `AudioOutputRouteRequest::output_device_id` follows the current
 default output. A non-empty ID is strict: unsupported, unavailable, or
 directionally incompatible IDs fail initialization rather than falling back.
@@ -668,7 +673,11 @@ streaming source that shares the media worker.
 - MP3: up to 32 KiB of junk may precede the first frame; ID3v2 tags of any
   size are skipped before that count. Decoding stops at the first invalid,
   incomplete or changed frame (version, layer, rate or channels); it does not
-  resynchronise mid-stream. ID3v1, APEv2 and appended ID3v2.4 tags are ignored.
+  resynchronise mid-stream. ID3v1, APEv2, Lyrics3 and appended ID3v2.4 tags
+  are ignored. When the frames stop before the end of the audio data with other
+  bytes left, `AudioFileMetadata::stream_truncated` is set and
+  `undecoded_bytes` counts those bytes; `duration_samples` still ends on the
+  last decoded sample.
 - AIFF is read by dr_wav, which does not support AIFF ADPCM or AIFF metadata
   [1]; a 20-bit AIFF reports a bit depth of 24. Only 16, 24 and 32-bit integer
   and 32-bit float sources report a bit depth and a `codec` of `PCM_16`,

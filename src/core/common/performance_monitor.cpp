@@ -49,6 +49,10 @@ public:
     metrics.bufferUnderrunCount = m_underrunCount.load(std::memory_order_relaxed);
     metrics.activeClipCount = m_activeClipCount.load(std::memory_order_relaxed);
     metrics.totalSamplesProcessed = m_totalSamplesProcessed.load(std::memory_order_relaxed);
+    metrics.hostProcessingCount = m_hostProcessingCount.load(std::memory_order_relaxed);
+    metrics.hostProcessingTimeUs = m_hostProcessingTimeUs.load(std::memory_order_relaxed);
+    metrics.hostBufferTimeUs = m_hostBufferTimeUs.load(std::memory_order_relaxed);
+    metrics.hostDeadlineMissCount = m_hostDeadlineMissCount.load(std::memory_order_relaxed);
 
     // Uptime reflects query observation time, not the last callback.
     auto now = std::chrono::steady_clock::now();
@@ -140,6 +144,19 @@ public:
     m_underrunCount.fetch_add(1, std::memory_order_relaxed);
   }
 
+  void recordHostProcessing(uint64_t processingDurationUs, uint64_t bufferDurationUs,
+                            uint32_t activeClips) override {
+    // Host scope only: frames, the duration estimate, the driver CPU figure,
+    // the peak and the histogram belong to the driver's recordAudioCallback().
+    m_activeClipCount.store(activeClips, std::memory_order_relaxed);
+    m_hostProcessingCount.fetch_add(1, std::memory_order_relaxed);
+    m_hostProcessingTimeUs.fetch_add(processingDurationUs, std::memory_order_relaxed);
+    m_hostBufferTimeUs.fetch_add(bufferDurationUs, std::memory_order_relaxed);
+    if (bufferDurationUs > 0 && processingDurationUs > bufferDurationUs) {
+      m_hostDeadlineMissCount.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+
 private:
   [[maybe_unused]] core::SessionGraph* m_sessionGraph;
   std::chrono::steady_clock::time_point m_startTime;
@@ -157,6 +174,12 @@ private:
 
   // Histogram (7 buckets: 0.5ms, 1ms, 2ms, 5ms, 10ms, 20ms, 50ms+)
   std::array<std::atomic<uint32_t>, 7> m_histogramCounts;
+
+  // Host scope; written only by recordHostProcessing(), possibly concurrently.
+  std::atomic<uint64_t> m_hostProcessingCount{0};
+  std::atomic<uint64_t> m_hostProcessingTimeUs{0};
+  std::atomic<uint64_t> m_hostBufferTimeUs{0};
+  std::atomic<uint64_t> m_hostDeadlineMissCount{0};
 };
 
 // Factory function implementation

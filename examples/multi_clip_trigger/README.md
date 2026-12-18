@@ -253,4 +253,4 @@ The example follows this pattern:
 
 ---
 
-**SDK Version:** 0.9.7
+**SDK Version:** 0.9.8

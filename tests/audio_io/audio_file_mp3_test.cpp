@@ -177,6 +177,8 @@ void expectProbeMatchesOpen(const std::filesystem::path& path) {
   EXPECT_EQ(probed.value.trailing_trim_frames, opened.value.trailing_trim_frames);
   EXPECT_EQ(probed.value.gapless_info_present, opened.value.gapless_info_present);
   EXPECT_EQ(probed.value.bit_rate_bps, opened.value.bit_rate_bps);
+  EXPECT_EQ(probed.value.stream_truncated, opened.value.stream_truncated);
+  EXPECT_EQ(probed.value.undecoded_bytes, opened.value.undecoded_bytes);
   EXPECT_TRUE(probed.value.file_hash_sha256.empty());
   EXPECT_EQ(opened.value.file_hash_sha256.size(), 64u);
 }
@@ -281,6 +283,8 @@ void judgeCorpusFile(const CorpusRow& row, const std::filesystem::path& path) {
   EXPECT_EQ(meta.leading_trim_frames, row.leading);
   EXPECT_EQ(meta.trailing_trim_frames, row.trailing);
   EXPECT_EQ(meta.gapless_info_present, row.gapless);
+  EXPECT_FALSE(meta.stream_truncated);
+  EXPECT_EQ(meta.undecoded_bytes, 0u);
   EXPECT_GE(meta.bit_rate_bps, row.bit_rate_min);
   EXPECT_LE(meta.bit_rate_bps, row.bit_rate_max);
   if (row.gapless) {
@@ -505,6 +509,8 @@ TEST_F(Mp3Test, StreamStopsAtTheFirstFrameOfAnotherVersionOrSampleRate) {
     ASSERT_TRUE(decodeAll(path, decoded));
     EXPECT_EQ(decoded.metadata.sample_rate, 44100u);
     EXPECT_EQ(decoded.metadata.duration_samples, static_cast<int64_t>(kKept * kFrameSamplesMpeg1));
+    EXPECT_TRUE(decoded.metadata.stream_truncated);
+    EXPECT_GT(decoded.metadata.undecoded_bytes, 0u);
     ASSERT_GE(whole.pcm.size(), decoded.pcm.size());
     EXPECT_EQ(std::memcmp(decoded.pcm.data(), whole.pcm.data(), decoded.pcm.size() * sizeof(float)),
               0);
@@ -552,6 +558,8 @@ TEST_F(Mp3Test, FileCutInsideAFrameDecodesTheCompleteFramesWithoutTheTrailingTri
   EXPECT_TRUE(cut_decoded.metadata.gapless_info_present);
   EXPECT_EQ(cut_decoded.metadata.duration_samples,
             static_cast<int64_t>(kComplete * kFrameSamplesMpeg1) - 1105);
+  EXPECT_TRUE(cut_decoded.metadata.stream_truncated);
+  EXPECT_EQ(cut_decoded.metadata.undecoded_bytes, 200u);
   expectProbeMatchesOpen(path);
 
   // The same samples as the whole file's first frames.
@@ -601,8 +609,126 @@ TEST_F(Mp3Test, TrailingTagsDoNotTurnACutFrameIntoACompleteOne) {
       expected_duration = decoded.metadata.duration_samples;
     }
     EXPECT_EQ(decoded.metadata.duration_samples, expected_duration);
+    EXPECT_TRUE(decoded.metadata.stream_truncated);
+    EXPECT_EQ(decoded.metadata.undecoded_bytes, 300u);
     expectProbeMatchesOpen(path);
   }
+}
+
+// ---- End of stream: recognised trailers versus an unexplained stop -----------------------------
+
+Bytes id3v1Tag() {
+  Bytes tag(128, 0);
+  std::memcpy(tag.data(), "TAG", 3);
+  return tag;
+}
+
+Bytes apeV2Footer() {
+  Bytes ape(32 + 64, 0);
+  std::memcpy(ape.data() + 64, "APETAGEX", 8);
+  ape[64 + 8] = 0xD0; // version 2000, little endian
+  ape[64 + 9] = 0x07;
+  ape[64 + 12] = 96; // tag size: items and footer, no header
+  return ape;
+}
+
+Bytes lyrics3v2Tag() {
+  const std::string body = "LYRICSBEGININD0000210LYR00010a la la la";
+  // The size field is six decimal digits, zero padded.
+  std::string size = std::to_string(body.size());
+  size.insert(0, 6 - size.size(), '0');
+  const std::string tag = body + size + "LYRICS200";
+  return Bytes(tag.begin(), tag.end());
+}
+
+Bytes lyrics3v1Tag() {
+  const std::string tag = "LYRICSBEGIN[00:01]la la laLYRICSEND";
+  return Bytes(tag.begin(), tag.end());
+}
+
+TEST_F(Mp3Test, RecognisedTrailersEndTheStreamWithoutTruncation) {
+  const Bytes bytes = fixtureBytes("mp3_cbr128_stereo_44100.mp3");
+  const Boundaries frames = walkFrames(bytes);
+  const Bytes audio = slice(bytes, 0, frames.end);
+  Decoded whole;
+  ASSERT_TRUE(decodeAll(fixture("mp3_cbr128_stereo_44100.mp3"), whole));
+  ASSERT_FALSE(whole.metadata.stream_truncated);
+
+  struct Variant {
+    const char* name;
+    std::vector<Bytes> tags; // in file order
+  };
+  const std::vector<Variant> variants = {
+      {"none", {}},
+      {"id3v1", {id3v1Tag()}},
+      {"apev2", {apeV2Footer()}},
+      {"lyrics3 v2 then id3v1", {lyrics3v2Tag(), id3v1Tag()}},
+      {"lyrics3 v1 then id3v1", {lyrics3v1Tag(), id3v1Tag()}},
+      {"apev2, lyrics3 v2, id3v1", {apeV2Footer(), lyrics3v2Tag(), id3v1Tag()}},
+  };
+  for (const Variant& variant : variants) {
+    SCOPED_TRACE(variant.name);
+    Bytes file = audio;
+    for (const Bytes& tag : variant.tags) {
+      append(file, tag);
+    }
+    const auto path = writeBytes(dir_, "trailers.mp3", file);
+    Decoded decoded;
+    ASSERT_TRUE(decodeAll(path, decoded));
+    EXPECT_FALSE(decoded.metadata.stream_truncated);
+    EXPECT_EQ(decoded.metadata.undecoded_bytes, 0u);
+    EXPECT_EQ(decoded.metadata.duration_samples, whole.metadata.duration_samples);
+    EXPECT_EQ(decoded.metadata.trailing_trim_frames, whole.metadata.trailing_trim_frames);
+    EXPECT_EQ(decoded.pcm, whole.pcm);
+    expectProbeMatchesOpen(path);
+  }
+}
+
+TEST_F(Mp3Test, MidFileDamageReportsTheUndecodedBytesAndEndsOnTheLastDecodedSample) {
+  const Bytes bytes = fixtureBytes("mp3_cbr128_stereo_44100.mp3");
+  const Boundaries frames = walkFrames(bytes);
+  constexpr size_t kDamaged = 12; // starts[0] is the Info frame: 11 audio frames survive
+  ASSERT_GT(frames.starts.size(), kDamaged + 4);
+  Bytes damaged = slice(bytes, 0, frames.end);
+  std::fill_n(damaged.begin() + static_cast<std::ptrdiff_t>(frames.starts[kDamaged]), 4, 0x00);
+  append(damaged, id3v1Tag());
+  const auto path = writeBytes(dir_, "damaged.mp3", damaged);
+
+  Decoded decoded;
+  ASSERT_TRUE(decodeAll(path, decoded));
+  EXPECT_TRUE(decoded.metadata.stream_truncated);
+  EXPECT_EQ(decoded.metadata.undecoded_bytes, frames.end - frames.starts[kDamaged]);
+  // The stated frame count no longer matches: no padding trim, and the
+  // duration ends on the last sample decoded before the damage.
+  EXPECT_EQ(decoded.metadata.trailing_trim_frames, 0u);
+  EXPECT_EQ(decoded.metadata.duration_samples,
+            static_cast<int64_t>((kDamaged - 1) * kFrameSamplesMpeg1) - 1105);
+  expectProbeMatchesOpen(path);
+
+  Decoded whole;
+  ASSERT_TRUE(decodeAll(fixture("mp3_cbr128_stereo_44100.mp3"), whole));
+  ASSERT_GE(whole.pcm.size(), decoded.pcm.size());
+  EXPECT_EQ(std::memcmp(decoded.pcm.data(), whole.pcm.data(), decoded.pcm.size() * sizeof(float)),
+            0);
+}
+
+TEST_F(Mp3Test, TruncatedTailBehindATrailerIsStillReported) {
+  const Bytes bytes = fixtureBytes("mp3_cbr128_stereo_44100.mp3");
+  const Boundaries frames = walkFrames(bytes);
+  const size_t last = frames.starts.back();
+  // The final frame loses its last 100 bytes, then an ID3v1 tag follows.
+  Bytes cut = slice(bytes, 0, frames.end - 100);
+  append(cut, id3v1Tag());
+  const auto path = writeBytes(dir_, "cut_tail.mp3", cut);
+
+  Decoded decoded;
+  ASSERT_TRUE(decodeAll(path, decoded));
+  EXPECT_TRUE(decoded.metadata.stream_truncated);
+  EXPECT_EQ(decoded.metadata.undecoded_bytes, frames.end - 100 - last);
+  EXPECT_EQ(decoded.metadata.trailing_trim_frames, 0u);
+  EXPECT_EQ(decoded.metadata.duration_samples,
+            static_cast<int64_t>((frames.starts.size() - 2) * kFrameSamplesMpeg1) - 1105);
+  expectProbeMatchesOpen(path);
 }
 
 TEST_F(Mp3Test, AppendedId3v24TagWithFooterIsIgnored) {

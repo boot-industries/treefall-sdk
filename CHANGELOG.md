@@ -9,6 +9,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.8] - 2026-12-15
+
+A bug-fix release for the Windows backend, callback accounting, MP3 reading
+and endpoint discovery. Rebuild all C++ consumers and every subclass of
+`IPerformanceMonitor` and `IAudioDriverManager` against matching headers and
+libraries: `PerformanceMetrics` and `AudioFileMetadata` gain appended members
+and both interfaces gain one appended virtual function with a default body.
+The C ABI is unchanged. WASAPI remains below release-supported: this release
+adds no real-device evidence (see `docs/SUPPORT_MATRIX.md`).
+
+### Added
+
+- **Host-scope processing record.**
+  `IPerformanceMonitor::recordHostProcessing(processingDurationUs,
+  bufferDurationUs, activeClips)` records a host's own processing time without
+  touching the frame total, the buffer-duration estimate, the CPU figure or
+  the histogram. `PerformanceMetrics` gains `hostProcessingCount`,
+  `hostProcessingTimeUs`, `hostBufferTimeUs` and `hostDeadlineMissCount`;
+  over a polling interval, processing time divided by buffer time is a
+  duration-weighted load.
+- **MP3 truncation report.** `AudioFileMetadata::stream_truncated` and
+  `undecoded_bytes` tell a stream that stops before the end of its audio data
+  apart from one that ends at a valid final frame or a recognised trailer
+  (ID3v1, APEv2, Lyrics3, appended ID3v2). `duration_samples` still ends on
+  the last decoded sample.
+- **Endpoint query outcome.**
+  `IAudioDriverManager::enumerateEndpointCapabilitiesWithStatus()` returns the
+  same list as `enumerateEndpointCapabilities()` together with
+  `AudioEndpointQueryStatus`: `Succeeded` (a Dummy-only list then means the
+  system has no native endpoints), `Failed` (the native query failed) or
+  `Unavailable` (no native backend in this build).
+
+### Changed
+
+- **Callback accounting rule.** `recordAudioCallback()` is the driver's entry:
+  at most one per device callback, with the frames that callback rendered. A
+  host that records its own processing uses `recordHostProcessing()` instead.
+  A host that called `recordAudioCallback()` beside a driver that also records
+  counted every frame twice; after moving to the host-scope call,
+  `totalSamplesProcessed`, `latencyMs`, `cpuUsagePercent`, the peak and the
+  histogram describe device callbacks only, so their values change on macOS
+  and Windows.
+- **WASAPI callback timing** (built only with
+  `TREEFALL_ENABLE_AUDIO_CALLBACK_TIMING`, which now reaches the WASAPI
+  target): one device refill records one entry with all the frames it
+  rendered and the time spent rendering them, however many bounded blocks it
+  was split into.
+
+### Fixed
+
+- **WASAPI service lifetime.** Each driver instance acquires and releases its
+  endpoint, audio client, render client and clock on one thread it owns, which
+  is not the render thread and lives from the first `initialize()` to
+  destruction. `initialize()`, `start()`, `stop()` and destruction stay
+  synchronous and may come from different control threads, one after another.
+  No API change.
+- **WASAPI never opens at a third sample rate.** When the endpoint proposes a
+  format whose rate is neither the requested rate nor its mix rate,
+  `initialize()` fails with `NotSupported` instead of running the stream at
+  that rate while the host's transport runs at the requested one. A different
+  endpoint mix rate is still converted by the audio engine.
+- **WASAPI queries the active clip count only on demand:** once per recorded
+  refill, and only with a monitor attached and callback timing built in.
+- **A failed endpoint query is no longer indistinguishable from a system with
+  no output devices** (see "Endpoint query outcome").
+
 ## [0.9.7] - 2026-12-11
 
 Audio files are read and written without libsndfile, the reader gains MP3
