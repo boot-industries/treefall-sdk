@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: MIT
+# Build artifacts
+*.wav
+/build/
+/build*/
+/out/
+/dist/
+/tmp/
+
+# CMake cache
+/CMakeCache.txt
+/CMakeFiles/
+/cmake-build-*/
+
+# Generated compile database
+/compile_commands.json
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# IDE settings
+/.vscode/
+/.idea/
+/*.code-workspace
+
+# Platform-specific clutter
+.DS_Store
+Thumbs.db
+# === Treefall SDK defaults ===
+node_modules/
+**/node_modules/
+dist/
+build/
+out/
+*.log
+# Prevent accidental binary blobs in repo
+*.zip
+*.7z
+*.tar
+*.gz
+*.tgz
+*.dylib
+*.dll
+*.so
+*.node
+*.wasm
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.mp3
+*.wav
+*.pdf
+*.dmg
+*.bak
+
+# Dependency graph output
+deps-graph.svg
+
+# Orpheus binary guard
+*.node
+*.wasm
+*.dylib
+*.dll
+*.so
+*.zip
+*.7z
+*.tar
+*.gz
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.mp3
+*.wav
+
+# Code coverage
+build-coverage/
+coverage-report/
+coverage.info
+coverage_filtered.info
+*.gcov
+*.gcda
+*.gcno
+docs/api/
+
+# User backups
+~/Archives/
+*.backup
+
+# Agent harness configuration is local and never tracked. Published agent
+# instructions are AGENTS.md and .agents/, which are tracked.
+/.claude/
+/.codex/
+
+# Working records live in a private repository outside this one and are
+# reached through local symlinks under docs/ (no trailing slash: a symlink is
+# not a directory to git). Never track them here.
+/docs/orp
+/docs/ORP
+/docs/trf
+/docs/TRF
+
+# Internal working prompts; never tracked in this public repository.
+/docs/tmp/

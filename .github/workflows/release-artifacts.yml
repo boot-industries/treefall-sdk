@@ -1,0 +1,125 @@
+name: Treefall SDK Release Artifacts
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package, SBOM, and provenance (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # Hosted macOS VMs deschedule the render thread (wall time far above thread CPU
+        # time), so the perf-labelled render-deadline gate runs on an idle machine
+        # instead, as .agents/skills/verification/SKILL.md requires. Linux keeps it in
+        # the packaging run. The same descheduling breaks wall-clock p99 assertions in
+        # the realtime harness, which wall_clock_deadlines=0 turns off (thread-CPU
+        # bounds stay enforced).
+        include:
+          - os: ubuntu-24.04
+            platform: Linux-x86_64
+            ctest_args: ''
+            wall_clock_deadlines: '1'
+            platform_args: ''
+          - os: macos-latest
+            platform: Darwin-arm64
+            ctest_args: '-LE perf'
+            wall_clock_deadlines: '0'
+            # The packaged libraries declare macOS 14.0 as their minimum system.
+            platform_args: '-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0'
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4
+        with:
+          fetch-depth: 0
+
+      - name: Install build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev
+
+      - name: Install CMake
+        uses: jwlawson/actions-setup-cmake@d06b37b47cfd043ec794ffa3e40e0b6b5858a7ec  # v1
+        with:
+          cmake-version: '3.27.x'
+
+      - name: Configure release
+        run: >-
+          cmake -S . -B build-release-artifact
+          -DCMAKE_BUILD_TYPE=Release
+          -DORPHEUS_ENABLE_REALTIME=ON
+          -DORP_BUILD_ABI_DYNAMIC=ON
+          -DORP_ENABLE_ASAN=OFF
+          -DORP_ENABLE_UBSAN=OFF
+          ${{ matrix.platform_args }}
+
+      - name: Build and verify
+        env:
+          ORPHEUS_WALL_CLOCK_DEADLINES: ${{ matrix.wall_clock_deadlines }}
+        run: |
+          cmake --build build-release-artifact --parallel 4
+          ctest --test-dir build-release-artifact --output-on-failure ${{ matrix.ctest_args }}
+
+      - name: Build package
+        run: cmake --build build-release-artifact --target package --parallel 4
+
+      - name: Check package platform
+        shell: bash
+        run: ls build-release-artifact/treefall-sdk-*-${{ matrix.platform }}.zip
+
+      - name: Check the packaged minimum macOS version
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf package-check && mkdir package-check
+          unzip -q build-release-artifact/treefall-sdk-*-Darwin-arm64.zip -d package-check
+          found=0
+          while IFS= read -r -d '' library; do
+            versions=$(otool -l "$library" | grep -A3 LC_BUILD_VERSION | awk '/minos/ {print $2}' | sort -u)
+            for version in $versions; do
+              found=1
+              if [ "$(printf '%s\n14.0\n' "$version" | sort -V | tail -1)" != "14.0" ]; then
+                echo "$library declares minimum macOS $version (above 14.0)"; exit 1
+              fi
+            done
+          done < <(find package-check -type f \( -name '*.dylib' -o -name '*.a' \) -print0)
+          test "$found" = 1
+          echo "Every packaged library declares minimum macOS 14.0 or lower"
+
+      - name: Generate checksums, SBOM, and provenance
+        run: >-
+          python3 tools/generate_release_evidence.py
+          --root .
+          --output build-release-artifact/evidence
+          build-release-artifact/treefall-sdk-*.zip
+
+      - name: Qualify evidence names by platform
+        shell: bash
+        run: |
+          cd build-release-artifact/evidence
+          mv SHA256SUMS "SHA256SUMS-${{ matrix.platform }}"
+          mv treefall-sdk.spdx.json "treefall-sdk-${{ matrix.platform }}.spdx.json"
+          mv treefall-sdk.provenance.json "treefall-sdk-${{ matrix.platform }}.provenance.json"
+
+      - name: Name release evidence artifact
+        id: artifact
+        shell: bash
+        run: echo "name=treefall-sdk-release-${GITHUB_REF_NAME//\//-}-${{ matrix.platform }}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload release evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          if-no-files-found: error
+          path: |
+            build-release-artifact/treefall-sdk-*.zip
+            build-release-artifact/treefall-sdk-*.zip.sha256
+            build-release-artifact/evidence/*

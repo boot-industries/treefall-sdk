@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: MIT
+#include <orpheus/audio_file_capabilities.h>
+
+#include "audio_file_write_limits.h"
+
+#include <climits>
+#include <cstdint>
+
+namespace orpheus {
+namespace {
+constexpr AudioSampleFormat pcmFormats[] = {AudioSampleFormat::Int16, AudioSampleFormat::Int24,
+                                            AudioSampleFormat::Float32};
+constexpr AudioSampleFormat flacFormats[] = {AudioSampleFormat::Int16, AudioSampleFormat::Int24};
+constexpr AudioFileCodecCapabilities codecs[] = {
+    {AudioFileFormat::Unknown, false, {}},     {AudioFileFormat::WAV, true, pcmFormats},
+    {AudioFileFormat::AIFF, true, pcmFormats}, {AudioFileFormat::FLAC, true, flacFormats},
+    {AudioFileFormat::MP3, true, {}},          {AudioFileFormat::OGG, false, {}},
+    {AudioFileFormat::AAC, true, {}}};
+} // namespace
+
+AudioFileCapabilities getAudioFileCapabilities() noexcept {
+  return {true, codecs};
+}
+
+SessionGraphError preflightAudioFileWrite(const AudioFileWriterConfig& config) noexcept {
+  if (config.sample_rate == 0 || config.sample_rate > static_cast<uint32_t>(INT_MAX) ||
+      config.num_channels == 0) {
+    return SessionGraphError::InvalidParameter;
+  }
+  if (config.format != AudioFileFormat::WAV && config.format != AudioFileFormat::AIFF &&
+      config.format != AudioFileFormat::FLAC) {
+    return SessionGraphError::NotSupported;
+  }
+  if (config.sample_format != AudioSampleFormat::Int16 &&
+      config.sample_format != AudioSampleFormat::Int24 &&
+      !(config.sample_format == AudioSampleFormat::Float32 &&
+        config.format != AudioFileFormat::FLAC)) {
+    return SessionGraphError::InvalidParameter;
+  }
+  // Limits of the first-party writer: WAV and AIFF take up to 1024 channels at
+  // every accepted rate; FLAC is capped by its format at 8 channels and by the
+  // frame header's rate fields at 655350 Hz.
+  if (config.format == AudioFileFormat::FLAC) {
+    if (config.num_channels > kMaxFlacWriteChannels || config.sample_rate > kMaxFlacWriteSampleRate)
+      return SessionGraphError::InvalidParameter;
+  } else if (config.num_channels > kMaxWavAiffWriteChannels) {
+    return SessionGraphError::InvalidParameter;
+  }
+  return SessionGraphError::OK;
+}
+} // namespace orpheus

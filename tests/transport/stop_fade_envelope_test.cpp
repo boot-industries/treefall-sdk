@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: MIT
+//
+// Measure the stop fade-out envelope.
+//
+// The stop fade once computed a single gain scalar per buffer, so a
+// short fade (e.g. 10ms @ 512-sample buffers @ 48kHz) rendered as a 1-2 step
+// staircase — audible as bitcrush. This test plays a constant full-scale signal,
+// triggers stopClip(), captures the per-sample output during the fade, and
+// asserts the envelope is smooth: monotonically non-increasing with no long
+// constant plateaus (which a per-buffer staircase would produce).
+
+#include "../../src/core/transport/transport_controller.h"
+#include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <gtest/gtest.h>
+#include <orpheus/audio_file_reader.h>
+#include <orpheus/transport_controller.h>
+#include <string>
+#include <vector>
+
+using namespace orpheus;
+
+class StopFadeEnvelopeTest : public ::testing::Test {
+protected:
+  void SetUp() override {
+    m_transport = std::make_unique<TransportController>(
+        nullptr, TransportConfig{.sampleRate = static_cast<uint32_t>(kSampleRate)});
+    m_path = orpheus::tests::support::UniqueTempPath("stop_fade", ".wav").string();
+    // A constant near-full-scale DC source makes the output amplitude equal to the applied gain
+    // envelope, so the fade shape can be read straight off the output buffer.
+    orpheus::tests::support::WriteConstantPcm16Wav(m_path, kSampleRate, 2, 2 * kSampleRate, 30000);
+  }
+
+  void TearDown() override {
+    m_transport.reset();
+    std::error_code ec;
+    std::filesystem::remove(m_path, ec);
+  }
+
+  static constexpr uint32_t kSampleRate = 48000;
+  static constexpr size_t kBuffer = 512;
+  std::unique_ptr<TransportController> m_transport;
+  std::string m_path;
+};
+
+// Capture the fade envelope across a 10ms stop fade and assert smoothness.
+TEST_F(StopFadeEnvelopeTest, TenMillisecondStopFadeIsSmooth) {
+  ClipHandle handle = 1;
+  ASSERT_EQ(m_transport->registerClipAudio(handle, m_path.c_str()), SessionGraphError::OK);
+
+  // Configure a 10ms linear fade-out. 10ms @ 48kHz = 480 samples — spans ~1
+  // buffer, which is exactly where the old per-buffer scalar produced a
+  // staircase.
+  ASSERT_EQ(m_transport->updateClipFades(handle, 0.0, 0.010, FadeCurve::Linear, FadeCurve::Linear),
+            SessionGraphError::OK);
+
+  std::vector<float> left(kBuffer, 0.0f);
+  std::vector<float> right(kBuffer, 0.0f);
+  float* buffers[2] = {left.data(), right.data()};
+
+  // Start and render one buffer at full level to establish the steady state.
+  m_transport->startClip(handle);
+  m_transport->processAudio(buffers, 2, kBuffer);
+
+  // Reference full-scale level (the constant source * routing gain).
+  float steady = std::fabs(left[100]);
+  ASSERT_GT(steady, 0.01f) << "Expected a non-silent steady-state signal";
+
+  // Trigger stop and capture the envelope across the fade. The fade is ~480
+  // samples, so 3 buffers (1536 samples) comfortably covers it.
+  ASSERT_EQ(m_transport->stopClip(handle), SessionGraphError::OK);
+
+  std::vector<float> envelope;
+  for (int b = 0; b < 3; ++b) {
+    m_transport->processAudio(buffers, 2, kBuffer);
+    for (size_t i = 0; i < kBuffer; ++i) {
+      envelope.push_back(std::fabs(left[i]));
+    }
+  }
+
+  // 1) Monotonic non-increase (small epsilon for float noise). A per-buffer
+  //    staircase would still be monotonic, so this alone is necessary but not
+  //    sufficient — see the plateau check below.
+  for (size_t i = 1; i < envelope.size(); ++i) {
+    EXPECT_LE(envelope[i], envelope[i - 1] + 1e-4f)
+        << "Envelope rose at sample " << i << " (" << envelope[i - 1] << " -> " << envelope[i]
+        << ")";
+  }
+
+  // 2) The fade must actually reach (near) silence by the end.
+  EXPECT_LT(envelope.back(), steady * 0.02f) << "Fade did not reach silence";
+
+  // 3) No staircase: within the active fade region the gain must change nearly
+  //    every sample. A per-buffer scalar holds a constant value for 512 samples
+  //    at a time; a per-sample linear fade over 480 samples changes by ~steady/480
+  //    each step. Count the longest run of (near-)identical consecutive values
+  //    while the signal is still audible; a per-sample fade keeps this tiny.
+  size_t longestPlateau = 0;
+  size_t currentPlateau = 0;
+  const float stepEps = steady / 5000.0f; // far smaller than a real per-sample step
+  for (size_t i = 1; i < envelope.size(); ++i) {
+    if (envelope[i - 1] < steady * 0.02f) {
+      break; // reached silence — plateaus of zero are expected past the fade
+    }
+    if (std::fabs(envelope[i] - envelope[i - 1]) <= stepEps) {
+      ++currentPlateau;
+      longestPlateau = std::max(longestPlateau, currentPlateau);
+    } else {
+      currentPlateau = 0;
+    }
+  }
+
+  // A per-buffer staircase would hold constant for a full buffer (512) or at
+  // least many hundreds of samples. A per-sample fade holds for only a handful.
+  EXPECT_LT(longestPlateau, static_cast<size_t>(64))
+      << "Envelope has a long constant plateau (" << longestPlateau
+      << " samples) — indicates per-buffer staircase, not a per-sample fade";
+}
+
+// Same idea but with a longer 50ms fade — verify the per-sample envelope tracks
+// a linear ramp closely across multiple buffers.
+TEST_F(StopFadeEnvelopeTest, FiftyMillisecondStopFadeTracksLinearRamp) {
+  ClipHandle handle = 1;
+  ASSERT_EQ(m_transport->registerClipAudio(handle, m_path.c_str()), SessionGraphError::OK);
+  ASSERT_EQ(m_transport->updateClipFades(handle, 0.0, 0.050, FadeCurve::Linear, FadeCurve::Linear),
+            SessionGraphError::OK);
+
+  std::vector<float> left(kBuffer, 0.0f);
+  std::vector<float> right(kBuffer, 0.0f);
+  float* buffers[2] = {left.data(), right.data()};
+
+  m_transport->startClip(handle);
+  m_transport->processAudio(buffers, 2, kBuffer);
+  float steady = std::fabs(left[100]);
+  ASSERT_GT(steady, 0.01f);
+
+  ASSERT_EQ(m_transport->stopClip(handle), SessionGraphError::OK);
+
+  const int fadeSamples = static_cast<int>(0.050 * kSampleRate); // 2400
+  std::vector<float> envelope;
+  const int buffersNeeded = (fadeSamples / static_cast<int>(kBuffer)) + 2;
+  for (int b = 0; b < buffersNeeded; ++b) {
+    m_transport->processAudio(buffers, 2, kBuffer);
+    for (size_t i = 0; i < kBuffer; ++i)
+      envelope.push_back(std::fabs(left[i]));
+  }
+
+  // Compare the measured envelope against the ideal linear ramp at several
+  // checkpoints (25%, 50%, 75% through the fade). A per-buffer staircase would
+  // deviate substantially at these interior points.
+  for (double frac : {0.25, 0.5, 0.75}) {
+    size_t idx = static_cast<size_t>(frac * fadeSamples);
+    ASSERT_LT(idx, envelope.size());
+    float expected = steady * static_cast<float>(1.0 - frac);
+    EXPECT_NEAR(envelope[idx], expected, steady * 0.05f)
+        << "Envelope at " << (frac * 100) << "% deviates from the linear ramp";
+  }
+}
+
+// A non-looped clip with NO configured fade-out that reaches its
+// OUT point must NOT hard-cut. Before this fix, the reader was nulled at OUT and
+// the trailing OUT-buffer samples rendered at full gain, producing a click. Now
+// the default stop fade renders real audio through the boundary. We measure the
+// largest sample-to-sample DROP across the OUT transition and require it to be
+// small (a hard cut would drop from full-scale to ~0 in a single sample).
+TEST_F(StopFadeEnvelopeTest, NonLoopedOutBoundaryHasNoHardCut) {
+  ClipHandle handle = 1;
+  ASSERT_EQ(m_transport->registerClipAudio(handle, m_path.c_str()), SessionGraphError::OK);
+
+  // Trim OUT well inside the file so there is real audio to read past OUT for
+  // the fade tail. No fade configured — this is the bare hard-cut scenario.
+  const int64_t trimOut = 20000;
+  ASSERT_EQ(m_transport->updateClipTrimPoints(handle, 0, trimOut), SessionGraphError::OK);
+  ASSERT_EQ(m_transport->setClipLoopMode(handle, false), SessionGraphError::OK);
+  ASSERT_EQ(m_transport->updateClipFades(handle, 0.0, 0.0, FadeCurve::Linear, FadeCurve::Linear),
+            SessionGraphError::OK);
+
+  std::vector<float> left(kBuffer, 0.0f);
+  std::vector<float> right(kBuffer, 0.0f);
+  float* buffers[2] = {left.data(), right.data()};
+
+  m_transport->startClip(handle);
+
+  // Render across OUT (20000 samples ~= 40 buffers) plus the fade tail.
+  std::vector<float> envelope;
+  for (int b = 0; b < 45; ++b) {
+    m_transport->processAudio(buffers, 2, kBuffer);
+    for (size_t i = 0; i < kBuffer; ++i) {
+      envelope.push_back(std::fabs(left[i]));
+    }
+  }
+
+  float steady = 0.0f;
+  for (size_t i = 0; i < 200 && i < envelope.size(); ++i) {
+    steady = std::max(steady, envelope[i]);
+  }
+  ASSERT_GT(steady, 0.01f) << "Expected a non-silent steady state before OUT";
+
+  // Largest single-sample downward step anywhere in the signal.
+  float maxDrop = 0.0f;
+  for (size_t i = 1; i < envelope.size(); ++i) {
+    float drop = envelope[i - 1] - envelope[i];
+    maxDrop = std::max(maxDrop, drop);
+  }
+
+  // A hard cut drops by ~steady in one sample. The default 10ms fade (480
+  // samples) drops by ~steady/480 per sample. Require the worst step to be a
+  // small fraction of full scale — comfortably rules out a cliff.
+  EXPECT_LT(maxDrop, steady * 0.1f) << "Largest single-sample drop (" << maxDrop
+                                    << ") near OUT indicates a hard cut; steady = " << steady;
+
+  // And the clip must reach silence (fade actually completed).
+  EXPECT_LT(envelope.back(), steady * 0.02f) << "Clip did not fade to silence after OUT";
+}
+
+// A second stop command on a voice that is already fading must not start its fade again. Stop All
+// used to restart every fade in progress, so the envelope stepped back up to full gain and then
+// faded out over the whole stop fade a second time (stop, then Stop All: an audible level jump).
+TEST_F(StopFadeEnvelopeTest, StopAllDuringAStopFadeKeepsTheLevelFalling) {
+  ClipHandle handle = 1;
+  ASSERT_EQ(m_transport->registerClipAudio(handle, m_path.c_str()), SessionGraphError::OK);
+  constexpr double kFadeSeconds = 0.5;
+  const int fadeSamples = static_cast<int>(kFadeSeconds * kSampleRate); // 24000
+  ASSERT_EQ(
+      m_transport->updateClipFades(handle, 0.0, kFadeSeconds, FadeCurve::Linear, FadeCurve::Linear),
+      SessionGraphError::OK);
+
+  std::vector<float> left(kBuffer, 0.0f);
+  std::vector<float> right(kBuffer, 0.0f);
+  float* buffers[2] = {left.data(), right.data()};
+
+  m_transport->startClip(handle);
+  m_transport->processAudio(buffers, 2, kBuffer);
+  const float steady = std::fabs(left[100]);
+  ASSERT_GT(steady, 0.01f);
+
+  // The first Stop runs about a sixth of its fade (8 buffers = 4096 samples), then Stop All.
+  ASSERT_EQ(m_transport->stopClip(handle), SessionGraphError::OK);
+  std::vector<float> envelope;
+  const auto capture = [&](int buffersToRender) {
+    for (int b = 0; b < buffersToRender; ++b) {
+      m_transport->processAudio(buffers, 2, kBuffer);
+      for (size_t i = 0; i < kBuffer; ++i)
+        envelope.push_back(std::fabs(left[i]));
+    }
+  };
+  capture(8);
+  const size_t stopAllAt = envelope.size();
+  ASSERT_LT(envelope.back(), steady * 0.9f) << "the first fade should be under way";
+  ASSERT_GT(envelope.back(), steady * 0.5f) << "and not yet near its end";
+  ASSERT_EQ(m_transport->stopAllClips(), SessionGraphError::OK);
+  capture(60); // 30720 samples: past the end of the original fade
+
+  // The level only ever falls, across the Stop All as well. A restarted fade steps up to
+  // ~steady at the first sample after it.
+  for (size_t i = 1; i < envelope.size(); ++i) {
+    ASSERT_LE(envelope[i], envelope[i - 1] + steady * 1e-3f)
+        << "level rose at sample " << i << " (" << envelope[i - 1] << " -> " << envelope[i]
+        << "); Stop All was issued at sample " << stopAllAt;
+  }
+
+  // The voice is silent when its original fade ends (within a buffer), not a second fade later.
+  size_t silentAt = envelope.size();
+  for (size_t i = 0; i < envelope.size(); ++i) {
+    if (envelope[i] < steady * 0.02f) {
+      silentAt = i;
+      break;
+    }
+  }
+  EXPECT_LE(silentAt, static_cast<size_t>(fadeSamples) + kBuffer)
+      << "the fade ran longer than its configured length";
+  EXPECT_EQ(m_transport->getClipState(handle), PlaybackState::Stopped);
+}
+
+// Stop All still has to stop what is not fading yet, next to a voice that already is.
+TEST_F(StopFadeEnvelopeTest, StopAllStillStartsTheFadeOfAVoiceThatWasNotFading) {
+  const ClipHandle fading = 1;
+  const ClipHandle playing = 2;
+  for (const ClipHandle handle : {fading, playing}) {
+    ASSERT_EQ(m_transport->registerClipAudio(handle, m_path.c_str()), SessionGraphError::OK);
+    ASSERT_EQ(m_transport->updateClipFades(handle, 0.0, 0.5, FadeCurve::Linear, FadeCurve::Linear),
+              SessionGraphError::OK);
+  }
+
+  std::vector<float> left(kBuffer, 0.0f);
+  std::vector<float> right(kBuffer, 0.0f);
+  float* buffers[2] = {left.data(), right.data()};
+  const auto render = [&](int buffersToRender) {
+    for (int b = 0; b < buffersToRender; ++b)
+      m_transport->processAudio(buffers, 2, kBuffer);
+  };
+
+  ASSERT_EQ(m_transport->startClip(fading), SessionGraphError::OK);
+  ASSERT_EQ(m_transport->startClip(playing), SessionGraphError::OK);
+  render(2);
+  ASSERT_EQ(m_transport->stopClip(fading), SessionGraphError::OK);
+  render(4);
+  ASSERT_EQ(m_transport->getClipState(fading), PlaybackState::Stopping);
+  ASSERT_EQ(m_transport->getClipState(playing), PlaybackState::Playing);
+
+  ASSERT_EQ(m_transport->stopAllClips(), SessionGraphError::OK);
+  render(1);
+  EXPECT_EQ(m_transport->getClipState(playing), PlaybackState::Stopping)
+      << "Stop All must start the fade of a voice that was still playing";
+
+  render(60);
+  EXPECT_EQ(m_transport->getClipState(fading), PlaybackState::Stopped);
+  EXPECT_EQ(m_transport->getClipState(playing), PlaybackState::Stopped);
+}
+
+// Stop All pressed again while its own fade runs must not restart that fade either.
+TEST_F(StopFadeEnvelopeTest, StopAllRepeatedKeepsTheLevelFalling) {
+  ClipHandle handle = 1;
+  ASSERT_EQ(m_transport->registerClipAudio(handle, m_path.c_str()), SessionGraphError::OK);
+  ASSERT_EQ(m_transport->updateClipFades(handle, 0.0, 0.5, FadeCurve::Linear, FadeCurve::Linear),
+            SessionGraphError::OK);
+
+  std::vector<float> left(kBuffer, 0.0f);
+  std::vector<float> right(kBuffer, 0.0f);
+  float* buffers[2] = {left.data(), right.data()};
+  m_transport->startClip(handle);
+  m_transport->processAudio(buffers, 2, kBuffer);
+  const float steady = std::fabs(left[100]);
+  ASSERT_GT(steady, 0.01f);
+
+  std::vector<float> envelope;
+  const auto capture = [&](int buffersToRender) {
+    for (int b = 0; b < buffersToRender; ++b) {
+      m_transport->processAudio(buffers, 2, kBuffer);
+      for (size_t i = 0; i < kBuffer; ++i)
+        envelope.push_back(std::fabs(left[i]));
+    }
+  };
+  ASSERT_EQ(m_transport->stopAllClips(), SessionGraphError::OK);
+  capture(8);
+  ASSERT_EQ(m_transport->stopAllClips(), SessionGraphError::OK);
+  capture(8);
+  ASSERT_EQ(m_transport->stopAllClips(), SessionGraphError::OK);
+  capture(50);
+
+  for (size_t i = 1; i < envelope.size(); ++i) {
+    ASSERT_LE(envelope[i], envelope[i - 1] + steady * 1e-3f)
+        << "level rose at sample " << i << " (" << envelope[i - 1] << " -> " << envelope[i] << ")";
+  }
+  EXPECT_EQ(m_transport->getClipState(handle), PlaybackState::Stopped);
+}

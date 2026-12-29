@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: MIT
+#include <gtest/gtest.h>
+#include <orpheus/session_graph.h>
+
+#include "../../src/core/transport/transport_controller.h"
+#include "../support/recording_transport_callback.hpp"
+#include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
+#include <filesystem>
+#include <fstream>
+#include <orpheus/audio_file_reader.h>
+#include <vector>
+
+using namespace orpheus;
+
+// Test fixture for clip restart functionality
+class ClipRestartTest : public ::testing::Test {
+protected:
+  void SetUp() override {
+    m_transport = std::make_unique<TransportController>(
+        nullptr, TransportConfig{.sampleRate = static_cast<uint32_t>(48000)});
+    m_testFilePath = orpheus::tests::support::UniqueTempPath("test_clip_restart", ".wav").string();
+    createTestAudioFile();
+  }
+
+  void TearDown() override {
+    m_transport.reset();
+    if (!m_testFilePath.empty() && std::filesystem::exists(m_testFilePath)) {
+      std::filesystem::remove(m_testFilePath);
+    }
+  }
+
+  void createTestAudioFile() {
+    // 1 second of silence, 48 kHz, stereo, 16-bit PCM
+    orpheus::tests::support::WriteSilentPcm16Wav(m_testFilePath, 48000, 2, 48000);
+  }
+
+  std::unique_ptr<TransportController> m_transport;
+  std::string m_testFilePath;
+};
+
+TEST_F(ClipRestartTest, RestartNotPlayingStartsClip) {
+  auto handle = static_cast<ClipHandle>(1);
+
+  // Register clip with audio file
+  auto regResult = m_transport->registerClipAudio(handle, m_testFilePath.c_str());
+  ASSERT_EQ(regResult, SessionGraphError::OK) << "Failed to register test clip";
+
+  // Restart when not playing should just start it
+  auto result = m_transport->restartClip(handle);
+
+  // Should succeed (starts clip if not playing)
+  EXPECT_EQ(result, SessionGraphError::OK);
+
+  // Process audio to transition to Playing state
+  float* buffers[2] = {nullptr, nullptr};
+  std::vector<float> leftBuffer(512, 0.0f);
+  std::vector<float> rightBuffer(512, 0.0f);
+  buffers[0] = leftBuffer.data();
+  buffers[1] = rightBuffer.data();
+  m_transport->processAudio(buffers, 2, 512);
+
+  // Clip should now be playing
+  auto state = m_transport->getClipState(handle);
+  EXPECT_EQ(state, PlaybackState::Playing);
+}
+
+TEST_F(ClipRestartTest, RestartInvalidHandle) {
+  auto result = m_transport->restartClip(0); // Invalid handle
+
+  EXPECT_EQ(result, SessionGraphError::InvalidHandle);
+}
+
+TEST_F(ClipRestartTest, RestartUnregisteredClip) {
+  auto handle = static_cast<ClipHandle>(999);
+
+  auto result = m_transport->restartClip(handle);
+
+  EXPECT_EQ(result, SessionGraphError::ClipNotRegistered);
+}
+
+TEST_F(ClipRestartTest, RestartIsIdempotent) {
+  auto handle = static_cast<ClipHandle>(1);
+
+  // Register clip with audio file
+  auto regResult = m_transport->registerClipAudio(handle, m_testFilePath.c_str());
+  ASSERT_EQ(regResult, SessionGraphError::OK) << "Failed to register test clip";
+
+  // Start clip
+  m_transport->startClip(handle);
+
+  // Process audio to transition to Playing state
+  float* buffers[2] = {nullptr, nullptr};
+  std::vector<float> leftBuffer(512, 0.0f);
+  std::vector<float> rightBuffer(512, 0.0f);
+  buffers[0] = leftBuffer.data();
+  buffers[1] = rightBuffer.data();
+  m_transport->processAudio(buffers, 2, 512);
+
+  // Restart multiple times should not fail
+  EXPECT_EQ(m_transport->restartClip(handle), SessionGraphError::OK);
+  EXPECT_EQ(m_transport->restartClip(handle), SessionGraphError::OK);
+  EXPECT_EQ(m_transport->restartClip(handle), SessionGraphError::OK);
+
+  // Clip should still be playing
+  EXPECT_EQ(m_transport->getClipState(handle), PlaybackState::Playing);
+}
+
+// Callback test fixture
+class ClipRestartCallbackTest : public ::testing::Test {
+protected:
+  using TestCallback = orpheus::tests::support::LastEventTransportCallback;
+
+  void SetUp() override {
+    m_session = std::make_unique<core::SessionGraph>();
+    m_session->set_tempo(90.0);
+    m_transport = std::make_unique<TransportController>(
+        m_session.get(), TransportConfig{.sampleRate = static_cast<uint32_t>(48000)});
+    m_transport->processCallbacks();
+    m_callback = std::make_unique<TestCallback>();
+    m_transport->setCallback(m_callback.get());
+
+    // Create test audio file
+    m_testFilePath =
+        orpheus::tests::support::UniqueTempPath("test_clip_restart_callback", ".wav").string();
+    createTestAudioFile();
+  }
+
+  void TearDown() override {
+    m_transport->setCallback(nullptr);
+    m_callback.reset();
+    m_transport.reset();
+    if (!m_testFilePath.empty() && std::filesystem::exists(m_testFilePath)) {
+      std::filesystem::remove(m_testFilePath);
+    }
+  }
+
+  void createTestAudioFile() {
+    // 1 second of silence, 48 kHz, stereo, 16-bit PCM
+    orpheus::tests::support::WriteSilentPcm16Wav(m_testFilePath, 48000, 2, 48000);
+  }
+
+  std::unique_ptr<TransportController> m_transport;
+  std::unique_ptr<core::SessionGraph> m_session;
+  std::unique_ptr<TestCallback> m_callback;
+  std::string m_testFilePath;
+};
+
+TEST_F(ClipRestartCallbackTest, RestartCallbackFired) {
+  auto handle = static_cast<ClipHandle>(1);
+
+  // Register clip with audio file
+  auto regResult = m_transport->registerClipAudio(handle, m_testFilePath.c_str());
+  ASSERT_EQ(regResult, SessionGraphError::OK) << "Failed to register test clip";
+  ASSERT_EQ(m_transport->updateClipTrimPoints(handle, 24000, 48000), SessionGraphError::OK);
+
+  // Start clip
+  m_transport->startClip(handle);
+
+  // Process audio to trigger start callback
+  float* buffers[2] = {nullptr, nullptr};
+  std::vector<float> leftBuffer(512, 0.0f);
+  std::vector<float> rightBuffer(512, 0.0f);
+  buffers[0] = leftBuffer.data();
+  buffers[1] = rightBuffer.data();
+  m_transport->processAudio(buffers, 2, 512);
+  m_transport->processCallbacks(); // Process start callback
+
+  EXPECT_EQ(m_callback->startedHandle, handle);
+
+  // Restart clip. Restart is applied on the audio thread and the
+  // onClipRestarted callback is posted from there, so pump one render before
+  // draining callbacks.
+  m_transport->restartClip(handle);
+  m_transport->processAudio(buffers, 2, 512);
+  m_transport->processCallbacks(); // Process restart callback
+
+  EXPECT_EQ(m_callback->restartedHandle, handle);
+  EXPECT_EQ(m_callback->restartedCount, 1);
+  EXPECT_EQ(m_callback->restartedPosition.samples, 24000);
+  EXPECT_DOUBLE_EQ(m_callback->restartedPosition.seconds, 0.5);
+  EXPECT_DOUBLE_EQ(m_callback->restartedPosition.beats, 0.75);
+}
+
+TEST_F(ClipRestartCallbackTest, RestartedEventCarriesRestartPosition) {
+  auto handle = static_cast<ClipHandle>(1);
+  ASSERT_EQ(m_transport->registerClipAudio(handle, m_testFilePath.c_str()), SessionGraphError::OK);
+  ASSERT_EQ(m_transport->updateClipTrimPoints(handle, 24000, 48000), SessionGraphError::OK);
+  ASSERT_EQ(m_transport->setMaxVoicesPerClip(4), SessionGraphError::OK);
+
+  std::vector<float> leftBuffer(512, 0.0f);
+  std::vector<float> rightBuffer(512, 0.0f);
+  float* buffers[2] = {leftBuffer.data(), rightBuffer.data()};
+  // Two layered voices of one handle, at different source positions.
+  ASSERT_EQ(m_transport->startClip(handle), SessionGraphError::OK);
+  m_transport->processAudio(buffers, 2, 512);
+  ASSERT_EQ(m_transport->startClip(handle), SessionGraphError::OK);
+  m_transport->processAudio(buffers, 2, 512);
+  m_transport->processCallbacks();
+  ASSERT_EQ(m_transport->getTotalActiveVoiceCount(), 2u);
+
+  // One Restart command restarts every voice and reports the restart position
+  // once for the handle.
+  ASSERT_EQ(m_transport->restartClip(handle), SessionGraphError::OK);
+  m_transport->processAudio(buffers, 2, 512);
+  m_transport->processCallbacks();
+
+  EXPECT_EQ(m_callback->restartedCount, 1);
+  EXPECT_EQ(m_callback->restartedHandle, handle);
+  EXPECT_EQ(m_callback->restartedPosition.samples, 24000);
+  EXPECT_DOUBLE_EQ(m_callback->restartedPosition.seconds, 0.5);
+  EXPECT_DOUBLE_EQ(m_callback->restartedPosition.beats, 0.75);
+  EXPECT_EQ(m_transport->getTotalActiveVoiceCount(), 2u);
+}
+
+TEST_F(ClipRestartCallbackTest, RestartCallbackNotFiredForStart) {
+  auto handle = static_cast<ClipHandle>(1);
+
+  // Register clip with audio file
+  auto regResult = m_transport->registerClipAudio(handle, m_testFilePath.c_str());
+  ASSERT_EQ(regResult, SessionGraphError::OK) << "Failed to register test clip";
+
+  // Restart when not playing (should just start)
+  m_transport->restartClip(handle);
+
+  // Process audio to trigger start callback
+  float* buffers[2] = {nullptr, nullptr};
+  std::vector<float> leftBuffer(512, 0.0f);
+  std::vector<float> rightBuffer(512, 0.0f);
+  buffers[0] = leftBuffer.data();
+  buffers[1] = rightBuffer.data();
+  m_transport->processAudio(buffers, 2, 512);
+  m_transport->processCallbacks();
+
+  // Should fire start callback, not restart callback
+  EXPECT_EQ(m_callback->startedHandle, handle);
+  EXPECT_EQ(m_callback->restartedHandle, 0); // No restart callback
+  EXPECT_EQ(m_callback->restartedCount, 0);
+}

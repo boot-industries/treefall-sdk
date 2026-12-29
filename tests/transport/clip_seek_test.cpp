@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: MIT
+#include <gtest/gtest.h>
+#include <orpheus/session_graph.h>
+
+#include "../../src/core/transport/transport_controller.h"
+#include "../support/recording_transport_callback.hpp"
+#include "../support/unique_temp_dir.hpp"
+#include "../support/wav_write.hpp"
+#include <filesystem>
+#include <fstream>
+#include <orpheus/audio_file_reader.h>
+#include <vector>
+
+using namespace orpheus;
+
+// Test fixture for clip seek functionality
+class ClipSeekTest : public ::testing::Test {
+protected:
+  void SetUp() override {
+    m_transport = std::make_unique<TransportController>(
+        nullptr, TransportConfig{.sampleRate = static_cast<uint32_t>(48000)});
+    m_testFilePath = orpheus::tests::support::UniqueTempPath("test_clip_seek", ".wav").string();
+    createTestAudioFile();
+  }
+
+  void TearDown() override {
+    m_transport.reset();
+    if (!m_testFilePath.empty() && std::filesystem::exists(m_testFilePath)) {
+      std::filesystem::remove(m_testFilePath);
+    }
+  }
+
+  void createTestAudioFile() {
+    // 1 second of silence, 48 kHz, stereo, 16-bit PCM
+    orpheus::tests::support::WriteSilentPcm16Wav(m_testFilePath, 48000, 2, 48000);
+  }
+
+  std::unique_ptr<TransportController> m_transport;
+  std::string m_testFilePath;
+};
+
+TEST_F(ClipSeekTest, SeekToMiddleOfClip) {
+  auto handle = static_cast<ClipHandle>(1);
+
+  // Register clip with audio file
+  auto regResult = m_transport->registerClipAudio(handle, m_testFilePath.c_str());
+  ASSERT_EQ(regResult, SessionGraphError::OK) << "Failed to register test clip";
+
+  // Start clip
+  m_transport->startClip(handle);
+
+  // Process audio to start playback
+  float* buffers[2] = {nullptr, nullptr};
+  std::vector<float> leftBuffer(512, 0.0f);
+  std::vector<float> rightBuffer(512, 0.0f);
+  buffers[0] = leftBuffer.data();
+  buffers[1] = rightBuffer.data();
+  m_transport->processAudio(buffers, 2, 512);
+
+  // Verify clip is playing
+  EXPECT_EQ(m_transport->getClipState(handle), PlaybackState::Playing);
+
+  // Seek to middle of file (24000 samples = 0.5 seconds)
+  auto result = m_transport->seekClip(handle, 24000);
+  EXPECT_EQ(result, SessionGraphError::OK);
+
+  // Seek is now processed on the audio thread. Pump one render so
+  // the Seek command applies and the published snapshot reflects it.
+  m_transport->processAudio(buffers, 2, 512);
+
+  // Position should be updated (advances by the buffer we just rendered)
+  int64_t position = m_transport->getClipPosition(handle);
+  EXPECT_GE(position, 23000); // Should be close to 24000
+  EXPECT_LE(position, 25000);
+}
+
+TEST_F(ClipSeekTest, SeekToBeginning) {
+  auto handle = static_cast<ClipHandle>(1);
+
+  // Register clip
+  auto regResult = m_transport->registerClipAudio(handle, m_testFilePath.c_str());
+  ASSERT_EQ(regResult, SessionGraphError::OK);
+
+  // Start clip
+  m_transport->startClip(handle);
+
+  // Process audio buffers
+  float* buffers[2] = {nullptr, nullptr};
+  std::vector<float> leftBuffer(512, 0.0f);
+  std::vector<float> rightBuffer(512, 0.0f);
+  buffers[0] = leftBuffer.data();
+  buffers[1] = rightBuffer.data();
+
+  // Let it play for a bit
+  for (int i = 0; i < 10; ++i) {
+    m_transport->processAudio(buffers, 2, 512);
+  }
+
+  // Seek to beginning (position 0)
+  auto result = m_transport->seekClip(handle, 0);
+  EXPECT_EQ(result, SessionGraphError::OK);
+
+  // Pump one render so the Seek command applies before we query.
+  m_transport->processAudio(buffers, 2, 512);
+
+  // Position should be back near start (advances by the buffer we rendered)
+  int64_t position = m_transport->getClipPosition(handle);
+  EXPECT_LE(position, 1000); // Should be near 0
+}
+
+TEST_F(ClipSeekTest, SeekBeyondFileLength) {
+  auto handle = static_cast<ClipHandle>(1);
+
+  // Register clip
+  auto regResult = m_transport->registerClipAudio(handle, m_testFilePath.c_str());
+  ASSERT_EQ(regResult, SessionGraphError::OK);
+
+  // Start clip
+  m_transport->startClip(handle);
+
+  // Process audio
+  float* buffers[2] = {nullptr, nullptr};
+  std::vector<float> leftBuffer(512, 0.0f);
+  std::vector<float> rightBuffer(512, 0.0f);
+  buffers[0] = leftBuffer.data();
+  buffers[1] = rightBuffer.data();
+  m_transport->processAudio(buffers, 2, 512);
+
+  // Seek beyond file length (should clamp to file duration)
+  auto result = m_transport->seekClip(handle, 100000); // Beyond 48000 samples
+  EXPECT_EQ(result, SessionGraphError::OK);
+
+  // Pump one render so the clamped Seek command applies.
+  m_transport->processAudio(buffers, 2, 512);
+
+  // Position should be clamped to file length (48000 samples)
+  int64_t position = m_transport->getClipPosition(handle);
+  EXPECT_LE(position, 48000);
+}
+
+TEST_F(ClipSeekTest, SeekNegativePosition) {
+  auto handle = static_cast<ClipHandle>(1);
+
+  // Register clip
+  auto regResult = m_transport->registerClipAudio(handle, m_testFilePath.c_str());
+  ASSERT_EQ(regResult, SessionGraphError::OK);
+
+  // Start clip
+  m_transport->startClip(handle);
+
+  // Process audio
+  float* buffers[2] = {nullptr, nullptr};
+  std::vector<float> leftBuffer(512, 0.0f);
+  std::vector<float> rightBuffer(512, 0.0f);
+  buffers[0] = leftBuffer.data();
+  buffers[1] = rightBuffer.data();
+  m_transport->processAudio(buffers, 2, 512);
+
+  // Seek to negative position (should clamp to 0)
+  auto result = m_transport->seekClip(handle, -1000);
+  EXPECT_EQ(result, SessionGraphError::OK);
+
+  // Pump one render so the clamped Seek command applies.
+  m_transport->processAudio(buffers, 2, 512);
+
+  // Position should be clamped to 0 (advances by the buffer we rendered)
+  int64_t position = m_transport->getClipPosition(handle);
+  EXPECT_GE(position, 0);
+  EXPECT_LE(position, 1000);
+}
+
+TEST_F(ClipSeekTest, SeekWhenNotPlaying) {
+  auto handle = static_cast<ClipHandle>(1);
+
+  // Register clip
+  auto regResult = m_transport->registerClipAudio(handle, m_testFilePath.c_str());
+  ASSERT_EQ(regResult, SessionGraphError::OK);
+
+  // Try to seek when not playing
+  auto result = m_transport->seekClip(handle, 24000);
+
+  // Should return error (clip not playing)
+  EXPECT_EQ(result, SessionGraphError::NotReady);
+}
+
+TEST_F(ClipSeekTest, SeekInvalidHandle) {
+  auto result = m_transport->seekClip(0, 24000); // Invalid handle
+
+  EXPECT_EQ(result, SessionGraphError::InvalidHandle);
+}
+
+TEST_F(ClipSeekTest, SeekUnregisteredClip) {
+  auto handle = static_cast<ClipHandle>(999);
+
+  auto result = m_transport->seekClip(handle, 24000);
+
+  EXPECT_EQ(result, SessionGraphError::ClipNotRegistered);
+}
+
+// Callback test fixture
+class ClipSeekCallbackTest : public ::testing::Test {
+protected:
+  using TestCallback = orpheus::tests::support::LastEventTransportCallback;
+
+  void SetUp() override {
+    m_session = std::make_unique<core::SessionGraph>();
+    m_session->set_tempo(90.0);
+    m_transport = std::make_unique<TransportController>(
+        m_session.get(), TransportConfig{.sampleRate = static_cast<uint32_t>(48000)});
+    m_transport->processCallbacks();
+    m_callback = std::make_unique<TestCallback>();
+    m_transport->setCallback(m_callback.get());
+    m_testFilePath =
+        orpheus::tests::support::UniqueTempPath("test_clip_seek_callback", ".wav").string();
+    createTestAudioFile();
+  }
+
+  void TearDown() override {
+    m_transport->setCallback(nullptr);
+    m_callback.reset();
+    m_transport.reset();
+    if (!m_testFilePath.empty() && std::filesystem::exists(m_testFilePath)) {
+      std::filesystem::remove(m_testFilePath);
+    }
+  }
+
+  void createTestAudioFile() {
+    // 1 second of silence, 48 kHz, stereo, 16-bit PCM
+    orpheus::tests::support::WriteSilentPcm16Wav(m_testFilePath, 48000, 2, 48000);
+  }
+
+  std::unique_ptr<TransportController> m_transport;
+  std::unique_ptr<core::SessionGraph> m_session;
+  std::unique_ptr<TestCallback> m_callback;
+  std::string m_testFilePath;
+};
+
+TEST_F(ClipSeekCallbackTest, SeekCallbackFired) {
+  auto handle = static_cast<ClipHandle>(1);
+
+  // Register clip
+  auto regResult = m_transport->registerClipAudio(handle, m_testFilePath.c_str());
+  ASSERT_EQ(regResult, SessionGraphError::OK);
+
+  // Start clip
+  m_transport->startClip(handle);
+
+  // Process audio
+  float* buffers[2] = {nullptr, nullptr};
+  std::vector<float> leftBuffer(512, 0.0f);
+  std::vector<float> rightBuffer(512, 0.0f);
+  buffers[0] = leftBuffer.data();
+  buffers[1] = rightBuffer.data();
+  m_transport->processAudio(buffers, 2, 512);
+  m_transport->processCallbacks();
+
+  EXPECT_EQ(m_callback->startedHandle, handle);
+
+  // Seek clip. The Seek command is applied on the audio thread and
+  // the onClipSeeked callback is posted from there, so pump one render before
+  // draining callbacks.
+  m_transport->seekClip(handle, 24000);
+  m_transport->processAudio(buffers, 2, 512);
+  m_transport->processCallbacks();
+
+  // Callback should have been fired
+  EXPECT_EQ(m_callback->seekedHandle, handle);
+  EXPECT_EQ(m_callback->seekedCount, 1);
+  EXPECT_EQ(m_callback->seekedPosition.samples, 24000);
+  EXPECT_DOUBLE_EQ(m_callback->seekedPosition.seconds, 0.5);
+  EXPECT_DOUBLE_EQ(m_callback->seekedPosition.beats, 0.75);
+}
+
+TEST_F(ClipSeekCallbackTest, SeekRespectsOutPointEnforcement) {
+  auto handle = static_cast<ClipHandle>(1);
+
+  // Register clip
+  auto regResult = m_transport->registerClipAudio(handle, m_testFilePath.c_str());
+  ASSERT_EQ(regResult, SessionGraphError::OK);
+
+  // Set trim OUT point (0.5 seconds)
+  m_transport->updateClipTrimPoints(handle, 0, 24000);
+
+  // Disable loop mode
+  m_transport->setClipLoopMode(handle, false);
+
+  // Disable fade-out for immediate stop
+  m_transport->updateClipFades(handle, 0.0, 0.0, FadeCurve::Linear, FadeCurve::Linear);
+
+  // Start clip
+  m_transport->startClip(handle);
+
+  // Process audio
+  float* buffers[2] = {nullptr, nullptr};
+  std::vector<float> leftBuffer(512, 0.0f);
+  std::vector<float> rightBuffer(512, 0.0f);
+  buffers[0] = leftBuffer.data();
+  buffers[1] = rightBuffer.data();
+  m_transport->processAudio(buffers, 2, 512);
+
+  // Seek to position past OUT point
+  m_transport->seekClip(handle, 30000); // Beyond 24000 OUT point
+
+  // Process audio buffers (OUT point enforcement should trigger)
+  for (int i = 0; i < 5; ++i) {
+    m_transport->processAudio(buffers, 2, 512);
+  }
+
+  m_transport->processCallbacks();
+
+  // Clip should be stopped (OUT point enforcement)
+  EXPECT_EQ(m_transport->getClipState(handle), PlaybackState::Stopped);
+  EXPECT_EQ(m_callback->stoppedHandle, handle);
+}

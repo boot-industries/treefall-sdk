@@ -1,0 +1,151 @@
+# SPDX-License-Identifier: MIT
+
+# Build audio utilities with available components
+set(ORPHEUS_AUDIO_UTILS_SOURCES)
+
+# Public codec capability/preflight API. Always built.
+list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES audio_file_capabilities.cpp)
+
+# Host-neutral, dependency-free sample-rate conversion. Always built.
+list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES polyphase_resampler.cpp)
+list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES directional_sample_rate_converter.cpp)
+
+# Host-neutral, real-time-safe one-shot voice pool. Always built.
+list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES trigger_voice.cpp)
+
+# Base-interface default (readSamplesEndingAt). Host-neutral,
+# dependency-free — always built.
+list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES audio_file_reader.cpp)
+
+# Variable-rate + reverse scrub resampler. Host-neutral,
+# dependency-free — always built.
+list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES scrub_resampler.cpp)
+
+# Prepared premium tape-varispeed processor. Always built.
+list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES tape_varispeed.cpp)
+
+# Lock-free input ring + capture-stream contract. Host-neutral,
+# dependency-free — always built.
+list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES audio_input.cpp)
+
+# Offline analysis facade (FFT/STFT + wrappers over LoudnessMeter
+# and buffer statistics). Host-neutral, dependency-free — always built.
+list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES audio_analysis.cpp)
+
+# Versioned media fingerprints and deterministic resolution.
+list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES media_integrity.cpp)
+
+# Audio file reading: one reader front end over the internal decoder seam
+# (decoders/audio_decoder.h). Always built.
+list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES
+    decoders/audio_file_stream.cpp
+    decoders/audio_decoder_registry.cpp
+    decoders/wav_aiff_decoder.cpp
+    decoders/flac_decoder.cpp
+    decoders/refused_audio_formats.cpp
+    decoders/mp4_demuxer.cpp
+    decoders/aac_decoder.cpp
+    decoding_audio_file_reader.cpp
+    resampling_audio_file_reader.cpp
+    waveform_processor.cpp)
+
+# First-party WAV/AIFF/FLAC writer (no third-party dependency). Always built, so
+# createAudioFileWriter() never returns null.
+list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES audio_file_writer.cpp flac_encoder.cpp)
+
+# AAC packets-to-PCM: AudioToolbox on Apple, the Media Foundation AAC decoder on
+# Windows; no operating-system decoder elsewhere.
+if(APPLE)
+    list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES decoders/aac_packet_decoder_apple.cpp)
+elseif(WIN32)
+    list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES decoders/aac_packet_decoder_windows.cpp)
+else()
+    list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES decoders/aac_packet_decoder_none.cpp)
+endif()
+
+# MP3 decoder: frame layout and tags (first-party) and the Layer III decoder
+# over the vendored core.
+list(APPEND ORPHEUS_AUDIO_UTILS_SOURCES
+    decoders/mp3_format.cpp
+    decoders/mp3_decoder.cpp)
+
+# Vendored dr_libs (third_party/dr_libs, MIT-0): one implementation unit in its
+# own object library, so the SDK's warning flags stay on for first-party code
+# and off for the unmodified upstream text. Sanitizers stay on.
+set(ORPHEUS_DR_LIBS_DIR ${ORPHEUS_ROOT_SOURCE_DIR}/third_party/dr_libs)
+add_library(orpheus_dr_libs_objects OBJECT decoders/dr_libs_impl.cpp)
+target_compile_features(orpheus_dr_libs_objects PRIVATE cxx_std_20)
+target_include_directories(orpheus_dr_libs_objects SYSTEM PRIVATE ${ORPHEUS_DR_LIBS_DIR})
+set_target_properties(orpheus_dr_libs_objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+add_library(orpheus_audio_utils STATIC
+    ${ORPHEUS_AUDIO_UTILS_SOURCES}
+    $<TARGET_OBJECTS:orpheus_channel_format_objects>
+    $<TARGET_OBJECTS:orpheus_dr_libs_objects>
+)
+
+target_compile_features(orpheus_audio_utils PUBLIC cxx_std_20)
+
+target_include_directories(orpheus_audio_utils
+    PUBLIC
+        $<BUILD_INTERFACE:${ORPHEUS_ROOT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:include>
+    PRIVATE
+        ${ORPHEUS_ROOT_SOURCE_DIR}/src/core
+)
+target_include_directories(orpheus_audio_utils SYSTEM PRIVATE ${ORPHEUS_DR_LIBS_DIR})
+if(WIN32)
+    target_link_libraries(orpheus_audio_utils PUBLIC bcrypt)
+    # Media Foundation AAC decoder (decoders/aac_packet_decoder_windows.cpp):
+    # mfuuid is static GUID data and ole32 is on every Windows. mfplat.dll is
+    # deliberately not import-linked (it is missing on N/KN editions); the file
+    # binds it with LoadLibraryExW. PRIVATE on a static library is exported as
+    # $<LINK_ONLY:...>, so installed-package consumers link them too.
+    target_link_libraries(orpheus_audio_utils PRIVATE mfuuid ole32)
+elseif(APPLE)
+    target_link_libraries(orpheus_audio_utils PUBLIC
+        "-framework AudioToolbox"
+        "-framework CoreFoundation")
+else()
+    find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+    target_link_libraries(orpheus_audio_utils PUBLIC OpenSSL::Crypto)
+endif()
+
+set_target_properties(orpheus_audio_utils PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+add_library(Orpheus::audio_utils ALIAS orpheus_audio_utils)
+add_library(Orpheus::orpheus_audio_utils ALIAS orpheus_audio_utils)
+
+add_library(orpheus_audio_io STATIC
+    dummy_audio_driver.cpp
+)
+
+target_compile_features(orpheus_audio_io PUBLIC cxx_std_20)
+
+target_include_directories(orpheus_audio_io
+    PUBLIC
+        $<BUILD_INTERFACE:${ORPHEUS_ROOT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:include>
+    PRIVATE
+        ${ORPHEUS_ROOT_SOURCE_DIR}/src/core
+)
+
+target_link_libraries(orpheus_audio_io
+    PUBLIC
+        orpheus_audio_utils
+        orpheus_session
+)
+
+set_target_properties(orpheus_audio_io PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# Namespaced aliases for add_subdirectory (submodule) consumers.
+add_library(Orpheus::audio_io ALIAS orpheus_audio_io)
+add_library(Orpheus::orpheus_audio_io ALIAS orpheus_audio_io)
+
+# Apply compiler warnings
+include(${ORPHEUS_ROOT_SOURCE_DIR}/cmake/CompilerWarnings.cmake)
+orpheus_enable_warnings(orpheus_audio_utils)
+orpheus_enable_warnings(orpheus_audio_io)
+orpheus_enable_sanitizers(orpheus_audio_utils)
+orpheus_enable_sanitizers(orpheus_audio_io)
+orpheus_enable_sanitizers(orpheus_dr_libs_objects)

@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+
+namespace orpheus {
+
+/// Lock-free gain smoother for click-free parameter changes
+///
+/// Architecture:
+/// - UI thread: Sets target gain via setTarget() (atomic write)
+/// - Audio thread: Calls process() to get smoothed gain value
+///
+/// Design:
+/// - Linear ramping (simple, predictable, low CPU)
+/// - Configurable smoothing time (1-100ms typical)
+/// - Lock-free (no mutex, no allocations)
+/// - Zero overshoot (stops exactly at target)
+///
+/// Behavior:
+/// - Fade time set by the caller
+/// - Smooth fader movements
+/// - Automation smoothing
+///
+/// Usage:
+/// @code
+///   GainSmoother smoother(sample_rate, 10.0f); // 10ms smoothing
+///   smoother.setTarget(0.5f);  // UI thread
+///
+///   // Audio thread:
+///   for (size_t i = 0; i < num_frames; ++i) {
+///     float gain = smoother.process();
+///     output[i] = input[i] * gain;
+///   }
+/// @endcode
+class GainSmoother {
+public:
+  /// Construct gain smoother
+  /// @param sample_rate Sample rate in Hz
+  /// @param smoothing_time_ms Smoothing time in milliseconds. 0 disables
+  ///        smoothing entirely (target changes apply immediately); positive
+  ///        values are clamped to (0, 100.0]. (0 is honored
+  ///        rather than silently clamped to a 1ms minimum.)
+  GainSmoother(uint32_t sample_rate, float smoothing_time_ms);
+
+  /// Set target gain (thread-safe, lock-free)
+  /// @param target Target gain value (linear, 0.0 = silence, 1.0 = unity, max = +12 dB)
+  /// @note Called from UI thread, takes effect on next audio callback
+  void setTarget(float target);
+
+  /// Maximum gain in dB (allows boost capability for professional mixing)
+  static constexpr float MAX_GAIN_DB = 12.0f;
+
+  /// Maximum linear gain value (10^(12/20) ≈ 3.981)
+  /// 32-bit float provides ~1528 dB headroom; clipping at output stage is sufficient
+  static constexpr float MAX_LINEAR_GAIN = 3.981071705534972f;
+
+  /// Get current target gain (thread-safe read)
+  /// @return Current target gain
+  float getTarget() const;
+
+  /// Process one sample (audio thread only)
+  /// @return Current smoothed gain value
+  /// @note Call once per sample, returns ramped value toward target
+  float process() {
+    adoptPendingTarget();
+
+    // With smoothing disabled, snap to target immediately.
+    if (m_smoothing_disabled) {
+      m_current = m_target;
+      return m_current;
+    }
+
+    // Save current value to return (before ramping)
+    const float output = m_current;
+
+    // Ramp toward target for next sample
+    if (m_current < m_target) {
+      // Ramping up
+      m_current += m_increment;
+      if (m_current >= m_target) {
+        m_current = m_target; // Clamp to target (no overshoot)
+      }
+    } else if (m_current > m_target) {
+      // Ramping down
+      m_current -= m_increment;
+      if (m_current <= m_target) {
+        m_current = m_target; // Clamp to target (no overshoot)
+      }
+    }
+
+    return output;
+  }
+
+  /// Ramp state for one block: obtained once per block, stepped per sample.
+  struct RampState {
+    float current;
+    float target;
+    float increment;
+    bool disabled;
+  };
+
+  /// Begin a block: adopt any pending target exactly once. Audio thread only.
+  inline RampState beginBlock() {
+    adoptPendingTarget();
+    return RampState{m_current, m_target, m_increment, m_smoothing_disabled};
+  }
+
+  /// Advance one sample of a block ramp. Audio thread only; no atomics.
+  inline float next(RampState& state) {
+    if (state.disabled) {
+      state.current = state.target;
+      return state.current;
+    }
+    const float output = state.current;
+    if (state.current < state.target) {
+      state.current += state.increment;
+      if (state.current >= state.target) {
+        state.current = state.target;
+      }
+    } else if (state.current > state.target) {
+      state.current -= state.increment;
+      if (state.current <= state.target) {
+        state.current = state.target;
+      }
+    }
+    return output;
+  }
+
+  /// Commit a finished block ramp back into the smoother state.
+  inline void endBlock(const RampState& state) {
+    m_current = state.current;
+  }
+
+  /// Get current gain without advancing (audio thread only)
+  /// @return Current gain value
+  float getCurrent() const {
+    return m_current;
+  }
+
+  /// Reset to specific gain immediately (no smoothing)
+  /// @param gain Gain value to reset to
+  /// @note Use sparingly (causes discontinuity), mainly for initialization
+  void reset(float gain);
+
+  /// Check if currently ramping
+  /// @return True if gain is changing toward target
+  bool isRamping() const {
+    if (m_smoothing_disabled) {
+      return false; // snaps to target every process(); never "ramping"
+    }
+    return m_current != m_target || m_has_pending.load(std::memory_order_acquire);
+  }
+
+  /// @return True if smoothing is disabled (constructed with 0ms)
+  bool isSmoothingDisabled() const {
+    return m_smoothing_disabled;
+  }
+
+private:
+  // Consume before loading the target. A producer that publishes while the
+  // target is being read leaves the flag set for the next sample/block.
+  void adoptPendingTarget() noexcept {
+    if (m_has_pending.exchange(false, std::memory_order_acq_rel)) {
+      m_target = m_pending_target.load(std::memory_order_acquire);
+    }
+  }
+
+  // Configuration (set once in constructor)
+  float m_increment;                ///< Gain change per sample
+  bool m_smoothing_disabled{false}; ///< True when constructed with 0ms
+
+  // State (audio thread only)
+  float m_current; ///< Current gain value
+  float m_target;  ///< Audio-thread target adopted from m_pending_target
+
+  // Thread-safe target update (UI → audio thread)
+  std::atomic<float> m_pending_target;
+  std::atomic<bool> m_has_pending;
+};
+
+} // namespace orpheus

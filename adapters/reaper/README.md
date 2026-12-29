@@ -1,0 +1,99 @@
+# REAPER Adapter (Experimental)
+
+**Status:** ⚠️  Experimental - Not recommended for production use
+
+This experimental **source-tree-only** adapter uses the public C ABI and the installed C++ session I/O header (`<treefall/session_io.h>`). It also depends on the non-installed `adapters/shared` helpers; it is not an installed-prefix adapter target. It does not use legacy WDL/SWELL/WALTER frameworks.
+
+## Features
+
+- **Session Import:** Load Orpheus session JSON files into REAPER panel
+- **Click Track Rendering:** Generate metronome click tracks from session tempo
+- **Panel Visualization:** Display session metadata, tracks, clips, markers, and playlist lanes
+- **ABI-Based:** Uses `orpheus_session_abi_v1`, `orpheus_clipgrid_abi_v1`, and `orpheus_render_abi_v1`
+
+## Building
+
+The REAPER adapter is **disabled by default**. To enable it:
+
+```bash
+cmake -S . -B build -DTREEFALL_ENABLE_ADAPTER_REAPER=ON
+cmake --build build --target reaper_orpheus
+```
+
+This produces a shared library: `build/adapters/reaper/libreaper_orpheus.{so|dylib|dll}`
+
+Building the source adapter does not qualify it inside a running REAPER instance. REAPER application/plugin-host acceptance requires the external host prerequisite and is unavailable without it.
+
+## Installation
+
+1. Build the adapter as shown above
+2. Copy the shared library to your REAPER UserPlugins directory:
+   - **macOS:** `~/Library/Application Support/REAPER/UserPlugins/`
+   - **Windows:** `%APPDATA%\REAPER\UserPlugins\`
+   - **Linux:** `~/.config/REAPER/UserPlugins/`
+3. Restart REAPER
+4. Access via Extensions → Orpheus Panel
+
+## API Surface
+
+### Exported Functions
+
+- `ReaperExtensionName()` - Returns "Orpheus Panel"
+- `ReaperExtensionVersion()` - Returns ABI version string
+- `ReaperExtensionPanelText()` - Returns formatted panel content
+- `OrpheusTogglePanel()` - Show/hide panel
+- `OrpheusImportSession(const char* json_path)` - Load session from JSON
+- `OrpheusRenderClickToFile(const char* output_path)` - Render click track
+
+## Architecture
+
+```
+REAPER Extension Entry Points
+         ↓
+  reaper_entry.cpp
+         ↓
+  Orpheus ABI Functions
+         ↓
+  Orpheus C++ Core SDK
+```
+
+The adapter uses RAII wrappers (`SessionGuard`) for ABI handle management and provides thread-safe access to session state via `std::mutex`.
+
+## Experimental Status
+
+This adapter is marked **experimental** because:
+
+- Limited testing across REAPER versions
+- No UI components beyond text-based panel display
+- No integration with REAPER's track/item structure
+- No real-time playback integration
+- API may change without notice
+
+## Legacy Code
+
+Previous REAPER plugins using WDL/SWELL/WALTER frameworks were removed from the tree and are no longer maintained. The current adapter:
+
+- Does **not** use WDL/SWELL/WALTER
+- Uses public session-I/O declarations instead of the retired private `json_io.h`
+- Uses public ABI functions plus source-tree `adapters/shared` helpers
+- Does not provide an independently buildable installed-prefix adapter API; optional installation of its built plugin artifact does not export the source-tree helpers
+
+## Future Work
+
+Potential enhancements (not currently planned):
+
+- GUI panel with clickable elements (via SWELL or Qt)
+- Import session as REAPER project structure
+- Real-time transport synchronization
+- Clip triggering from REAPER actions
+- Integration with REAPER's render API
+
+## Contributing
+
+Due to experimental status, contributions should be coordinated with maintainers before significant work.
+
+## License
+
+SPDX-License-Identifier: MIT
+
+See `LICENSE` in the repository root.

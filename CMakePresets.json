@@ -1,0 +1,143 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 22,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "sdk-fast",
+      "displayName": "SDK Fast",
+      "description": "Capped, unsanitized SDK test loop with extended gates excluded",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-sdk-fast",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "ORP_WITH_TESTS": "ON",
+        "ORPHEUS_ENABLE_REALTIME": "ON",
+        "ORPHEUS_ENABLE_ADAPTERS": "OFF",
+        "ORPHEUS_ENABLE_ADAPTER_MINHOST": "OFF",
+        "ORPHEUS_ENABLE_EXTENDED_TESTS": "OFF",
+        "ORP_BUILD_ABI_DYNAMIC": "OFF",
+        "ORP_BUILD_SHARED_CORE": "OFF",
+        "ORP_ENABLE_ASAN": "OFF",
+        "ORP_ENABLE_UBSAN": "OFF"
+      }
+    },
+    {
+      "name": "sdk-debug",
+      "displayName": "SDK Debug",
+      "description": "SDK only, debug build with sanitizers",
+      "binaryDir": "${sourceDir}/build-sdk-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "ORP_WITH_TESTS": "ON",
+        "ORPHEUS_ENABLE_ADAPTERS": "ON",
+        "ORP_ENABLE_ASAN": "ON",
+        "ORP_ENABLE_UBSAN": "ON"
+      }
+    },
+    {
+      "name": "sdk-release",
+      "displayName": "SDK Release",
+      "description": "SDK only, optimized release build",
+      "binaryDir": "${sourceDir}/build-sdk-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "ORP_WITH_TESTS": "ON",
+        "ORPHEUS_ENABLE_ADAPTERS": "ON",
+        "ENABLE_LTO": "ON",
+        "ORP_ENABLE_ASAN": "OFF",
+        "ORP_ENABLE_UBSAN": "OFF"
+      }
+    },
+    {
+      "name": "ci-ubuntu",
+      "displayName": "CI Ubuntu",
+      "description": "CI configuration for Ubuntu runners",
+      "binaryDir": "${sourceDir}/build-ci",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "ORP_WITH_TESTS": "ON",
+        "ORPHEUS_ENABLE_ADAPTERS": "ON",
+        "ORP_ENABLE_ASAN": "ON",
+        "ORP_ENABLE_UBSAN": "ON"
+      }
+    },
+    {
+      "name": "ci-macos",
+      "displayName": "CI macOS",
+      "description": "CI configuration for macOS runners",
+      "binaryDir": "${sourceDir}/build-ci",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "ORP_WITH_TESTS": "ON",
+        "ORPHEUS_ENABLE_ADAPTERS": "ON",
+        "ORP_ENABLE_ASAN": "ON",
+        "ORP_ENABLE_UBSAN": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "sdk-debug",
+      "configurePreset": "sdk-debug"
+    },
+    {
+      "name": "sdk-release",
+      "configurePreset": "sdk-release"
+    },
+    {
+      "name": "sdk-fast",
+      "configurePreset": "sdk-fast",
+      "jobs": 4
+    },
+    {
+      "name": "ci-ubuntu",
+      "configurePreset": "ci-ubuntu"
+    },
+    {
+      "name": "ci-macos",
+      "configurePreset": "ci-macos"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "sdk-debug",
+      "configurePreset": "sdk-debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "ci-ubuntu",
+      "configurePreset": "ci-ubuntu",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "sdk-fast",
+      "configurePreset": "sdk-fast",
+      "filter": {
+        "exclude": {
+          "label": "stress"
+        }
+      },
+      "execution": {
+        "jobs": 4
+      },
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "ci-macos",
+      "configurePreset": "ci-macos",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}
