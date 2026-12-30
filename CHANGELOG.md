@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- **Copyright owner.** `LICENSE` names Chris Lyons instead of "Orpheus SDK Contributors". The
+  licence is still MIT.
+
 ## [0.9.9] - 2026-12-29
 
 The first release published from this repository. Earlier versions are not distributed
