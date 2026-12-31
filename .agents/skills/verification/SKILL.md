@@ -33,6 +33,9 @@ For a behavioral change, run the narrow test or executable that exercises the
 changed path, then the relevant package/realtime gate. Before merging a broad SDK
 change, run the full configured suite.
 
+For a quick local loop, the `sdk-fast` preset builds an unsanitized Debug tree
+without the extended tests. It is not a substitute for the gates below.
+
 Use sanitizer, TSan, deterministic render-hash, and hardware tests when the
 changed surface requires them. Do not substitute macOS or Dummy-driver results
 for Windows or real-device evidence.
@@ -54,6 +57,19 @@ ones your change touches before pushing:
   (narrowing conversions, unreferenced parameters, unreachable code), and a
   test that needs an endpoint or a vendor driver must skip cleanly there.
 - Version contract: `python3 tools/version_contract.py --check`.
+- Lint (job `cpp-lint`): `python3 tools/docs_path_audit.py --root .`,
+  `python3 tools/realtime_audit.py --root . --fail-known-debt` and
+  `python3 tests/realtime_audit_test.py`. It also requires `#define NOMINMAX`
+  before every `#include <windows.h>` and rejects tracked binaries (`.wav`,
+  `.dll`, `.exe`, `.a`, `.so`, `.dylib`, `.lib`); store a binary fixture as text.
+- Ubuntu and macOS Debug legs build with ASan and UBSan and run `ctest` with
+  `ORP_SANITIZED_BUILD=1`.
+- No test binary may link libsndfile.
+- Consumer syscalls (job `linux-consumer-syscalls`): the consumer harness runs
+  under `strace` and must make none of the selected I/O calls. Linux only.
+- Offline evidence (job `offline-evidence`): the Ubuntu and Windows legs and
+  macOS Debug must all match the golden PCM hash at every block size, and their
+  decode evidence must agree (`tools/compare_decode_evidence.py`).
 - Linux TSan (job `linux-tsan`): Debug with `-fsanitize=thread`; it builds and
   runs only the focused targets named in the workflow, with
   `TSAN_OPTIONS=halt_on_error=1:exitcode=66 ORP_SANITIZED_BUILD=1` and
