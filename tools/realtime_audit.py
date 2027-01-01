@@ -634,6 +634,23 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
             (("process", r"\bfloat\s+process\s*\(\s*float\s+\w+\s*\)\s*(?=\{)"),),
         ),
         TargetRow(
+            "Loudness meter inline {name}",
+            "include/orpheus/loudness_meter.h",
+            None,
+            (
+                (
+                    "processBuffer",
+                    r"\bvoid\s+processBuffer\s*\(\s*const\s+float\*\s*left,[^)]*\)\s*(?=\{)",
+                ),
+                ("finalizeSegment", r"\bvoid\s+finalizeSegment\s*\(\s*\)\s*(?=\{)"),
+                (
+                    "meanOfLatestSegments",
+                    r"\bdouble\s+meanOfLatestSegments\s*\([^)]*\)\s*const\s*(?=\{)",
+                ),
+                ("updateIntegrated", r"\bvoid\s+updateIntegrated\s*\(\s*\)\s*(?=\{)"),
+            ),
+        ),
+        TargetRow(
             "Seqlock fence inline {name}",
             "src/core/common/seqlock_fence.h",
             None,

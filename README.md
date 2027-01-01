@@ -504,8 +504,8 @@ The Treefall SDK provides deterministic session/transport control for profession
 
 - **Performance monitoring** – Real-time CPU/latency/underrun tracking
 - **Routing-level metering** – Sample/RMS/SDK true-peak lanes plus the
-  retained legacy routing LUFS proxy; standalone K-weighted loudness analysis
-  is a separate control/offline facility
+  retained legacy routing LUFS proxy. Standalone K-weighted loudness analysis
+  is separate, with fixed memory and a constant cost per block
 - **Callback timing histogram** – Opt-in jitter profiling; disabled by default
   (`TREEFALL_ENABLE_AUDIO_CALLBACK_TIMING=OFF`) and active only with an attached
   performance monitor

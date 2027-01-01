@@ -6,17 +6,17 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
-#include <vector>
 
 namespace orpheus {
 
 /// Lightweight K-weighted loudness meter for stereo or mono streams.
 ///
-/// This control/offline facility maintains a 3 s short-term window and
-/// accumulates overlapping 400 ms blocks with absolute/relative gating. Its
-/// terminology is modeled against BS.1770; it is not a standalone
-/// standards-conformance implementation.
+/// Maintains a 3 s short-term window and accumulates overlapping 400 ms blocks
+/// with absolute/relative gating. Blocks are gated from a fixed table of 0.1 LU
+/// steps, so the meter never allocates and its cost does not grow with the length
+/// of the programme. The object holds that table (about 15 KB). Weighting and
+/// gating follow ITU-R BS.1770-4; it is not a standalone standards-conformance
+/// implementation.
 class LoudnessMeter {
 public:
   static constexpr float kSilenceLufs = -100.0f;
@@ -42,9 +42,11 @@ public:
 
     segmentEnergy_ = 0.0;
     segmentSamples_ = 0;
-    recentSegments_.clear();
-    recentShortTermSegments_.clear();
-    gatingBlocks_.clear();
+    nextSegment_ = 0;
+    segmentCount_ = 0;
+    gatingBins_.fill({});
+    absoluteGatedEnergy_ = 0.0;
+    absoluteGatedCount_ = 0;
     shortTermLufs_ = kSilenceLufs;
     integratedLufs_ = kSilenceLufs;
   }
@@ -149,88 +151,68 @@ private:
       return;
     }
 
-    const double meanSquare = segmentEnergy_ / static_cast<double>(segmentSamples_);
-    recentShortTermSegments_.push_back(meanSquare);
-    if (recentShortTermSegments_.size() > kShortTermSegmentCount) {
-      recentShortTermSegments_.pop_front();
-    }
+    segments_[nextSegment_] = segmentEnergy_ / static_cast<double>(segmentSamples_);
+    nextSegment_ = (nextSegment_ + 1) % kShortTermSegmentCount;
+    segmentCount_ = std::min(segmentCount_ + 1, kShortTermSegmentCount);
 
-    recentSegments_.push_back(meanSquare);
-    if (recentSegments_.size() > kIntegratedSegmentCount) {
-      recentSegments_.pop_front();
-    }
-
-    updateShortTerm();
+    shortTermLufs_ = lufsFromMeanSquare(meanOfLatestSegments(segmentCount_));
     updateIntegrated();
 
     segmentEnergy_ = 0.0;
     segmentSamples_ = 0;
   }
 
-  void updateShortTerm() {
-    if (recentShortTermSegments_.empty()) {
-      shortTermLufs_ = kSilenceLufs;
-      return;
-    }
-
+  [[nodiscard]] double meanOfLatestSegments(std::size_t count) const {
     double energy = 0.0;
-    for (const double value : recentShortTermSegments_) {
-      energy += value;
+    for (std::size_t age = count; age > 0; --age) {
+      energy += segments_[(nextSegment_ + kShortTermSegmentCount - age) % kShortTermSegmentCount];
     }
-
-    shortTermLufs_ =
-        lufsFromMeanSquare(energy / static_cast<double>(recentShortTermSegments_.size()));
+    return energy / static_cast<double>(count);
   }
 
   void updateIntegrated() {
-    if (recentSegments_.size() == kIntegratedSegmentCount) {
-      double blockEnergy = 0.0;
-      for (const double value : recentSegments_) {
-        blockEnergy += value;
-      }
-      gatingBlocks_.push_back(blockEnergy / static_cast<double>(kIntegratedSegmentCount));
-    }
-
-    if (gatingBlocks_.empty()) {
-      integratedLufs_ = kSilenceLufs;
+    if (segmentCount_ < kIntegratedSegmentCount) {
       return;
     }
 
-    std::vector<double> absoluteGated;
-    absoluteGated.reserve(gatingBlocks_.size());
-
-    for (const double blockEnergy : gatingBlocks_) {
-      if (lufsFromMeanSquare(blockEnergy) >= kAbsoluteGateLufs) {
-        absoluteGated.push_back(blockEnergy);
-      }
+    const double blockEnergy = meanOfLatestSegments(kIntegratedSegmentCount);
+    const float blockLufs = lufsFromMeanSquare(blockEnergy);
+    if (blockLufs >= kAbsoluteGateLufs) {
+      GatingBin& bin = gatingBins_[gatingBinIndex(blockLufs)];
+      bin.energy += blockEnergy;
+      ++bin.count;
+      absoluteGatedEnergy_ += blockEnergy;
+      ++absoluteGatedCount_;
     }
-
-    if (absoluteGated.empty()) {
-      integratedLufs_ = kSilenceLufs;
+    if (absoluteGatedCount_ == 0) {
       return;
     }
 
-    double ungatedEnergy = 0.0;
-    for (const double blockEnergy : absoluteGated) {
-      ungatedEnergy += blockEnergy;
-    }
-    ungatedEnergy /= static_cast<double>(absoluteGated.size());
-
-    const float relativeGate = lufsFromMeanSquare(ungatedEnergy) - 10.0f;
-
-    double integratedEnergy = 0.0;
-    std::size_t integratedCount = 0;
-    for (const double blockEnergy : absoluteGated) {
-      if (lufsFromMeanSquare(blockEnergy) >= relativeGate) {
-        integratedEnergy += blockEnergy;
-        ++integratedCount;
+    // The relative gate is 10 LU below the mean of the blocks above the absolute
+    // gate. Only the bin the gate falls in can hold blocks on both sides of it;
+    // that bin goes to the side its own mean is on.
+    const double relativeGate =
+        absoluteGatedEnergy_ / static_cast<double>(absoluteGatedCount_) / 10.0;
+    double energy = 0.0;
+    std::uint64_t count = 0;
+    for (std::size_t index = gatingBinIndex(lufsFromMeanSquare(relativeGate));
+         index < kGatingBinCount; ++index) {
+      const GatingBin& bin = gatingBins_[index];
+      if (bin.energy >= relativeGate * static_cast<double>(bin.count)) {
+        energy += bin.energy;
+        count += bin.count;
       }
     }
 
     integratedLufs_ =
-        integratedCount > 0
-            ? lufsFromMeanSquare(integratedEnergy / static_cast<double>(integratedCount))
-            : kSilenceLufs;
+        count > 0 ? lufsFromMeanSquare(energy / static_cast<double>(count)) : kSilenceLufs;
+  }
+
+  // Levels outside the binned range share the first or last bin.
+  [[nodiscard]] static std::size_t gatingBinIndex(float lufs) {
+    const float position = (lufs - kAbsoluteGateLufs) * kGatingBinsPerLu;
+    return static_cast<std::size_t>(
+        std::clamp(position, 0.0f, static_cast<float>(kGatingBinCount - 1)));
   }
 
   [[nodiscard]] static float lufsFromMeanSquare(double mean_square) {
@@ -244,15 +226,25 @@ private:
   static constexpr std::size_t kShortTermSegmentCount = 30; // 3 s / 100 ms
   static constexpr std::size_t kIntegratedSegmentCount = 4; // 400 ms / 100 ms
   static constexpr float kAbsoluteGateLufs = -70.0f;
+  static constexpr float kGatingBinsPerLu = 10.0f;
+  static constexpr std::size_t kGatingBinCount = 900; // -70 to +20 LUFS
+
+  struct GatingBin {
+    double energy = 0.0;
+    std::uint64_t count = 0;
+  };
 
   double sampleRate_ = 48000.0;
   std::size_t segmentTargetSamples_ = 4800;
   std::array<ChannelFilter, 2> filters_{};
   double segmentEnergy_ = 0.0;
   std::size_t segmentSamples_ = 0;
-  std::deque<double> recentSegments_;
-  std::deque<double> recentShortTermSegments_;
-  std::vector<double> gatingBlocks_;
+  std::array<double, kShortTermSegmentCount> segments_{};
+  std::size_t nextSegment_ = 0;
+  std::size_t segmentCount_ = 0;
+  std::array<GatingBin, kGatingBinCount> gatingBins_{};
+  double absoluteGatedEnergy_ = 0.0;
+  std::uint64_t absoluteGatedCount_ = 0;
   float shortTermLufs_ = kSilenceLufs;
   float integratedLufs_ = kSilenceLufs;
 };

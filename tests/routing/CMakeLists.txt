@@ -16,7 +16,8 @@ orpheus_add_gtest(true_peak_meter_test
 
 if(TARGET Orpheus::diagnostics)
     orpheus_add_gtest(loudness_meter_test
-        LIBS Orpheus::diagnostics)
+        LIBS Orpheus::diagnostics
+        RT_GUARD)
 endif()
 
 # Graph-neutral routing seam + soundboard facade

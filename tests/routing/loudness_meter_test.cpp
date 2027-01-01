@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include <orpheus/loudness_meter.h>
 
+#include "../support/rt_guard.hpp"
+
 #include <array>
 #include <cmath>
 #include <complex>
@@ -162,6 +164,23 @@ TEST(LoudnessMeterTest, GatingFollowsAVaryingProgramme) {
 
 TEST(LoudnessMeterTest, LevelsFarAboveFullScaleStillRead) {
   EXPECT_NEAR(measureStereo(makeTones({{40.0, 5.0}})).integratedLufs(), 40.0, 0.1);
+}
+
+TEST(LoudnessMeterTest, ProcessingNeverTouchesTheHeap) {
+  using orpheus::tests::support::RtGuardState;
+  orpheus::LoudnessMeter meter(kSampleRate);
+  const std::vector<float> second = makeTones({{-23.0, 1.0}});
+
+  RtGuardState::reset();
+  {
+    orpheus::tests::support::RtSection section;
+    for (int seconds = 0; seconds < 60; ++seconds) {
+      meter.processBuffer(second.data(), second.data(), second.size());
+    }
+    meter.reset();
+  }
+  EXPECT_EQ(RtGuardState::allocViolations(), 0u);
+  EXPECT_EQ(RtGuardState::deallocViolations(), 0u);
 }
 
 TEST(LoudnessMeterTest, ResetClearsShortTermAndIntegratedHistory) {
