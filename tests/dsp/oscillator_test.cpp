@@ -85,6 +85,32 @@ double magnitude_at(const std::vector<float>& buffer, std::size_t harmonic) {
   return magnitude;
 }
 
+// Everything in one second of a sine that is not the sine: harmonics, noise and
+// offset, in dB relative to the fundamental. `frequency_hz` must be a whole
+// number, so that the second holds complete cycles.
+double distortion_and_noise_db(const std::vector<float>& buffer, double frequency_hz) {
+  const double step = 2.0 * std::numbers::pi * frequency_hz / kSampleRate;
+  double in_phase = 0.0;
+  double quadrature = 0.0;
+  for (std::size_t n = 0; n < buffer.size(); ++n) {
+    in_phase += buffer[n] * std::sin(step * static_cast<double>(n));
+    quadrature += buffer[n] * std::cos(step * static_cast<double>(n));
+  }
+  const double scale = 2.0 / static_cast<double>(buffer.size());
+  in_phase *= scale;
+  quadrature *= scale;
+
+  double residual = 0.0;
+  for (std::size_t n = 0; n < buffer.size(); ++n) {
+    const double angle = step * static_cast<double>(n);
+    const double error = buffer[n] - in_phase * std::sin(angle) - quadrature * std::cos(angle);
+    residual += error * error;
+  }
+  residual /= static_cast<double>(buffer.size());
+  const double signal = (in_phase * in_phase + quadrature * quadrature) / 2.0;
+  return 10.0 * std::log10(residual / signal);
+}
+
 } // namespace
 
 TEST(OscillatorTest, FrequencyAccuracySine) {
@@ -95,6 +121,18 @@ TEST(OscillatorTest, FrequencyAccuracySine) {
   auto buffer = render_buffer(osc, kTestBlock);
   const double measured = measure_frequency(buffer, kSampleRate);
   EXPECT_NEAR(measured, 440.0, 0.2);
+}
+
+TEST(OscillatorTest, SineIsPureEnoughToMeasureWith) {
+  for (const double frequency : {100.0, 440.0, 997.0, 5000.0, 12'000.0}) {
+    orpheus::dsp::Oscillator osc{kSampleRate};
+    osc.set_waveform(orpheus::dsp::Waveform::Sine);
+    osc.set_frequency(frequency);
+    // The offset filter settles first; its start-up is not part of the tone.
+    render_buffer(osc, kTestBlock);
+    const auto buffer = render_buffer(osc, kTestBlock);
+    EXPECT_LT(distortion_and_noise_db(buffer, frequency), -110.0) << frequency << " Hz";
+  }
 }
 
 TEST(OscillatorTest, DCBalanceAcrossWaveforms) {

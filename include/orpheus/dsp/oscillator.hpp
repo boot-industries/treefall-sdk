@@ -22,33 +22,28 @@ namespace orpheus::dsp {
 
 namespace detail {
 
-constexpr double wrap_to_pi(double angle) noexcept {
-  const double two_pi = 2.0 * std::numbers::pi_v<double>;
-  while (angle > std::numbers::pi_v<double>) {
-    angle -= two_pi;
+/// Sine of an angle in [0, pi/2], to double precision: the first omitted term of
+/// the series is below 1e-17.
+constexpr double sine_first_quadrant(double angle) noexcept {
+  const double square = angle * angle;
+  double sum = 1.0;
+  for (int n = 20; n >= 2; n -= 2) {
+    sum = 1.0 - sum * square / static_cast<double>(n * (n + 1));
   }
-  while (angle < -std::numbers::pi_v<double>) {
-    angle += two_pi;
-  }
-  return angle;
+  return angle * sum;
 }
 
-constexpr double sine_taylor(double angle) noexcept {
-  const double x = wrap_to_pi(angle);
-  const double x2 = x * x;
-  const double x3 = x * x2;
-  const double x5 = x3 * x2;
-  const double x7 = x5 * x2;
-  const double x9 = x7 * x2;
-  return x - (x3 / 6.0) + (x5 / 120.0) - (x7 / 5040.0) + (x9 / 362880.0);
-}
-
+/// One cycle of a sine. Only the first quarter is computed; the rest mirrors it.
 template <std::size_t Size> constexpr std::array<double, Size> make_sine_table() noexcept {
+  static_assert(Size >= 4 && Size % 4 == 0);
   std::array<double, Size> table{};
-  for (std::size_t i = 0; i < Size; ++i) {
-    const double phase =
-        (static_cast<double>(i) / static_cast<double>(Size)) * 2.0 * std::numbers::pi_v<double>;
-    table[i] = sine_taylor(phase);
+  for (std::size_t i = 1; i <= Size / 4; ++i) {
+    const double value = sine_first_quadrant((static_cast<double>(i) / static_cast<double>(Size)) *
+                                             2.0 * std::numbers::pi_v<double>);
+    table[i] = value;
+    table[Size / 2 - i] = value;
+    table[Size / 2 + i] = -value;
+    table[Size - i] = -value;
   }
   return table;
 }
