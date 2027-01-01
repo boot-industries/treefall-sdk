@@ -3,7 +3,7 @@ Upstream-Name: Treefall SDK
 Source: https://github.com/boot-industries/treefall-sdk
 
 Files: *
-Copyright: 2024 Orpheus SDK Contributors
+Copyright: 2024 Chris Lyons
 License: MIT
 
 Files: LICENSES/LicenseRef-Cockos-REAPER.txt
