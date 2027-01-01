@@ -84,12 +84,6 @@ public:
 
 private:
   struct Biquad {
-    void configure(const std::array<double, 3>& b_coefficients,
-                   const std::array<double, 3>& a_coefficients) {
-      b = b_coefficients;
-      a = a_coefficients;
-    }
-
     void reset() {
       z1 = 0.0;
       z2 = 0.0;
@@ -108,14 +102,16 @@ private:
     double z2 = 0.0;
   };
 
+  // K-weighting of ITU-R BS.1770-4, Annex 1. The standard gives coefficients for
+  // 48 kHz only and asks other rates for the same response. The constants are
+  // the analogue sections behind its Tables 1 and 2, recovered by inverting the
+  // bilinear transform, so 48 kHz reproduces the tables.
   struct ChannelFilter {
     void configure(double sample_rate) {
-      const auto highShelfCoefficients =
-          designHighShelf(sample_rate, kHighShelfFrequencyHz, kHighShelfGainDb, 1.0);
-      const auto highPassCoefficients =
-          designHighPass(sample_rate, kHighPassFrequencyHz, kHighPassQ);
-      highShelf.configure(highShelfCoefficients[0], highShelfCoefficients[1]);
-      highPass.configure(highPassCoefficients[0], highPassCoefficients[1]);
+      highShelf = designSection(sample_rate, 1681.9744509555323, 0.7071752369554193, 1.0,
+                                1.2587209302325613, 1.5848647011308556);
+      highPass = designSection(sample_rate, 38.13547087611304, 0.5003270373250421, 0.0, 0.0,
+                               1.0049948987146884);
     }
 
     void reset() {
@@ -127,74 +123,22 @@ private:
       return highPass.process(highShelf.process(sample));
     }
 
-    static void normalize(std::array<double, 3>& b, std::array<double, 3>& a, double a0, double a1,
-                          double a2) {
-      b[0] /= a0;
-      b[1] /= a0;
-      b[2] /= a0;
-      a = {1.0, a1 / a0, a2 / a0};
-    }
-
-    static void configureShelfCoefficients(std::array<double, 3>& b, std::array<double, 3>& a,
-                                           double sample_rate, double frequency_hz, double gain_db,
-                                           double slope) {
+    // (high s^2 + band s / Q + low) / (s^2 + s / Q + 1), with s relative to the
+    // corner frequency.
+    static Biquad designSection(double sample_rate, double frequency_hz, double q, double low,
+                                double band, double high) {
       constexpr double pi = 3.14159265358979323846;
+      const double k = std::tan(pi * frequency_hz / sample_rate);
+      const double k2 = k * k;
+      const double damping = k / q;
+      const double a0 = 1.0 + damping + k2;
 
-      const double A = std::pow(10.0, gain_db / 40.0);
-      const double omega = 2.0 * pi * frequency_hz / sample_rate;
-      const double sine = std::sin(omega);
-      const double cosine = std::cos(omega);
-      const double alpha = sine / 2.0 * std::sqrt((A + 1.0 / A) * (1.0 / slope - 1.0) + 2.0);
-      const double beta = 2.0 * std::sqrt(A) * alpha;
-
-      b = {
-          A * ((A + 1.0) + (A - 1.0) * cosine + beta),
-          -2.0 * A * ((A - 1.0) + (A + 1.0) * cosine),
-          A * ((A + 1.0) + (A - 1.0) * cosine - beta),
-      };
-
-      normalize(b, a, (A + 1.0) - (A - 1.0) * cosine + beta, 2.0 * ((A - 1.0) - (A + 1.0) * cosine),
-                (A + 1.0) - (A - 1.0) * cosine - beta);
+      Biquad section;
+      section.b = {(high + band * damping + low * k2) / a0, 2.0 * (low * k2 - high) / a0,
+                   (high - band * damping + low * k2) / a0};
+      section.a = {1.0, 2.0 * (k2 - 1.0) / a0, (1.0 - damping + k2) / a0};
+      return section;
     }
-
-    static void configureHighPassCoefficients(std::array<double, 3>& b, std::array<double, 3>& a,
-                                              double sample_rate, double frequency_hz, double q) {
-      constexpr double pi = 3.14159265358979323846;
-
-      const double omega = 2.0 * pi * frequency_hz / sample_rate;
-      const double sine = std::sin(omega);
-      const double cosine = std::cos(omega);
-      const double alpha = sine / (2.0 * q);
-
-      b = {
-          (1.0 + cosine) / 2.0,
-          -(1.0 + cosine),
-          (1.0 + cosine) / 2.0,
-      };
-
-      normalize(b, a, 1.0 + alpha, -2.0 * cosine, 1.0 - alpha);
-    }
-
-    static std::array<std::array<double, 3>, 2>
-    designHighShelf(double sample_rate, double frequency_hz, double gain_db, double slope) {
-      std::array<double, 3> b{};
-      std::array<double, 3> a{};
-      configureShelfCoefficients(b, a, sample_rate, frequency_hz, gain_db, slope);
-      return {b, a};
-    }
-
-    static std::array<std::array<double, 3>, 2> designHighPass(double sample_rate,
-                                                               double frequency_hz, double q) {
-      std::array<double, 3> b{};
-      std::array<double, 3> a{};
-      configureHighPassCoefficients(b, a, sample_rate, frequency_hz, q);
-      return {b, a};
-    }
-
-    static constexpr double kHighShelfFrequencyHz = 1681.974450955533;
-    static constexpr double kHighShelfGainDb = 4.0;
-    static constexpr double kHighPassFrequencyHz = 38.13547087602444;
-    static constexpr double kHighPassQ = 0.5003270373238773;
 
     Biquad highShelf;
     Biquad highPass;
