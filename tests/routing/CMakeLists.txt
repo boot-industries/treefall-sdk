@@ -10,6 +10,10 @@ orpheus_add_gtest(routing_matrix_test
     LIBS orpheus_routing
     INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core)
 
+# True-peak readings of known signals
+orpheus_add_gtest(true_peak_meter_test
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core)
+
 if(TARGET Orpheus::diagnostics)
     orpheus_add_gtest(loudness_meter_test
         LIBS Orpheus::diagnostics)

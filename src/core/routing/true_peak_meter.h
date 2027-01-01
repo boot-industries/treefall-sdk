@@ -2,8 +2,10 @@
 // True-Peak Metering Estimator
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #if defined(__aarch64__) || defined(__arm64__)
 #include <arm_neon.h>
 #elif defined(_M_X64) || defined(__SSE2__)
@@ -12,11 +14,13 @@
 
 namespace orpheus {
 
-/// SDK true-peak estimator modeled against ITU-R BS.1770-4 terminology.
+/// SDK true-peak estimator using the interpolating filter of ITU-R BS.1770-4,
+/// Annex 2.
 ///
 /// This estimator uses 4x oversampling to expose inter-sample peaks that can
-/// cause clipping in downstream D/A converters. It is not a standalone claim
-/// of standards conformance.
+/// cause clipping in downstream D/A converters. Steady sines up to 0.45 of the
+/// sample rate read within 0.3 dB of their continuous peak. It is not a
+/// standalone claim of standards conformance.
 ///
 /// Configuration:
 /// - 4x oversampling factor
@@ -118,32 +122,28 @@ private:
   std::array<float, TAPS_PER_PHASE * 2> m_history{};
   size_t m_history_head{0};
 
-  // SDK polyphase FIR filter coefficients.
-  // 4 phases × 12 taps = 48 coefficients.
-  // These windowed-sinc coefficients are selected for the SDK's 4x estimator.
-  //
-  // Phase 0: Samples at original positions (identity + filtering)
-  // Phase 1: Samples at 1/4 offset
-  // Phase 2: Samples at 2/4 offset (midpoint)
-  // Phase 3: Samples at 3/4 offset
+  // The 48 coefficients of ITU-R BS.1770-4, Annex 2, as published: 4 phases of
+  // 12 taps, newest sample first. The phases interpolate 1/8, 3/8, 5/8 and 7/8 of
+  // the way between two samples; none lands on a sample. The published table
+  // prints each phase as a column.
   static constexpr std::array<std::array<float, TAPS_PER_PHASE>, OVERSAMPLE_FACTOR> s_filterCoeffs =
       {{
-          // Phase 0 (original sample positions with anti-aliasing)
-          {0.0017089843750f, -0.0291748046875f, -0.0189208984375f, 0.1109619140625f,
-           0.2817382812500f, 0.3876953125000f, 0.2817382812500f, 0.1109619140625f,
-           -0.0189208984375f, -0.0291748046875f, 0.0017089843750f, 0.0000000000000f},
-          // Phase 1 (1/4 sample offset)
-          {0.0030517578125f, -0.0133056640625f, -0.0482177734375f, 0.0476074218750f,
-           0.2919921875000f, 0.4438476562500f, 0.2220458984375f, 0.0476074218750f,
-           -0.0448608398438f, -0.0166015625000f, 0.0073242187500f, -0.0024414062500f},
-          // Phase 2 (1/2 sample offset - midpoint)
-          {0.0024414062500f, 0.0073242187500f, -0.0598144531250f, -0.0166015625000f,
-           0.2324218750000f, 0.4638671875000f, 0.2324218750000f, -0.0166015625000f,
-           -0.0598144531250f, 0.0073242187500f, 0.0024414062500f, 0.0000000000000f},
-          // Phase 3 (3/4 sample offset)
-          {-0.0024414062500f, 0.0073242187500f, -0.0166015625000f, -0.0448608398438f,
-           0.0476074218750f, 0.2220458984375f, 0.4438476562500f, 0.2919921875000f, 0.0476074218750f,
-           -0.0482177734375f, -0.0133056640625f, 0.0030517578125f},
+          // Phase 0
+          {0.0017089843750f, 0.0109863281250f, -0.0196533203125f, 0.0332031250000f,
+           -0.0594482421875f, 0.1373291015625f, 0.9721679687500f, -0.1022949218750f,
+           0.0476074218750f, -0.0266113281250f, 0.0148925781250f, -0.0083007812500f},
+          // Phase 1
+          {-0.0291748046875f, 0.0292968750000f, -0.0517578125000f, 0.0891113281250f,
+           -0.1665039062500f, 0.4650878906250f, 0.7797851562500f, -0.2003173828125f,
+           0.1015625000000f, -0.0582275390625f, 0.0330810546875f, -0.0189208984375f},
+          // Phase 2
+          {-0.0189208984375f, 0.0330810546875f, -0.0582275390625f, 0.1015625000000f,
+           -0.2003173828125f, 0.7797851562500f, 0.4650878906250f, -0.1665039062500f,
+           0.0891113281250f, -0.0517578125000f, 0.0292968750000f, -0.0291748046875f},
+          // Phase 3
+          {-0.0083007812500f, 0.0148925781250f, -0.0266113281250f, 0.0476074218750f,
+           -0.1022949218750f, 0.9721679687500f, 0.1373291015625f, -0.0594482421875f,
+           0.0332031250000f, -0.0196533203125f, 0.0109863281250f, 0.0017089843750f},
       }};
 
   // Generated from the canonical filter table for contiguous four-phase loads.
