@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 // True-peak readings of known signals, in dB relative to full scale.
-#include "../../src/core/routing/true_peak_meter.h"
+#include <orpheus/true_peak_meter.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <numbers>
 #include <ostream>
@@ -82,11 +84,64 @@ TEST(TruePeakMeterTest, LowFrequenciesReadWithinFiveHundredthsOfADb) {
   }
 }
 
+// Every output against a plain convolution with the table printed in ITU-R
+// BS.1770-4, Annex 2. Phases 2 and 3 are phases 1 and 0 reversed.
+TEST(TruePeakMeterTest, EverySampleMatchesThePublishedFilter) {
+  constexpr std::array<std::array<double, 12>, 2> published = {{
+      {0.0017089843750, 0.0109863281250, -0.0196533203125, 0.0332031250000, -0.0594482421875,
+       0.1373291015625, 0.9721679687500, -0.1022949218750, 0.0476074218750, -0.0266113281250,
+       0.0148925781250, -0.0083007812500},
+      {-0.0291748046875, 0.0292968750000, -0.0517578125000, 0.0891113281250, -0.1665039062500,
+       0.4650878906250, 0.7797851562500, -0.2003173828125, 0.1015625000000, -0.0582275390625,
+       0.0330810546875, -0.0189208984375},
+  }};
+
+  std::vector<double> newestFirst(12, 0.0);
+  orpheus::TruePeakMeter meter;
+  for (std::uint32_t index = 0; index < 4096; ++index) {
+    const int quantized = static_cast<int>((index * 73u + 19u) % 257u) - 128;
+    const float sample = static_cast<float>(quantized) / 128.0f;
+    newestFirst.insert(newestFirst.begin(), sample);
+    newestFirst.pop_back();
+
+    double expected = std::abs(static_cast<double>(sample));
+    for (const auto& phase : published) {
+      double forward = 0.0;
+      double reversed = 0.0;
+      for (std::size_t tap = 0; tap < phase.size(); ++tap) {
+        forward += newestFirst[tap] * phase[tap];
+        reversed += newestFirst[tap] * phase[phase.size() - 1 - tap];
+      }
+      expected = std::max({expected, std::abs(forward), std::abs(reversed)});
+    }
+    ASSERT_NEAR(meter.process(sample), expected, 2.0e-6) << "sample " << index;
+  }
+}
+
+TEST(TruePeakMeterTest, ResetForgetsEarlierSamples) {
+  orpheus::TruePeakMeter meter;
+  const std::vector<float> loud(64, 1.0f);
+  (void)meter.processBuffer(loud.data(), loud.size());
+  meter.reset();
+  EXPECT_EQ(meter.process(0.0f), 0.0f);
+  EXPECT_EQ(meter.processBuffer(nullptr, 0), 0.0f);
+}
+
+// The documented way to catch a peak at the end of a signal.
+TEST(TruePeakMeterTest, TrailingSilenceCompletesTheLastPeak) {
+  const std::array<float, 2> ending = {0.9f, 0.9f};
+  const std::array<float, 12> silence{};
+  orpheus::TruePeakMeter meter;
+  EXPECT_FLOAT_EQ(meter.processBuffer(ending.data(), ending.size()), 0.9f);
+  EXPECT_GT(meter.processBuffer(silence.data(), silence.size()), 1.0f);
+  EXPECT_EQ(meter.process(0.0f), 0.0f);
+}
+
 TEST(TruePeakMeterTest, SteadyLevelReadsItsOwnValue) {
   const std::vector<float> steady(4800, 0.5f);
   orpheus::TruePeakMeter meter;
   // Let the step at the start leave the filter: it overshoots by design.
-  meter.processBuffer(steady.data(), 64);
+  (void)meter.processBuffer(steady.data(), 64);
   EXPECT_NEAR(toDb(meter.processBuffer(steady.data(), steady.size())), toDb(0.5), 0.05);
 }
 

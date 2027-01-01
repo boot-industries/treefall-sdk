@@ -2,8 +2,7 @@
 #pragma once
 
 #include <orpheus/routing_matrix.h>
-
-#include "true_peak_meter.h"
+#include <orpheus/true_peak_meter.h>
 
 #include <array>
 #include <atomic>

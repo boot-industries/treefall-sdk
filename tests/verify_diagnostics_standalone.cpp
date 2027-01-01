@@ -2,6 +2,7 @@
 #include <orpheus/audio_driver.h>
 #include <orpheus/loudness_meter.h>
 #include <orpheus/performance_monitor.h>
+#include <orpheus/true_peak_meter.h>
 
 #include <cmath>
 
@@ -166,5 +167,16 @@ int main() {
   float silence = 0.0f;
   meter.processBuffer(&silence, 1);
   (void)meter.integratedLufs();
+
+  // A full-scale sine at a quarter of the sample rate, sampled 45 degrees off its
+  // peaks: the samples stay at 0.7071, the peak between them is 1.
+  orpheus::TruePeakMeter truePeak;
+  float peak = 0.0f;
+  for (int index = 0; index < 64; ++index) {
+    peak = std::fmax(peak, truePeak.process(index % 4 < 2 ? 0.70710678f : -0.70710678f));
+  }
+  if (peak < 0.95f || peak > 1.2f) {
+    return 10;
+  }
   return 0;
 }

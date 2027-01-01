@@ -18,6 +18,12 @@ Rebuild every C++ consumer against matching headers and libraries: `LoudnessMete
 to about 15 KB, and the oscillator table is compiled from a public header. No function
 signature changes. The C ABI is unchanged.
 
+### Added
+
+- **`TruePeakMeter`** (`treefall/true_peak_meter.h`, target `Treefall::diagnostics`) is
+  the true-peak meter that routing uses, now public. One instance measures one channel;
+  `process()` and `processBuffer()` never allocate and are safe in an audio callback.
+
 ### Fixed
 
 - **True-peak readings.** The interpolation filter did not match ITU-R BS.1770-4, Annex 2.

@@ -139,7 +139,7 @@ target_link_libraries(my_app PRIVATE Treefall::diagnostics Treefall::audio_utils
 ```
 
 - `Treefall::diagnostics` exposes
-  `performance_monitor.h` and `loudness_meter.h`. Use
+  `performance_monitor.h`, `loudness_meter.h` and `true_peak_meter.h`. Use
   `createStandalonePerformanceMonitor()` when no `SessionGraph` is involved.
   `latencyMs` is estimated callback-buffer duration, not measured route latency;
   use complete directional route data for measured terms. Metrics are independent
