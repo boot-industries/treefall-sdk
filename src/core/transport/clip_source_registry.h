@@ -49,6 +49,22 @@ struct OpenedClipMedia {
   AudioFileMetadata metadata;               // engine-rate timeline
 };
 
+class ClipSourceRegistry;
+
+/// What ITransportController::prepareClipMedia() hands to commitPreparedClip(). Written once by
+/// the preparing thread before it is shared; afterwards only a commit touches it, under the
+/// registry lock.
+class PreparedClipMedia {
+public:
+  ClipPreparationTicket ticket;
+  OpenedClipMedia media;
+  std::shared_ptr<IClipSource> source;
+  bool hasMetadata{false};
+  ClipMetadata metadata{};
+  const ClipSourceRegistry* owner{nullptr};
+  bool committed{false};
+};
+
 /// Control-side registry of the transport's registered clip sources.
 ///
 /// Owns every registered clip's reader, prepared/streaming source, persistent
@@ -59,8 +75,9 @@ struct OpenedClipMedia {
 ///
 /// Locks:
 /// - `mutex_` (the registry lock) guards the map structure, the session
-///   defaults, the `streamWorker_` pointer, the output count and every write of
-///   `Entry::routingGroup`. It is held only to look a clip up or to publish one.
+///   defaults, the `streamWorker_` pointer, the output count, the preparation
+///   tickets and every write of `Entry::routingGroup`. It is held only to look a
+///   clip up or to publish one.
 /// - `Entry::mutex` (the clip lock) guards every other field of its entry and is
 ///   held for the whole control call on that clip, file reads and waits on the
 ///   stream worker included. Calls on different clips never wait for each other.
@@ -177,6 +194,18 @@ public:
   /// Open a file with no lock held, then publish it as the handle's entry.
   SessionGraphError registerClipAudioImpl(ClipHandle handle, const std::string& file_path,
                                           const ClipMetadata* initialMetadata);
+  /// Issue the handle's only valid preparation ticket.
+  SessionGraphError beginPreparation(ClipHandle handle, ClipPreparationTicket& ticket);
+  /// Open, hash and decode or prime a file for a ticket. Any thread; no lock held over file work.
+  SessionGraphError prepareMedia(const ClipPreparationTicket& ticket, const std::string& file_path,
+                                 const ClipMetadata* metadata,
+                                 std::shared_ptr<PreparedClipMedia>& prepared);
+  /// Publish prepared media as its handle's entry if the ticket is still current.
+  SessionGraphError commitPrepared(const std::shared_ptr<PreparedClipMedia>& prepared);
+  /// Make the handle's outstanding ticket stale. Caller holds mutex().
+  void dropPreparationLocked(ClipHandle handle) {
+    pendingPreparations_.erase(handle);
+  }
   SessionGraphError validateClipMetadataFields(const AudioFileMetadata& file,
                                                const ClipMetadata& metadata,
                                                int64_t& trimOut) const;
@@ -225,6 +254,18 @@ private:
   SessionGraphError validateInitialMetadata(const AudioFileMetadata& file,
                                             const ClipMetadata& metadata) const;
 
+  /// Build a playback source ready at `start`: the whole file decoded, or a streaming source
+  /// attached to the worker and primed. File I/O: caller never holds mutex_.
+  SessionGraphError buildSource(const std::shared_ptr<IAudioFileReader>& reader,
+                                const AudioFileMetadata& file, int64_t start, bool loopEnabled,
+                                StreamingClipSource::PrimeReservation* reservation,
+                                std::shared_ptr<IClipSource>& source);
+
+  /// Make a streaming source ready to play from `start`: its loop anchor, then either the command
+  /// prime a start carries or the steady window. Waits on the stream worker.
+  SessionGraphError primeStreaming(StreamingClipSource& streaming, int64_t start, bool loopEnabled,
+                                   StreamingClipSource::PrimeReservation* reservation) const;
+
   /// Admit an opened file against the current output count and group widths and insert its entry.
   /// Caller holds mutex_. `opened` is consumed only on OK.
   SessionGraphError publishEntryLocked(ClipHandle handle, OpenedClipMedia&& opened,
@@ -244,6 +285,9 @@ private:
 
   mutable std::mutex mutex_;
   std::unordered_map<ClipHandle, std::shared_ptr<Entry>> entries_; // guarded by mutex_
+  // Serial of each handle's current preparation ticket. Guarded by mutex_.
+  std::unordered_map<ClipHandle, uint64_t> pendingPreparations_;
+  uint64_t nextPreparationSerial_{1};
 
   // Streaming-source machinery. The worker thread is created
   // lazily when the first streaming source is prepared (short-clip-only hosts

@@ -372,6 +372,11 @@ public:
   SessionGraphError scheduleTransition(const ScheduledTransition& transition,
                                        StartRequestTag requestTag) override;
   SessionGraphError cancelScheduledStart(StartRequestTag requestTag) override;
+  SessionGraphError beginClipPreparation(ClipHandle handle, ClipPreparationTicket& ticket) override;
+  SessionGraphError prepareClipMedia(const ClipPreparationTicket& ticket,
+                                     const std::string& file_path, const ClipMetadata* metadata,
+                                     std::shared_ptr<PreparedClipMedia>& prepared) override;
+  SessionGraphError commitPreparedClip(const std::shared_ptr<PreparedClipMedia>& prepared) override;
 
   // ITransportController interface
   SessionGraphError startClip(ClipHandle handle, StartRequestTag requestTag = 0) override;

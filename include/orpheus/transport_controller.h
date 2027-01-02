@@ -346,6 +346,17 @@ struct ClipMetadata {
   std::array<ClipPlaybackSegment, kMaxClipPlaybackSegments> segments{};
   ClipDspProgram dsp;
 };
+/// One off-thread preparation of a clip handle, issued by
+/// ITransportController::beginClipPreparation().
+struct ClipPreparationTicket {
+  ClipHandle handle = 0;
+  uint64_t serial = 0; ///< Never zero in an issued ticket
+};
+
+/// A file opened, fingerprinted and made ready to play for one ticket. Opaque.
+/// Destroying it closes the file and frees the audio; no controller call is needed.
+class PreparedClipMedia;
+
 /// Session-level default metadata for new clips.
 ///
 /// These values are copied when registerClipAudio() creates a registry entry;
@@ -1530,6 +1541,67 @@ public:
   ///         start carries (unknown, fired or settled); NotReady when the command pool is full.
   ///         The default returns NotSupported. Adding this virtual requires a C++ rebuild.
   virtual SessionGraphError cancelScheduledStart(StartRequestTag /*requestTag*/) {
+    return SessionGraphError::NotSupported;
+  }
+
+  /// Begin preparing media for an unregistered handle away from the control thread.
+  ///
+  /// The three calls split registration so that no control call does file work:
+  /// beginClipPreparation() on the control thread issues a ticket, prepareClipMedia() on any
+  /// thread does all the file work, and commitPreparedClip() on the control thread registers the
+  /// result, ready to start. The new ticket is the handle's only valid one. A ticket goes stale
+  /// when a newer one is issued for the handle, when any call registers the handle, and when
+  /// unregisterClipAudio() returns OK for it, whether or not it was registered. To cancel a
+  /// preparation, let its ticket go stale or drop the prepared media.
+  ///
+  /// Control thread; no file work.
+  /// @param ticket Receives the ticket on OK; cleared otherwise
+  /// @return OK; InvalidHandle for handle 0; NotReady while the handle is registered.
+  ///         The default returns NotSupported. Adding this virtual requires a C++ rebuild; an old
+  ///         prebuilt subclass must not receive this call. The stable C ABI tables are unchanged.
+  virtual SessionGraphError beginClipPreparation(ClipHandle /*handle*/,
+                                                 ClipPreparationTicket& /*ticket*/) {
+    return SessionGraphError::NotSupported;
+  }
+
+  /// Open, fingerprint and decode or prime a file for one ticket.
+  ///
+  /// Any thread, never the audio thread. Blocks on file work and holds no registry or clip lock
+  /// while it opens, hashes, decodes or primes, so other control calls are not delayed. On OK the
+  /// file was opened and hashed once and its playback source is ready: fully decoded up to the
+  /// controller's whole-file limit, else streamed with the program start already cached. Nothing
+  /// is registered. Independent calls may run at the same time. The controller must outlive every
+  /// call in progress.
+  ///
+  /// @param metadata Complete initial metadata installed at commit, or null for session defaults
+  /// @param prepared Cleared first; receives the prepared media on OK
+  /// @return OK; InvalidHandle for a ticket with handle 0; InvalidParameter for serial 0 or an
+  ///         empty path; PreparationSuperseded, before any file work, for a stale ticket; open
+  ///         and source-width errors as registerClipAudio(); with `metadata`, its validation
+  ///         errors as registerClipAudioWithMetadata(); NotReady or InternalError when the audio
+  ///         cannot be read.
+  ///         The default returns NotSupported. Adding this virtual requires a C++ rebuild; an old
+  ///         prebuilt subclass must not receive this call. The stable C ABI tables are unchanged.
+  virtual SessionGraphError prepareClipMedia(const ClipPreparationTicket& /*ticket*/,
+                                             const std::string& /*file_path*/,
+                                             const ClipMetadata* /*metadata*/,
+                                             std::shared_ptr<PreparedClipMedia>& /*prepared*/) {
+    return SessionGraphError::NotSupported;
+  }
+
+  /// Register prepared media under its ticket's handle, ready to start.
+  ///
+  /// Control thread; no file work. Publishes as registerClipAudioWithMetadata() does, admitting
+  /// the file against the current output count and group width, and consumes `prepared`. Every
+  /// refusal changes nothing and leaves `prepared` as it was.
+  ///
+  /// @return OK; InvalidParameter for null media, media already committed or prepared by another
+  ///         controller, or a refused width; PreparationSuperseded for a stale ticket; metadata
+  ///         validation errors as registerClipAudioWithMetadata().
+  ///         The default returns NotSupported. Adding this virtual requires a C++ rebuild; an old
+  ///         prebuilt subclass must not receive this call. The stable C ABI tables are unchanged.
+  virtual SessionGraphError
+  commitPreparedClip(const std::shared_ptr<PreparedClipMedia>& /*prepared*/) {
     return SessionGraphError::NotSupported;
   }
 };

@@ -63,6 +63,11 @@ if(TARGET orpheus_audio_io)
         LABELS "extended;stress")
     endif()
 
+    # File work on one clip never delays a call on another; ticketed off-thread preparation.
+    orpheus_add_gtest(clip_registration_isolation_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes})
+
     # Clip gain tests
     orpheus_add_gtest(clip_gain_test
         LIBS ${_transport_libs}

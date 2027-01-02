@@ -713,6 +713,23 @@ SessionGraphError TransportController::registerClipAudioWithMetadata(ClipHandle 
   return m_sourceRegistry.registerClipAudioImpl(handle, file_path, &metadata);
 }
 
+SessionGraphError TransportController::beginClipPreparation(ClipHandle handle,
+                                                            ClipPreparationTicket& ticket) {
+  return m_sourceRegistry.beginPreparation(handle, ticket);
+}
+
+SessionGraphError
+TransportController::prepareClipMedia(const ClipPreparationTicket& ticket,
+                                      const std::string& file_path, const ClipMetadata* metadata,
+                                      std::shared_ptr<PreparedClipMedia>& prepared) {
+  return m_sourceRegistry.prepareMedia(ticket, file_path, metadata, prepared);
+}
+
+SessionGraphError
+TransportController::commitPreparedClip(const std::shared_ptr<PreparedClipMedia>& prepared) {
+  return m_sourceRegistry.commitPrepared(prepared);
+}
+
 SessionGraphError TransportController::prepareClipAudio(ClipHandle handle) {
   if (handle == 0) {
     return SessionGraphError::InvalidHandle;
@@ -753,6 +770,8 @@ SessionGraphError TransportController::unregisterClipAudio(ClipHandle handle) {
   if (!locked) {
     // Idempotent: releasing an unregistered handle is a no-op success so hosts
     // can call it unconditionally on slot teardown.
+    std::lock_guard<std::mutex> registryLock(m_sourceRegistry.mutex());
+    m_sourceRegistry.dropPreparationLocked(handle);
     return SessionGraphError::OK;
   }
   auto& entry = *locked;
@@ -769,6 +788,7 @@ SessionGraphError TransportController::unregisterClipAudio(ClipHandle handle) {
   std::lock_guard<std::mutex> registryLock(m_sourceRegistry.mutex());
   entry.retired = true;
   m_sourceRegistry.entries().erase(handle);
+  m_sourceRegistry.dropPreparationLocked(handle);
   return SessionGraphError::OK;
 }
 
