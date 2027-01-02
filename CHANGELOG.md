@@ -69,6 +69,11 @@ subclass must not receive the new calls. The C ABI is unchanged.
 
 ### Fixed
 
+- **A clip with a fade-out stops at its OUT point.** The fade-out ends at OUT, but the voice
+  then stayed for one more fade length, silent: `onClipStopped()` came that much late,
+  `getClipState()` read `Stopping`, and a host that plays the clip again when it has stopped
+  left a gap as long as the fade. The voice now retires at OUT. Rendered audio is unchanged,
+  and a clip without a fade-out keeps its 10 ms de-click tail.
 - **Registration blocked every other clip.** Opening, hashing and decoding a file held one
   lock shared by all clips, so a slow or unreachable file delayed starting a clip that was
   ready. File work now holds no shared lock.

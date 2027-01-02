@@ -316,7 +316,10 @@ struct ClipPlaybackSegment {
 
 /// Clip metadata for batch updates.
 ///
-/// `fadeOut*` defines the envelope at a natural trim-OUT boundary. The
+/// `fadeOut*` defines the envelope at a natural trim-OUT boundary. It lies inside
+/// the program: the voice is silent at trim OUT and retires there, so
+/// onClipStopped() follows the end of the fade and not one fade length later.
+/// Without a fade-out the voice retires after a 10 ms de-click tail. The
 /// `stopFadeOut*` fields independently define the envelope for an operator
 /// stop: stopClip(), stopAllClips(), stopOtherClips(), or group choke.
 struct ClipMetadata {

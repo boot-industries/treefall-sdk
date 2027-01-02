@@ -3668,7 +3668,7 @@ TEST_F(StreamingSeekMatrixTest, StopFadeCrossingTrimOutWrapsWithoutPageMiss) {
   }
 }
 
-TEST_F(StreamingSeekMatrixTest, LoopEnabledDuringNaturalEndTailStaysSilentWithoutPageMiss) {
+TEST_F(StreamingSeekMatrixTest, LoopEnabledAfterANaturalEndFadeDoesNotReviveTheClip) {
   const int64_t page = static_cast<int64_t>(StreamingClipSource::kPageFrames);
   constexpr uint32_t block = 64;
   constexpr double rate = 0.967;
@@ -3698,7 +3698,7 @@ TEST_F(StreamingSeekMatrixTest, LoopEnabledDuringNaturalEndTailStaysSilentWithou
   ASSERT_TRUE(waitForResident(*source, trimOut / page * page));
   // The first output frame at or past trim-out begins the natural end.
   const auto naturalEndFrame = static_cast<size_t>(std::ceil(static_cast<double>(lead) / rate));
-  // 0.3 s into the tail, a metadata update switches looping on.
+  // 0.3 s after the end, a metadata update switches looping on.
   renderPaced(*transport, captured, block, (naturalEndFrame + 14400) / block);
   auto metadata = transport->getClipMetadata(1);
   ASSERT_TRUE(metadata.has_value());
@@ -3913,7 +3913,8 @@ TEST_F(StreamingSeekMatrixTest,
 // StopFadeEnvelopeTest.NonLoopedOutBoundaryHasNoHardCut). The in-window fade-out is skipped
 // here, so a loop-on update must not change that tail either.
 void renderNaturalEndWithDefaultFade(const std::string& path, bool switchLoopOnInTail,
-                                     SeekCallback& callback, std::vector<float>& captured) {
+                                     SeekCallback& callback, std::vector<float>& captured,
+                                     bool stopAllInTail = false) {
   const int64_t page = static_cast<int64_t>(StreamingClipSource::kPageFrames);
   constexpr uint32_t block = 64;
   const int64_t lead = 1000;
@@ -3940,6 +3941,9 @@ void renderNaturalEndWithDefaultFade(const std::string& path, bool switchLoopOnI
     ASSERT_TRUE(metadata.has_value());
     metadata->loopEnabled = true;
     ASSERT_EQ(transport->updateClipMetadata(1, *metadata), SessionGraphError::OK);
+  }
+  if (stopAllInTail) {
+    ASSERT_EQ(transport->stopAllClips(), SessionGraphError::OK);
   }
   renderPaced(*transport, captured, block, 24);
   EXPECT_EQ(transport->getClipState(1), PlaybackState::Stopped);
@@ -3968,53 +3972,22 @@ TEST_F(StreamingSeekMatrixTest,
   EXPECT_EQ(toggledCallback.underruns.load(), 0);
 }
 
-TEST_F(StreamingSeekMatrixTest, StopAllInANaturalEndTailAfterLoopOnStaysSilentAndNeverWraps) {
-  // Natural end, looping switched on during the tail, then Stop All. stopClip(), stopOtherClips()
-  // and the group choke skip a voice that is already fading; Stop All takes the tail over with the
-  // operator length (it leaves a voice already in an operator stop fade alone). The voice has
-  // already ended: it must not wrap into the loop and play the clip's start.
-  const int64_t page = static_cast<int64_t>(StreamingClipSource::kPageFrames);
-  constexpr uint32_t block = 64;
-  constexpr double rate = 0.967;
-  const int64_t trimOut = 5 * page + 7000;
-  const int64_t lead = 3000;
-  auto transport = makeStreamingTransport(block);
-  SeekCallback callback;
-  FadeClipSetup setup;
-  setup.trimIn = 2 * page - 256;
-  setup.trimOut = trimOut;
-  setup.rate = rate;
-  setup.loop = false;
-  setup.stopFadeSeconds = 0.3;
-  setup.naturalFadeOutSeconds = 0.75;
-  ASSERT_NO_FATAL_FAILURE(configureFadeClip(*transport, callback, 1,
-                                            writeFloatWav(s_directory, "dc.wav", false), setup,
-                                            VoiceMode::Polyphonic));
-  ASSERT_EQ(transport->startClip(1), SessionGraphError::OK);
-  std::vector<float> out;
-  renderBlocks(*transport, out, block, 2);
-  auto source = TransportControllerTestAccess::source(*transport, 1);
-  ASSERT_TRUE(source);
-  ASSERT_EQ(transport->seekClip(1, trimOut - lead), SessionGraphError::OK);
-  std::vector<float> captured;
-  renderPaced(*transport, captured, block, 1);
-  ASSERT_TRUE(waitForResident(*source, trimOut / page * page));
-  const auto naturalEndFrame = static_cast<size_t>(std::ceil(static_cast<double>(lead) / rate));
-  renderPaced(*transport, captured, block, (naturalEndFrame + 4800) / block);
-  auto metadata = transport->getClipMetadata(1);
-  ASSERT_TRUE(metadata.has_value());
-  metadata->loopEnabled = true;
-  ASSERT_EQ(transport->updateClipMetadata(1, *metadata), SessionGraphError::OK);
-  renderPaced(*transport, captured, block, 20);
-  ASSERT_EQ(transport->stopAllClips(), SessionGraphError::OK);
-  renderPaced(*transport, captured, block, 400);
-
-  for (size_t frame = naturalEndFrame; frame < captured.size(); ++frame) {
-    ASSERT_EQ(captured[frame], 0.0f) << "audio past trim-out at output frame " << frame;
-  }
-  EXPECT_EQ(callback.loops.load(), 0);
-  EXPECT_EQ(callback.underruns.load(), 0);
-  EXPECT_EQ(transport->getClipState(1), PlaybackState::Stopped);
+TEST_F(StreamingSeekMatrixTest, StopAllInANaturalEndTailAfterLoopOnNeverWraps) {
+  // Natural end, looping switched on during the default tail, then Stop All, which takes the tail
+  // over with the operator fade. The voice has already ended: it must not wrap into the loop.
+  const std::string rampPath = writeFloatWav(s_directory, "ramp.wav", true);
+  SeekCallback plainCallback;
+  SeekCallback toggledCallback;
+  std::vector<float> plain;
+  std::vector<float> toggled;
+  ASSERT_NO_FATAL_FAILURE(
+      renderNaturalEndWithDefaultFade(rampPath, false, plainCallback, plain, true));
+  ASSERT_NO_FATAL_FAILURE(
+      renderNaturalEndWithDefaultFade(rampPath, true, toggledCallback, toggled, true));
+  EXPECT_EQ(plain, toggled);
+  EXPECT_EQ(plain.back(), 0.0f);
+  EXPECT_EQ(toggledCallback.loops.load(), 0);
+  EXPECT_EQ(toggledCallback.underruns.load(), 0);
 }
 
 TEST_F(StreamingSeekMatrixTest, WholeDecodedLoopStopFadeTailIsTheWrappedLoop) {

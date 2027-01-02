@@ -200,7 +200,7 @@ bool voiceReadsToWindowEnd(const ActiveClip& clip, bool loopEnabled) noexcept {
 /// What a voice will read after its cursor. A voice whose program wraps reads up to its window
 /// end and then from its jump target, whether it plays or fades out. Every other voice reads
 /// linearly: the last window of a program that ends, an operator stop without looping, and the
-/// natural-ending fade-out, which reads past trim-out.
+/// default tail of a program without a fade-out, which reads past trim-out.
 VoiceProgram voiceProgram(const ActiveClip& clip) noexcept {
   if (!voiceWrapsAtWindowEnd(clip, clip.loopEnabled))
     return {clip.fileLengthSamples, -1};
@@ -751,20 +751,16 @@ void TransportController::renderSpan(float* const* outputBuffers, size_t numFram
   while (i < m_activeClipCount) {
     ActiveClip& clip = m_activeClips[i];
 
+    // A paused voice never reaches natural-end or loop handling while it is held.
+    if (!clip.isStopping && !clip.pauseHold && clip.currentSample >= playbackWindowEnd(clip)) {
+      (void)handlePlaybackBoundary(clip, clip.loopEnabled);
+    }
     if (clip.isStopping) {
       // A held voice is already silent: a stop retires it in the block that consumes it.
       if (voiceHeldSilent(clip) || clip.stopFadeFramesElapsed >= stopFadeSamples(clip)) {
         retireVoice(clip);
         continue;
       }
-
-      ++i;
-      continue;
-    }
-
-    // A paused voice never reaches natural-end or loop handling while it is held.
-    if (!clip.pauseHold && clip.currentSample >= playbackWindowEnd(clip)) {
-      (void)handlePlaybackBoundary(clip, clip.loopEnabled);
     }
     ++i;
   }
@@ -975,7 +971,9 @@ int64_t TransportController::stopFadeSamples(const ActiveClip& clip) const noexc
   if (!clip.isNaturalEnding) {
     return clip.stopFadeOutSamples;
   }
-  return clip.fadeOutSamples != 0 ? clip.fadeOutSamples : static_cast<int64_t>(m_fadeOutSamples);
+  // A configured fade-out lies inside the program and is silent at its end: nothing is left to
+  // render. Without one, the default tail de-clicks the end.
+  return clip.fadeOutSamples != 0 ? 0 : static_cast<int64_t>(m_fadeOutSamples);
 }
 
 PlaybackBoundaryAction TransportController::handlePlaybackBoundary(ActiveClip& clip,
@@ -1377,8 +1375,7 @@ void TransportController::settleStartPrime(const TransportCommand& command, bool
 // predicate selects. None of them restarts an operator stop fade already in
 // progress: restarting begins the envelope again at full gain, so a second
 // stop on a fading voice would play the level back up before taking it down.
-// StopAll alone also takes over a natural-end tail, whose own fade-out can be
-// much longer than the operator's stop fade.
+// StopAll alone also takes over the default tail of a natural end.
 template <typename Predicate>
 void TransportController::stopVoicesWhere(const Predicate& shouldStop) noexcept {
   for (size_t i = 0; i < m_activeClipCount; ++i) {

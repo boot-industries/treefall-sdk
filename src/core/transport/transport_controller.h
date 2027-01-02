@@ -634,7 +634,8 @@ private:
   /// Returns the voice identity. Audio thread only.
   uint32_t retriggerVoice(ActiveClip& voice, VoiceMode mode, StartRequestTag tag, bool crossfade);
 
-  /// Length in frames of the stop fade a stopping voice follows. Audio thread only.
+  /// Length in frames of the stop fade a stopping voice follows; zero for a natural end whose
+  /// fade-out is already complete. Audio thread only.
   int64_t stopFadeSamples(const ActiveClip& clip) const noexcept;
 
   /// Retire a voice: remove it and post its ClipStopped event. Audio thread only.
