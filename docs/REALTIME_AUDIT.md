@@ -88,7 +88,8 @@ promises to those worker threads:
   takes no SDK lock but may allocate and block inside the operating-system
   decoder, which the SDK cannot bound or prove otherwise, and it applies no
   deadline to the call. It is for control and worker threads only. A blocked
-  read stalls the media stream worker and with it every streaming source.
+  read stalls its own streaming source; the media stream worker sets that
+  source aside and another of its threads services the rest.
 - On Windows each AAC decoder call enters the multithreaded COM apartment on
   the calling thread and leaves it again (a thread already in a single-threaded
   apartment is used as it is); Media Foundation is started when the decoder is

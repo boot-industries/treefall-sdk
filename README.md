@@ -673,8 +673,8 @@ For WAV, AIFF, FLAC and MP3, `readSamples()` takes no SDK lock and allocates
 nothing after `open()`; `open()`, `seek()`, `close()` and
 `readSamplesEndingAt()` may lock and allocate. AAC `readSamples()` takes no SDK
 lock but may allocate and block inside AudioToolbox or Media Foundation, so it
-belongs on a control or worker thread only; a blocked read stalls every
-streaming source that shares the media worker.
+belongs on a control or worker thread only. A blocked read stalls its own
+streaming source, not the others that share the media worker.
 
 ### Stated limits
 

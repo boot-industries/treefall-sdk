@@ -68,6 +68,11 @@ if(TARGET orpheus_audio_io)
         LIBS ${_transport_libs}
         INCLUDES ${_transport_includes})
 
+    # A read that does not return delays only its own streaming clip.
+    orpheus_add_gtest(stream_worker_isolation_test
+        LIBS ${_transport_libs}
+        INCLUDES ${_transport_includes})
+
     # Per-clip level readings in the realtime telemetry snapshot.
     orpheus_add_gtest(clip_level_telemetry_test
         LIBS ${_transport_libs}

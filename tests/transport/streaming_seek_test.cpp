@@ -48,35 +48,30 @@ public:
   }
 
   // Deterministic drive calls the background worker's actual snapshot/round
-  // functions after parking its thread; no competing scheduler or sleeps.
+  // functions after parking its threads; no competing scheduler or sleeps.
   struct WorkerDrive {
     std::vector<MediaStreamWorker::SourceService> live;
     std::vector<MediaStreamWorker::SourceService> next;
-    std::vector<MediaStreamWorker::PreviousSource> previous;
     size_t cursor{0};
   };
 
   static void parkWorker(MediaStreamWorker& worker) {
-    {
-      std::lock_guard<std::mutex> lock(worker.m_mutex);
-      worker.m_stop = true;
-    }
-    worker.m_wake.notify_all();
-    worker.m_thread.join();
+    worker.stop();
+    worker.m_state->active.store(0); // the drive stands in for the first thread
   }
 
   static void serviceRound(MediaStreamWorker& worker, WorkerDrive& drive) {
     {
-      std::lock_guard<std::mutex> lock(worker.m_mutex);
-      worker.snapshotSources(drive.live, drive.next, drive.previous);
+      std::lock_guard<std::mutex> lock(worker.m_state->mutex);
+      MediaStreamWorker::snapshotSources(*worker.m_state, drive.live, drive.next);
     }
-    MediaStreamWorker::serviceRound(drive.live, drive.cursor);
+    MediaStreamWorker::serviceRound(*worker.m_state, 0, drive.live, drive.cursor);
   }
 
   static void rollbackDrive(WorkerDrive& drive) {
     for (auto& entry : drive.live) {
-      if (entry.command.generation != 0) {
-        entry.source->finishCommandFillFailure(entry.command,
+      if (entry.source->m_workerCommand.generation != 0) {
+        entry.source->finishCommandFillFailure(entry.source->m_workerCommand,
                                                StreamingClipSource::CommandFillState::Cancelled);
       }
     }
@@ -85,8 +80,8 @@ public:
   }
 
   static bool hasExpiredRegistration(MediaStreamWorker& worker) {
-    std::lock_guard<std::mutex> lock(worker.m_mutex);
-    return std::any_of(worker.m_sources.begin(), worker.m_sources.end(),
+    std::lock_guard<std::mutex> lock(worker.m_state->mutex);
+    return std::any_of(worker.m_state->sources.begin(), worker.m_state->sources.end(),
                        [](const auto& source) { return source.expired(); });
   }
 
@@ -2653,6 +2648,32 @@ TEST(StreamingClipSourcePrimeTest, TimeoutCancellationAcknowledgesBeforeFallback
   for (auto& held : reservations) {
     source.releaseCommandPrime(held);
   }
+  EXPECT_FALSE(source.hasPendingCommandPrimes());
+}
+
+TEST(StreamingClipSourcePrimeTest, SlowReadInProgressIsWaitedForWithinTheBound) {
+  // Another read of the source outlasts the 2 s demand wait but ends inside the 2.5 s bound. The
+  // prime then reads its page itself instead of being refused.
+  const int64_t page = static_cast<int64_t>(StreamingClipSource::kPageFrames);
+  auto reader = std::make_shared<FaultReader>(8 * page);
+  ASSERT_TRUE(reader->open("").isOk());
+  StreamingClipSource source(reader, 1, 8 * page);
+  reader->blockReadOnCall(1);
+  std::thread lookAhead([&]() { (void)source.prefill(0, 1); });
+  ASSERT_TRUE(reader->waitUntilReadBlocked(std::chrono::seconds(1)));
+
+  StreamingClipSourceTestAccess::setAttached(source, true);
+  StreamingClipSource::PrimeReservation reservation{};
+  SessionGraphError primeResult = SessionGraphError::InternalError;
+  std::thread control([&]() { primeResult = source.primeForCommand(5 * page, 32, reservation); });
+  ASSERT_TRUE(StreamingClipSourceTestAccess::waitForPending(source, std::chrono::seconds(1)));
+  std::this_thread::sleep_for(std::chrono::milliseconds(2100));
+  reader->releaseBlockedRead();
+  lookAhead.join();
+  control.join();
+  EXPECT_EQ(primeResult, SessionGraphError::OK);
+  ASSERT_NE(reservation.pageMask, 0);
+  source.releaseCommandPrime(reservation);
   EXPECT_FALSE(source.hasPendingCommandPrimes());
 }
 
