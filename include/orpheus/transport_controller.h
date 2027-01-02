@@ -543,13 +543,14 @@ static_assert(std::is_trivially_copyable_v<TransportTimeReference>);
 ///   stopOtherClips(), updateClipTrimPoints(), updateClipFades(), updateClipGain(),
 ///   setClipLoopMode(), updateClipMetadata(), restartClip(), seekClip(), pauseClip(),
 ///   resumeClip(), and the indirect seekToCuePoint() path use bounded MPSC admission.
-/// - **Whole control calls are not realtime-safe.** Registry-dependent
-///   preparation can allocate, lock, or perform file I/O. Registration,
-///   preparation and playback start share the registry lock, so moving file
-///   work to a worker does not prevent another control call from waiting on
-///   it. Reclaiming a reused command payload is also control-side work.
-///   Only ownership acquisition/publication and audio consumption are bounded
-///   nonblocking primitives; this is not a wall-clock wait-free guarantee.
+/// - **Whole control calls are not realtime-safe.** Preparation can allocate,
+///   lock, or perform file I/O. Each registered clip has its own lock, held
+///   for the whole control call on that clip, file work included, so a call on
+///   one clip never waits for file work on another. The registry lock is held
+///   only to look a clip up or to publish one. Reclaiming a reused command
+///   payload is also control-side work. Only ownership acquisition/publication
+///   and audio consumption are bounded nonblocking primitives; this is not a
+///   wall-clock wait-free guarantee.
 /// - **255 usable nodes; at most 32 publication CAS attempts.** Admission order
 ///   is successful publication order, preserving each producer's ordered calls,
 ///   not a scheduler-independent total order for overlapping calls. Refusal
@@ -786,7 +787,8 @@ public:
   /// SessionGraphError::NotReady. The registry entry remains intact until those
   /// lifetimes have drained, so replacement registration cannot race a raw
   /// command source pointer. Calling on an unregistered handle is an idempotent
-  /// SessionGraphError::OK.
+  /// SessionGraphError::OK. The call waits for a control call in progress on the
+  /// same clip, never for one on another clip.
   ///
   /// This is a non-realtime call and must not be invoked from the audio callback.
   ///

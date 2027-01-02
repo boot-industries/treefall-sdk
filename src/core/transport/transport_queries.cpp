@@ -78,19 +78,19 @@ SessionGraphError TransportController::getClipTrimPoints(ClipHandle handle, int6
 
   // If not active, check persistent storage
   {
-    std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
-    auto it = m_sourceRegistry.entries().find(handle);
-    if (it == m_sourceRegistry.entries().end()) {
+    const auto locked = m_sourceRegistry.lockEntry(handle);
+    if (!locked) {
       return SessionGraphError::ClipNotRegistered;
     }
+    const auto& entry = *locked;
 
     // Return persistent metadata (or defaults if not set)
-    trimInSamples = it->second.trimInSamples;
-    trimOutSamples = it->second.trimOutSamples;
+    trimInSamples = entry.trimInSamples;
+    trimOutSamples = entry.trimOutSamples;
 
     // If trim OUT is not set (0), use file duration
     if (trimOutSamples == 0) {
-      trimOutSamples = it->second.metadata.duration_samples;
+      trimOutSamples = entry.metadata.duration_samples;
     }
   }
 
@@ -116,13 +116,13 @@ int64_t TransportController::getClipPosition(ClipHandle handle) const {
 }
 
 bool TransportController::getClipStopOthersMode(ClipHandle handle) const {
-  std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
-  auto it = m_sourceRegistry.entries().find(handle);
-  if (it == m_sourceRegistry.entries().end()) {
+  const auto locked = m_sourceRegistry.lockEntry(handle);
+  if (!locked) {
     return false;
   }
+  const auto& entry = *locked;
 
-  return it->second.stopOthersOnPlay;
+  return entry.stopOthersOnPlay;
 }
 
 std::optional<ClipMetadata> TransportController::getClipMetadata(ClipHandle handle) const {
@@ -130,41 +130,41 @@ std::optional<ClipMetadata> TransportController::getClipMetadata(ClipHandle hand
     return std::nullopt;
   }
 
-  std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
-  auto it = m_sourceRegistry.entries().find(handle);
-  if (it == m_sourceRegistry.entries().end()) {
+  const auto locked = m_sourceRegistry.lockEntry(handle);
+  if (!locked) {
     return std::nullopt;
   }
+  const auto& entry = *locked;
 
   // Build metadata from persistent storage
   ClipMetadata metadata;
-  metadata.trimInSamples = it->second.trimInSamples;
-  metadata.trimOutSamples = it->second.trimOutSamples;
-  metadata.fadeInSeconds = it->second.fadeInSeconds;
-  metadata.fadeOutSeconds = it->second.fadeOutSeconds;
-  metadata.fadeInCurve = it->second.fadeInCurve;
-  metadata.fadeOutCurve = it->second.fadeOutCurve;
-  metadata.stopFadeOutSeconds = it->second.stopFadeOutSeconds;
-  metadata.stopFadeOutCurve = it->second.stopFadeOutCurve;
-  metadata.loopEnabled = it->second.loopEnabled;
-  metadata.segmentCount = it->second.segmentCount;
-  metadata.segments = it->second.segments;
-  metadata.stopOthersOnPlay = it->second.stopOthersOnPlay;
-  metadata.voiceMode = it->second.voiceMode;
-  metadata.gainDb = it->second.gainDb;
-  metadata.muted = it->second.muted;
-  metadata.pan = it->second.pan;
-  metadata.playbackRate = it->second.playbackRate;
-  metadata.playDelaySeconds = it->second.playDelaySeconds;
-  metadata.routingGroup = it->second.routingGroup;
-  metadata.sourceLayout = it->second.sourceLayout;
-  metadata.speakerPatchSize = it->second.speakerPatchSize;
-  metadata.speakerPatch = it->second.speakerPatch;
-  metadata.dsp = it->second.dsp;
+  metadata.trimInSamples = entry.trimInSamples;
+  metadata.trimOutSamples = entry.trimOutSamples;
+  metadata.fadeInSeconds = entry.fadeInSeconds;
+  metadata.fadeOutSeconds = entry.fadeOutSeconds;
+  metadata.fadeInCurve = entry.fadeInCurve;
+  metadata.fadeOutCurve = entry.fadeOutCurve;
+  metadata.stopFadeOutSeconds = entry.stopFadeOutSeconds;
+  metadata.stopFadeOutCurve = entry.stopFadeOutCurve;
+  metadata.loopEnabled = entry.loopEnabled;
+  metadata.segmentCount = entry.segmentCount;
+  metadata.segments = entry.segments;
+  metadata.stopOthersOnPlay = entry.stopOthersOnPlay;
+  metadata.voiceMode = entry.voiceMode;
+  metadata.gainDb = entry.gainDb;
+  metadata.muted = entry.muted;
+  metadata.pan = entry.pan;
+  metadata.playbackRate = entry.playbackRate;
+  metadata.playDelaySeconds = entry.playDelaySeconds;
+  metadata.routingGroup = entry.routingGroup;
+  metadata.sourceLayout = entry.sourceLayout;
+  metadata.speakerPatchSize = entry.speakerPatchSize;
+  metadata.speakerPatch = entry.speakerPatch;
+  metadata.dsp = entry.dsp;
 
   // If trim OUT is not set (0), use file duration
   if (metadata.trimOutSamples == 0) {
-    metadata.trimOutSamples = it->second.metadata.duration_samples;
+    metadata.trimOutSamples = entry.metadata.duration_samples;
   }
 
   return metadata;
@@ -196,12 +196,12 @@ bool TransportController::isClipLooping(ClipHandle handle) const {
 }
 
 VoiceMode TransportController::getClipVoiceMode(ClipHandle handle) const {
-  std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
-  auto it = m_sourceRegistry.entries().find(handle);
-  if (it == m_sourceRegistry.entries().end()) {
+  const auto locked = m_sourceRegistry.lockEntry(handle);
+  if (!locked) {
     return VoiceMode::Polyphonic;
   }
-  return it->second.voiceMode;
+  const auto& entry = *locked;
+  return entry.voiceMode;
 }
 
 size_t TransportController::getActiveVoiceCount(ClipHandle handle) const {
@@ -340,13 +340,13 @@ ActiveVoiceSnapshot TransportController::getActiveVoiceSnapshot() const noexcept
 }
 
 std::vector<CuePoint> TransportController::getCuePoints(ClipHandle handle) const {
-  std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
-  auto it = m_sourceRegistry.entries().find(handle);
-  if (it == m_sourceRegistry.entries().end()) {
+  const auto locked = m_sourceRegistry.lockEntry(handle);
+  if (!locked) {
     return {}; // Return empty vector if clip not found
   }
+  const auto& entry = *locked;
 
-  return it->second.cuePoints; // Return copy of cue points
+  return entry.cuePoints; // Return copy of cue points
 }
 
 } // namespace orpheus

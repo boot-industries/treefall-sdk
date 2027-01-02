@@ -97,11 +97,36 @@ ClipSourceRegistry::ClipSourceRegistry(uint32_t sampleRate, const TransportConfi
       m_groupOutputWidths(groupOutputWidths) {}
 
 void ClipSourceRegistry::setPreparedSourceMaxFrames(int64_t maxFrames) noexcept {
-  preparedSourceMaxFrames_ = maxFrames;
+  preparedSourceMaxFrames_.store(maxFrames, std::memory_order_relaxed);
 }
 
 int64_t ClipSourceRegistry::preparedSourceMaxFrames() const noexcept {
-  return preparedSourceMaxFrames_;
+  return preparedSourceMaxFrames_.load(std::memory_order_relaxed);
+}
+
+ClipSourceRegistry::LockedEntry ClipSourceRegistry::lockEntry(ClipHandle handle) const {
+  LockedEntry locked;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = entries_.find(handle);
+    if (it == entries_.end()) {
+      return locked;
+    }
+    locked.entry_ = it->second;
+  }
+  locked.lock_ = std::unique_lock<std::mutex>(locked.entry_->mutex);
+  if (locked.entry_->retired) {
+    return {};
+  }
+  return locked;
+}
+
+MediaStreamWorker& ClipSourceRegistry::streamWorker() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!streamWorker_) {
+    streamWorker_ = std::make_unique<MediaStreamWorker>();
+  }
+  return *streamWorker_;
 }
 
 void ClipSourceRegistry::setSessionDefaults(const SessionDefaults& defaults) {
@@ -177,12 +202,14 @@ SessionGraphError ClipSourceRegistry::registerClipAudioImpl(ClipHandle handle,
   }
 
   // Store reader and metadata for this clip.
-  Entry entry;
+  std::shared_ptr<Entry> created;
   try {
-    entry.commandLifetime = std::make_unique<SourceCommandLifetime>();
+    created = std::make_shared<Entry>();
+    created->commandLifetime = std::make_unique<SourceCommandLifetime>();
   } catch (const std::bad_alloc&) {
     return SessionGraphError::InternalError;
   }
+  Entry& entry = *created;
 
   // If the file's sample rate differs from the engine rate, wrap the
   // reader in a deterministic polyphase resampler so it plays at correct pitch.
@@ -239,7 +266,7 @@ SessionGraphError ClipSourceRegistry::registerClipAudioImpl(ClipHandle handle,
 
   if (initialMetadata != nullptr) {
     int64_t trimOut = 0;
-    const auto validation = validateClipMetadataFields(entry, *initialMetadata, trimOut);
+    const auto validation = validateClipMetadataFields(entry.metadata, *initialMetadata, trimOut);
     if (validation != SessionGraphError::OK)
       return validation;
     ClipDspProcessor preparedDsp;
@@ -250,16 +277,16 @@ SessionGraphError ClipSourceRegistry::registerClipAudioImpl(ClipHandle handle,
     applyClipMetadata(entry, *initialMetadata, trimOut);
   }
 
-  entries_.emplace(handle, std::move(entry));
+  entries_.emplace(handle, std::move(created));
 
   return SessionGraphError::OK;
 }
 
-SessionGraphError ClipSourceRegistry::validateClipMetadataFields(const Entry& entry,
+SessionGraphError ClipSourceRegistry::validateClipMetadataFields(const AudioFileMetadata& file,
                                                                  const ClipMetadata& metadata,
                                                                  int64_t& trimOut) const {
-  const int64_t fileDurationSamples = entry.metadata.duration_samples;
-  const uint16_t fileChannels = entry.metadata.num_channels;
+  const int64_t fileDurationSamples = file.duration_samples;
+  const uint16_t fileChannels = file.num_channels;
   trimOut = metadata.trimOutSamples == 0 ? fileDurationSamples : metadata.trimOutSamples;
   if (metadata.trimInSamples < 0 || metadata.trimInSamples >= fileDurationSamples ||
       trimOut <= metadata.trimInSamples || trimOut > fileDurationSamples) {
@@ -376,7 +403,7 @@ ClipSourceRegistry::ensurePreparedSourceLocked(Entry& entry,
   }
 
   const int64_t lengthFrames = entry.metadata.duration_samples;
-  if (lengthFrames <= preparedSourceMaxFrames_) {
+  if (lengthFrames <= preparedSourceMaxFrames()) {
     // Short clip: decode the whole file (engine-rate; entry.reader is already
     // wrapped in the resampler when rates differ).
     auto prepared = PreparedClipSource::decode(*entry.reader, numChannels, lengthFrames);
@@ -391,10 +418,7 @@ ClipSourceRegistry::ensurePreparedSourceLocked(Entry& entry,
   // step fails, only the worker's weak reference remains and the source is
   // destroyed without leaving a partially prepared registry entry.
   auto streaming = std::make_shared<StreamingClipSource>(entry.reader, numChannels, lengthFrames);
-  if (!streamWorker_) {
-    streamWorker_ = std::make_unique<MediaStreamWorker>();
-  }
-  streamWorker_->attach(streaming);
+  streamWorker().attach(streaming);
   streaming->setDemand(start);
 
   const SessionGraphError result = prepareStreaming(streaming);

@@ -46,15 +46,31 @@ inline int64_t programStartSample(
 /// Control-side registry of the transport's registered clip sources.
 ///
 /// Owns every registered clip's reader, prepared/streaming source, persistent
-/// metadata and cue points, the mutex that serializes control-side registry
-/// access, and the lazily created streaming worker that services long sources.
-/// All of it is control-thread state: the audio thread only ever reaches a
-/// source through the immutable view published with an admitted command.
+/// metadata and cue points, and the lazily created streaming worker that
+/// services long sources. All of it is control-thread state: the audio thread
+/// only ever reaches a source through the immutable view published with an
+/// admitted command.
+///
+/// Locks:
+/// - `mutex_` (the registry lock) guards the map structure, the session
+///   defaults, the `streamWorker_` pointer, the output count and every write of
+///   `Entry::routingGroup`. It is held only to look a clip up or to publish one.
+/// - `Entry::mutex` (the clip lock) guards every other field of its entry and is
+///   held for the whole control call on that clip, file reads and waits on the
+///   stream worker included. Calls on different clips never wait for each other.
+/// - Order: clip lock, then registry lock. Never wait for a clip lock while
+///   holding the registry lock, and never read a file or wait on the stream
+///   worker while holding it.
+/// - `Entry::metadata` is immutable once the entry is in the map.
+///   `Entry::routingGroup` is written only with both locks held, so either one
+///   suffices to read it.
 class ClipSourceRegistry {
 public:
-  // Audio file registry (UI thread access, mutex protected)
   struct Entry {
     static constexpr size_t MAX_FILE_CHANNELS = 8;
+
+    std::mutex mutex;    // the clip lock
+    bool retired{false}; // unregistered while another call waited for the clip lock
 
     std::shared_ptr<orpheus::IAudioFileReader> reader;
     AudioFileMetadata metadata;
@@ -94,8 +110,8 @@ public:
     // decode/metadata handle; the audio thread only ever touches `source`.
     std::shared_ptr<IClipSource> source;
 
-    // Stable across unordered-map moves. The registry owns this token until
-    // every queued registered-source Start/Seek command has been consumed.
+    // The registry owns this token until every queued registered-source
+    // Start/Seek command has been consumed.
     std::unique_ptr<SourceCommandLifetime> commandLifetime;
 
     // Cue points (stored sorted by position)
@@ -112,28 +128,55 @@ public:
   ClipSourceRegistry(const ClipSourceRegistry&) = delete;
   ClipSourceRegistry& operator=(const ClipSourceRegistry&) = delete;
 
-  /// The registry mutex. Every control-side registry access is serialized by
-  /// it. The const accessor hands out the same lock to const queries.
-  std::mutex& mutex() noexcept {
-    return mutex_;
-  }
+  /// One registered clip with its lock held, for the length of one control call.
+  class LockedEntry {
+  public:
+    LockedEntry() = default;
+    explicit operator bool() const noexcept {
+      return static_cast<bool>(entry_);
+    }
+    Entry& operator*() const noexcept {
+      return *entry_;
+    }
+    Entry* operator->() const noexcept {
+      return entry_.get();
+    }
+    Entry* get() const noexcept {
+      return entry_.get();
+    }
+
+  private:
+    friend class ClipSourceRegistry;
+    std::shared_ptr<Entry> entry_; // declared first: released after lock_
+    std::unique_lock<std::mutex> lock_;
+  };
+
+  /// The registered clip, locked for one control call; empty when the handle is not registered.
+  /// Waits only for a call in progress on the same clip.
+  LockedEntry lockEntry(ClipHandle handle) const;
+
+  /// The registry lock. See the class comment for what it guards.
   std::mutex& mutex() const noexcept {
     return mutex_;
   }
 
-  /// The registered sources, keyed by clip handle.
-  std::unordered_map<ClipHandle, Entry>& entries() noexcept {
+  /// The registered clips, keyed by handle. Caller holds mutex().
+  std::unordered_map<ClipHandle, std::shared_ptr<Entry>>& entries() noexcept {
     return entries_;
   }
-  const std::unordered_map<ClipHandle, Entry>& entries() const noexcept {
+  const std::unordered_map<ClipHandle, std::shared_ptr<Entry>>& entries() const noexcept {
     return entries_;
   }
 
   SessionGraphError registerClipAudioImpl(ClipHandle handle, const std::string& file_path,
                                           const ClipMetadata* initialMetadata);
-  SessionGraphError validateClipMetadataFields(const Entry& entry, const ClipMetadata& metadata,
+  SessionGraphError validateClipMetadataFields(const AudioFileMetadata& file,
+                                               const ClipMetadata& metadata,
                                                int64_t& trimOut) const;
   static void applyClipMetadata(Entry& entry, const ClipMetadata& metadata, int64_t trimOut);
+
+  /// Build or re-prime the clip's playback source. Caller holds the entry's mutex, never the
+  /// registry mutex.
   SessionGraphError
   ensurePreparedSourceLocked(Entry& entry,
                              StreamingClipSource::PrimeReservation* reservation = nullptr);
@@ -141,7 +184,8 @@ public:
   /// Pin the restart working set of a clip whose voices may be live: the first-render window at
   /// the program start, held as the loop anchor until the next start or restart, a trim, loop or
   /// metadata update, or unregistration. A source that does not exist yet is prepared normally.
-  /// Non-streaming sources are always resident and need no pin.
+  /// Non-streaming sources are always resident and need no pin. Caller holds the entry's mutex,
+  /// never the registry mutex.
   SessionGraphError pinRestartWindowLocked(Entry& entry);
   void retainSourceCommand(SourceCommandLifetime* lifetime) noexcept;
   void releaseSourceCommand(SourceCommandLifetime* lifetime) noexcept;
@@ -164,6 +208,9 @@ public:
   void shutdown() noexcept;
 
 private:
+  /// The stream worker, created on first use. Takes the registry lock.
+  MediaStreamWorker& streamWorker();
+
   uint32_t m_sampleRate;
   uint32_t m_numGroups;
   uint32_t m_maxSourceChannels;
@@ -176,7 +223,7 @@ private:
   SessionDefaults m_sessionDefaults;
 
   mutable std::mutex mutex_;
-  std::unordered_map<ClipHandle, Entry> entries_;
+  std::unordered_map<ClipHandle, std::shared_ptr<Entry>> entries_; // guarded by mutex_
 
   // Streaming-source machinery. The worker thread is created
   // lazily when the first streaming source is prepared (short-clip-only hosts
@@ -184,7 +231,7 @@ private:
   // it, clips decode fully to memory (soundboard case, ~11.5 MB stereo max);
   // above it, they stream through a fixed page ring (long beds, songs).
   static constexpr int64_t kDefaultPreparedSourceMaxFrames = 48000ll * 30;
-  int64_t preparedSourceMaxFrames_{kDefaultPreparedSourceMaxFrames};
+  std::atomic<int64_t> preparedSourceMaxFrames_{kDefaultPreparedSourceMaxFrames};
   std::unique_ptr<MediaStreamWorker> streamWorker_; // guarded by mutex_
 };
 

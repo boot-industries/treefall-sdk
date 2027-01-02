@@ -492,11 +492,13 @@ private:
   /// block-boundary tempo snapshot.
   TransportPosition positionAtSamples(int64_t samples) const;
 
-  /// Resolve and prepare immutable start state on the control thread.
+  /// Resolve and prepare immutable start state on the control thread. `registered` is the clip's
+  /// registry entry with its lock held by the caller, or null for a handle with no registration.
   ///
   /// Group-choke starts require a registered, available source so every
   /// pre-admission failure is reported before the atomic command is posted.
-  SessionGraphError makeStartContextLocked(ClipHandle handle, bool requireRegisteredSource,
+  SessionGraphError makeStartContextLocked(ClipSourceRegistry::Entry* registered, ClipHandle handle,
+                                           bool requireRegisteredSource,
                                            std::shared_ptr<ClipPlaybackContext>& context,
                                            SourceCommandLifetime*& sourceLifetime,
                                            StreamingClipSource*& startSource,
@@ -880,6 +882,8 @@ private:
   // thread claims a slot before publishing (refusing a full table or a tag already pending) and
   // the audio thread frees it when the schedule fires or settles. cancelScheduledStart() reads it.
   std::array<std::atomic<StartRequestTag>, kMaxScheduledStarts> m_scheduledStartTags{};
+  // Control threads only: makes the pending-tag check and the slot claim one step. Innermost lock.
+  std::mutex m_scheduledStartTagMutex;
   /// Remove pending entry `index`, keeping the order of the rest.
   PendingScheduledStart takeScheduledStart(size_t index) noexcept;
   /// Free the tag slot of a schedule that fired or settled.
