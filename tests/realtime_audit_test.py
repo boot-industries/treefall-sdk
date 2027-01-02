@@ -5,6 +5,7 @@
 from __future__ import annotations
 import importlib.util
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -268,6 +269,66 @@ class RealtimeAuditFixturesTest(unittest.TestCase):
             target = AUDIT.ScanTarget("missing callback", path, r"void\s+render\s*\(")
             with self.assertRaises(AUDIT.AuditConfigurationError):
                 AUDIT.scan_target(target)
+
+
+class RealtimeAuditCommandLineTest(unittest.TestCase):
+    """The tool as an application's own build runs it."""
+
+    def audit(self, body: str | None, rules: str, *options: str):
+        """Audit one callback with this body; None leaves its source missing."""
+        with tempfile.TemporaryDirectory() as directory:
+            if body is not None:
+                (Path(directory) / "engine.cpp").write_text(
+                    f"void Engine::render(int n) {{\n{body}\n}}\n", encoding="utf-8"
+                )
+            targets = Path(directory) / "targets.json"
+            targets.write_text(
+                json.dumps(
+                    [{"label": "app callback", "path": "engine.cpp",
+                      "function": r"void\s+Engine::render\s*\(", "rules": rules}]
+                ),
+                encoding="utf-8",
+            )
+            return self.run_tool("--targets-file", str(targets), *options)
+
+    def run_tool(self, *options: str):
+        return subprocess.run(
+            [sys.executable, str(ROOT / "tools" / "realtime_audit.py"), "--root", str(ROOT), *options],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_a_missing_targets_file_is_a_configuration_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_tool("--targets-file", str(Path(directory) / "absent.json"))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+
+    def test_a_row_naming_a_missing_source_is_a_configuration_error(self):
+        result = self.audit(None, "hard")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+
+    def test_an_allocation_fails_under_both_hard_rule_sets(self):
+        for rules in ("hard", "hard-except-reads"):
+            with self.subTest(rules=rules):
+                result = self.audit("  void* block = malloc(64);", rules)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("FAIL: app callback:", result.stdout)
+                self.assertIn("malloc(", result.stdout)
+
+    def test_a_file_read_is_tracked_debt_under_hard_except_reads(self):
+        body = "  reader->readSamples(out, n);"
+        result = self.audit(body, "hard-except-reads")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("DEBT: app callback:", result.stdout)
+        self.assertNotIn("FAIL:", result.stdout)
+        result = self.audit(body, "hard-except-reads", "--fail-known-debt")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("DEBT: app callback:", result.stdout)
+        # The full rule set does not make the exception.
+        result = self.audit(body, "hard")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("FAIL: app callback:", result.stdout)
 
 
 if __name__ == "__main__":

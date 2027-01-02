@@ -364,9 +364,11 @@ proof is inferred.
   callbacks. `FILE` is a JSON list; each row has a `label`, a `path` relative to
   the file, a `function` regex and `rules`: `hard` for the callback rules above
   (no locks, mutexes, waits, notifies, event `signal()`/`WaitableEvent`,
-  allocation or logging), or `debt` to report file reads without failing. List
-  the callees of a callback too: a lock taken in a callee is still a lock in
-  the callback. A missing file or function is an error, never a pass.
+  allocation or logging), `debt` to check for file reads only and report them
+  without failing, or `hard-except-reads` to apply every callback rule and
+  report file reads as tracked debt. List the callees of a callback too: a lock
+  taken in a callee is still a lock in the callback. A missing file or function
+  is an error, never a pass.
 
 ## Resolved Architecture Debt
 
