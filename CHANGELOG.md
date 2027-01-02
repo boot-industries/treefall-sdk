@@ -74,6 +74,15 @@ subclass must not receive the new calls. The C ABI is unchanged.
   `getClipState()` read `Stopping`, and a host that plays the clip again when it has stopped
   left a gap as long as the fade. The voice now retires at OUT. Rendered audio is unchanged,
   and a clip without a fade-out keeps its 10 ms de-click tail.
+- **A stop during a crossfade had no effect on the outgoing clip.** `stopClip()` and
+  `stopAllClips()` ignored a voice that `scheduleTransition()` was fading out, so it played to
+  the end of the ramp, up to 60 s. They now take it over: it fades from the gain it has
+  reached, over the clip's stop fade or what is left of the ramp, whichever is shorter, and
+  `onClipStopped()` reports the same request tag and voice id. A second stop still does not
+  restart the fade. An incoming clip that is stopped no longer goes on rising along its ramp.
+- **The outgoing clip of a crossfade played past its OUT point** when the ramp was longer than
+  what the clip had left. It now fades to silence over the last 10 ms before OUT and stops
+  there.
 - **Registration blocked every other clip.** Opening, hashing and decoding a file held one
   lock shared by all clips, so a slow or unreachable file delayed starting a clip that was
   ready. File work now holds no shared lock.

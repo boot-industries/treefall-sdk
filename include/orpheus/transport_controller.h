@@ -619,6 +619,12 @@ public:
   ///       continues from trim-in, so it never plays audio past trim-out. The same holds for
   ///       stopAllClips(), stopOtherClips() and the group choke of startClipWithGroupChoke().
   ///       A natural-end fade never wraps.
+  /// @note A voice that scheduleTransition() is fading out is taken over: it fades from the gain
+  ///       the ramp has reached, over the clip's stop fade or what is left of the ramp, whichever
+  ///       is shorter, and onClipStopped() reports it with its own request tag and voice id. The
+  ///       incoming clip's ramp stops rising when that clip is stopped. A second stop does not
+  ///       restart the fade. stopAllClips() does the same; stopOtherClips() and chokes leave an
+  ///       outgoing ramp as it is.
   virtual SessionGraphError stopClip(ClipHandle handle) = 0;
 
   /// Stop all currently playing clips
@@ -1525,7 +1531,9 @@ public:
   /// is the exact voice `outgoingVoiceId` of `outgoingHandle`: a voice that has since been
   /// retriggered in place is not faded, and one that ended or began stopping before the sample
   /// keeps its own ending while the incoming clip still starts. During the ramp the outgoing
-  /// voice reads as a stopClip() fade does.
+  /// voice reads as a stopClip() fade does, but never past the end of its program: when that
+  /// comes before the ramp end, the voice is faded to silence over the 10 ms before it and
+  /// retired there. stopClip() and stopAllClips() take the ramp over.
   ///
   /// Scheduling, reservation, reporting and cancellation are those of startClipAt() with
   /// `requestTag` naming the incoming start. Consumption settles it as ScheduleMissed when the

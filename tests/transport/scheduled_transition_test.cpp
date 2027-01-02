@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -53,8 +54,9 @@ public:
   void onClipStarted(ClipHandle h, StartRequestTag t, uint32_t v, TransportPosition p) override {
     started.push_back({h, t, v, p.samples});
   }
-  void onClipStopped(ClipHandle h, StartRequestTag, uint32_t, TransportPosition) override {
+  void onClipStopped(ClipHandle h, StartRequestTag t, uint32_t v, TransportPosition p) override {
     stopped.push_back(h);
+    retired.push_back({h, t, v, p.samples});
   }
   void onClipLooped(ClipHandle, StartRequestTag, uint32_t, TransportPosition) override {}
   void onBufferUnderrun(TransportPosition) override {
@@ -79,6 +81,7 @@ public:
 
   std::vector<Started> started;
   std::vector<ClipHandle> stopped;
+  std::vector<Started> retired; ///< The identity and position of each onClipStopped()
   std::vector<Dropped> dropped;
   std::vector<Dropped> limited;
   size_t underruns = 0;
@@ -87,7 +90,8 @@ public:
 /// Two mono groups on outputs 0 and 1; the outgoing clip plays on group 0, the incoming on 1.
 class Rig {
 public:
-  Rig(uint32_t sampleRate, size_t sourceFrames, uint32_t maxActiveVoices = 32)
+  Rig(uint32_t sampleRate, size_t sourceFrames, uint32_t maxActiveVoices = 32,
+      int64_t negativeFrom = std::numeric_limits<int64_t>::max())
       : m_dir("orpheus-transition"),
         transport(std::make_unique<TransportController>(
             nullptr, TransportConfig{.sampleRate = sampleRate,
@@ -102,7 +106,7 @@ public:
     defaults.stopFadeOutSeconds = 0.0;
     transport->setSessionDefaults(defaults);
     const std::string path = (m_dir.path() / "dc.wav").string();
-    writeDc(path, sampleRate, sourceFrames);
+    writeDc(path, sampleRate, sourceFrames, negativeFrom);
     for (const ClipHandle handle : {kOutgoing, kIncoming, kOther}) {
       EXPECT_EQ(transport->registerClipAudio(handle, path), SessionGraphError::OK);
       auto metadata = transport->getClipMetadata(handle);
@@ -165,7 +169,8 @@ public:
   std::vector<std::vector<float>> out;
 
 private:
-  static void writeDc(const std::string& path, uint32_t sampleRate, size_t frames) {
+  static void writeDc(const std::string& path, uint32_t sampleRate, size_t frames,
+                      int64_t negativeFrom) {
     auto writer = createAudioFileWriter();
     AudioFileWriterConfig config;
     config.format = AudioFileFormat::WAV;
@@ -173,7 +178,10 @@ private:
     config.num_channels = 1;
     config.sample_format = AudioSampleFormat::Float32;
     ASSERT_EQ(writer->open(path, config), SessionGraphError::OK);
-    const std::vector<float> samples(frames, kLevel);
+    std::vector<float> samples(frames, kLevel);
+    for (size_t n = 0; n < frames; ++n) {
+      samples[n] = static_cast<int64_t>(n) < negativeFrom ? kLevel : -kLevel;
+    }
     const Result<size_t> written = writer->writeSamples(samples.data(), samples.size());
     ASSERT_TRUE(written.isOk()) << written.errorMessage;
     ASSERT_EQ(writer->close(), SessionGraphError::OK);
@@ -372,6 +380,210 @@ TEST(TransitionIdentityTest, AVoiceRetriggeredInPlaceIsNotFaded) {
   for (size_t n = 2000; n < 2000 + 480; ++n) {
     ASSERT_EQ(rig.out[0][n], kLevel) << "frame " << n;
   }
+}
+
+// --- Stopping during the ramp -----------------------------------------------------------------
+
+void setClip(Rig& rig, ClipHandle handle, double stopFadeSeconds, int64_t trimOut = 0,
+             double rate = 1.0) {
+  auto metadata = rig.transport->getClipMetadata(handle);
+  ASSERT_TRUE(metadata.has_value());
+  metadata->stopFadeOutSeconds = stopFadeSeconds;
+  if (trimOut != 0) {
+    metadata->trimOutSamples = trimOut;
+  }
+  metadata->playbackRate = rate;
+  ASSERT_EQ(rig.transport->updateClipMetadata(handle, *metadata), SessionGraphError::OK);
+}
+
+/// From `from` on the channel never rises; the index of its first silent frame, or -1.
+int64_t fallsToSilence(const std::vector<float>& channel, size_t from) {
+  for (size_t n = from; n < channel.size(); ++n) {
+    EXPECT_LE(channel[n], channel[n - 1] + 1e-6f) << "the level rises at frame " << n;
+    if (channel[n] > channel[n - 1] + 1e-6f) {
+      return -1;
+    }
+    if (channel[n] == 0.0f) {
+      return static_cast<int64_t>(n);
+    }
+  }
+  return -1;
+}
+
+class TransitionStopTest : public ::testing::TestWithParam<std::tuple<FadeCurve, bool>> {};
+
+TEST_P(TransitionStopTest, AStopTakesTheOutgoingVoiceOverFromItsCurrentGain) {
+  const auto [curve, stopAll] = GetParam();
+  constexpr int64_t kAt = 1000;
+  constexpr int64_t kDuration = 24000;
+  constexpr int64_t kStopFade = 480;
+  Rig rig(48000, 48000);
+  setClip(rig, kOutgoing, 0.01);
+  const uint32_t voice = rig.startOutgoing();
+  ASSERT_EQ(
+      rig.transport->scheduleTransition(transitionAt(voice, kAt, kDuration, curve), kTransitionTag),
+      SessionGraphError::OK);
+  rig.renderTo(8000, 256);
+  const size_t stopAt = rig.out[0].size();
+  ASSERT_EQ(stopAll ? rig.transport->stopAllClips() : rig.transport->stopClip(kOutgoing),
+            SessionGraphError::OK);
+  rig.render(256);
+  // A second stop during the stop fade changes nothing.
+  ASSERT_EQ(stopAll ? rig.transport->stopAllClips() : rig.transport->stopClip(kOutgoing),
+            SessionGraphError::OK);
+  rig.renderTo(stopAt + 2048, 256);
+
+  const auto& outgoing = rig.out[0];
+  const double level = kLevel * outgoingGain(curve, static_cast<int64_t>(stopAt) - kAt, kDuration);
+  ASSERT_GT(level, 0.1);
+  EXPECT_NEAR(outgoing[stopAt], level, 1e-4) << "the stop fade begins at another level";
+  for (int64_t k = 0; k < kStopFade; ++k) {
+    const double expected = level * (1.0 - static_cast<double>(k) / static_cast<double>(kStopFade));
+    ASSERT_NEAR(outgoing[stopAt + static_cast<size_t>(k)], expected, 1e-4) << "stop frame " << k;
+  }
+  EXPECT_EQ(fallsToSilence(outgoing, stopAt), static_cast<int64_t>(stopAt) + kStopFade);
+
+  const auto retired = std::find_if(rig.events.retired.begin(), rig.events.retired.end(),
+                                    [](const Started& e) { return e.handle == kOutgoing; });
+  ASSERT_NE(retired, rig.events.retired.end());
+  EXPECT_EQ(retired->tag, kOutgoingTag);
+  EXPECT_EQ(retired->voiceId, voice);
+  EXPECT_LE(retired->position, static_cast<int64_t>(stopAt) + kStopFade);
+  EXPECT_EQ(std::count(rig.events.stopped.begin(), rig.events.stopped.end(), kOutgoing), 1);
+  EXPECT_EQ(rig.transport->getClipState(kOutgoing), PlaybackState::Stopped);
+  if (!stopAll) {
+    // The incoming clip goes on along its ramp.
+    for (size_t n = stopAt; n < rig.out[1].size(); ++n) {
+      ASSERT_NEAR(rig.out[1][n],
+                  kLevel * incomingGain(curve, static_cast<int64_t>(n) - kAt, kDuration),
+                  kEnvelopeTolerance);
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(CurvesAndStops, TransitionStopTest,
+                         ::testing::Combine(::testing::Values(FadeCurve::Linear,
+                                                              FadeCurve::EqualPower,
+                                                              FadeCurve::Exponential),
+                                            ::testing::Bool()));
+
+TEST(TransitionStopDetailTest, AStopNearTheRampEndDoesNotOutlastTheRamp) {
+  Rig rig(48000, 48000);
+  setClip(rig, kOutgoing, 0.1); // 4800 frames; 400 are left of the ramp
+  const uint32_t voice = rig.startOutgoing();
+  ASSERT_EQ(rig.transport->scheduleTransition(transitionAt(voice, 16, 4480, FadeCurve::Linear),
+                                              kTransitionTag),
+            SessionGraphError::OK);
+  rig.renderTo(4096, 255);
+  const size_t stopAt = rig.out[0].size();
+  ASSERT_LT(stopAt, 4496u);
+  ASSERT_EQ(rig.transport->stopClip(kOutgoing), SessionGraphError::OK);
+  // A metadata update during the fade does not stretch it.
+  rig.render(64);
+  setClip(rig, kOutgoing, 0.1);
+  rig.renderTo(8192, 64);
+  EXPECT_EQ(fallsToSilence(rig.out[0], stopAt), 4496);
+}
+
+TEST(TransitionStopDetailTest, TheStopFadeSetDuringTheRampIsTheOneUsed) {
+  Rig rig(48000, 48000);
+  const uint32_t voice = rig.startOutgoing();
+  ASSERT_EQ(rig.transport->scheduleTransition(transitionAt(voice, 1000, 24000, FadeCurve::Linear),
+                                              kTransitionTag),
+            SessionGraphError::OK);
+  rig.renderTo(4096, 256);
+  setClip(rig, kOutgoing, 0.02);
+  rig.renderTo(8192, 256);
+  const size_t stopAt = rig.out[0].size();
+  ASSERT_EQ(rig.transport->stopClip(kOutgoing), SessionGraphError::OK);
+  rig.renderTo(stopAt + 4096, 256);
+  EXPECT_EQ(fallsToSilence(rig.out[0], stopAt), static_cast<int64_t>(stopAt) + 960);
+}
+
+TEST(TransitionStopDetailTest, AStopNeverRaisesTheIncomingClip) {
+  // The stop fade is longer than the rest of the incoming ramp, which would go on rising.
+  Rig rig(48000, 96000);
+  setClip(rig, kIncoming, 1.0);
+  const uint32_t voice = rig.startOutgoing();
+  ASSERT_EQ(rig.transport->scheduleTransition(transitionAt(voice, 1000, 24000, FadeCurve::Linear),
+                                              kTransitionTag),
+            SessionGraphError::OK);
+  rig.renderTo(4096, 256);
+  const size_t stopAt = rig.out[1].size();
+  ASSERT_GT(rig.out[1].back(), 0.0f);
+  ASSERT_EQ(rig.transport->stopAllClips(), SessionGraphError::OK);
+  rig.renderTo(stopAt + 50000, 256);
+  EXPECT_NEAR(rig.out[1][stopAt],
+              kLevel * incomingGain(FadeCurve::Linear, static_cast<int64_t>(stopAt) - 1000, 24000),
+              1e-5);
+  EXPECT_EQ(fallsToSilence(rig.out[1], stopAt + 1), static_cast<int64_t>(stopAt) + 48000);
+}
+
+// --- The outgoing voice and its OUT point -------------------------------------------------------
+
+/// The source is positive up to OUT and negative after it: a negative output is audio past OUT.
+TEST(TransitionOutPointTest, TheOutgoingVoiceEndsAtItsOutPointWithoutAClick) {
+  constexpr int64_t kOut = 9000;
+  constexpr int64_t kAt = 3000;
+  constexpr int64_t kDuration = 24000;
+  constexpr int64_t kDeclick = 480;
+  constexpr float kDeclickStep = kLevel / 480.0f;
+  for (const double rate : {1.0, 0.967, 1.5}) {
+    for (const size_t block : {size_t{64}, size_t{511}, size_t{1024}}) {
+      for (const int64_t stopAtFrame : {int64_t{0}, int64_t{-200}}) {
+        SCOPED_TRACE(::testing::Message() << "rate " << rate << ", block " << block
+                                          << ", stop before OUT " << -stopAtFrame);
+        Rig rig(48000, 48000, 32, kOut);
+        setClip(rig, kOutgoing, 0.1, kOut, rate);
+        const uint32_t voice = rig.startOutgoing();
+        ASSERT_EQ(rig.transport->scheduleTransition(
+                      transitionAt(voice, kAt, kDuration, FadeCurve::Linear), kTransitionTag),
+                  SessionGraphError::OK);
+        const auto end = static_cast<int64_t>(std::ceil(static_cast<double>(kOut) / rate));
+        if (stopAtFrame != 0) {
+          rig.renderTo(static_cast<size_t>(kAt), block);
+          while (static_cast<int64_t>(rig.out[0].size()) < end + stopAtFrame) {
+            rig.render(16);
+          }
+          ASSERT_EQ(rig.transport->stopClip(kOutgoing), SessionGraphError::OK);
+        }
+        rig.renderTo(static_cast<size_t>(end) + 4096, block);
+
+        const auto& outgoing = rig.out[0];
+        for (size_t n = 16; n < outgoing.size(); ++n) {
+          ASSERT_GE(outgoing[n], -kDeclickStep) << "audio past OUT at frame " << n;
+          ASSERT_LT(std::fabs(outgoing[n] - outgoing[n - 1]), 3.0f * kDeclickStep)
+              << "click at frame " << n;
+        }
+        for (size_t n = static_cast<size_t>(end); n < outgoing.size(); ++n) {
+          ASSERT_EQ(outgoing[n], 0.0f) << "frame " << n;
+        }
+        // The ramp keeps its law up to the de-click.
+        for (int64_t n = kAt; n < end - kDeclick; ++n) {
+          ASSERT_NEAR(outgoing[static_cast<size_t>(n)],
+                      kLevel * outgoingGain(FadeCurve::Linear, n - kAt, kDuration), 2e-5);
+        }
+        const auto retired = std::find_if(rig.events.retired.begin(), rig.events.retired.end(),
+                                          [](const Started& e) { return e.handle == kOutgoing; });
+        ASSERT_NE(retired, rig.events.retired.end());
+        EXPECT_LE(retired->position, end);
+        EXPECT_EQ(rig.events.underruns, 0u);
+      }
+    }
+  }
+}
+
+TEST(TransitionOutPointTest, ARampBegunJustBeforeOutDoesNotStep) {
+  constexpr int64_t kOut = 4000;
+  Rig rig(48000, 48000, 32, kOut);
+  setClip(rig, kOutgoing, 0.01, kOut);
+  const uint32_t voice = rig.startOutgoing();
+  ASSERT_EQ(rig.transport->scheduleTransition(
+                transitionAt(voice, kOut - 100, 24000, FadeCurve::Linear), kTransitionTag),
+            SessionGraphError::OK);
+  rig.renderTo(6000, 256);
+  EXPECT_EQ(rig.out[0][kOut - 100], kLevel);
+  EXPECT_EQ(fallsToSilence(rig.out[0], kOut - 100), kOut);
 }
 
 // --- Cancellation and reservation -------------------------------------------------------------

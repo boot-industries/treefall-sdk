@@ -12,6 +12,7 @@
 
 #include <array>
 #include <atomic>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <type_traits>
@@ -219,9 +220,19 @@ struct ActiveClip {
   FadeCurve stopFadeOutCurve{FadeCurve::Linear};
   int64_t stopFadeOutSamples{0};
   int64_t stopFadeFramesElapsed{0};
-  // A transition's outgoing fade: the stop fade gain is curve(1 - x) instead of 1 - curve(x), so
-  // it mirrors the incoming ramp (cos against sin for EqualPower).
-  bool stopFadeMirrored{false};
+  // Level and longest length of a stop fade that took over a transition ramp: it goes on from
+  // the gain the ramp had reached and ends no later than the ramp would have.
+  float stopFadeStartGain{1.0f};
+  int64_t stopFadeLimitFrames{std::numeric_limits<int64_t>::max()};
+
+  // A transition's outgoing fade, apart from the clip's own stop fade. Its gain is curve(1 - x)
+  // instead of 1 - curve(x), so it mirrors the incoming ramp (cos against sin for EqualPower).
+  bool transitionFadingOut{false};
+  int64_t transitionFadeOutFrames{0};
+  FadeCurve transitionFadeOutCurve{FadeCurve::Linear};
+  // The outgoing voice of a transition ends at the end of its program, also in a stop fade that
+  // took the ramp over. Any other stop fade reads past trim-out.
+  bool fadeEndsAtProgramEnd{false};
   // A transition's incoming ramp, in output frames from the voice's first rendered frame:
   // gain curve(elapsed / frames) while elapsed < frames.
   int64_t transitionFadeInFrames{0};
@@ -637,6 +648,13 @@ private:
   /// Length in frames of the stop fade a stopping voice follows; zero for a natural end whose
   /// fade-out is already complete. Audio thread only.
   int64_t stopFadeSamples(const ActiveClip& clip) const noexcept;
+
+  /// Gain of a transition's outgoing ramp `frame` output frames after its onset.
+  float transitionFadeOutGain(const ActiveClip& clip, int64_t frame) const noexcept;
+
+  /// Consume an operator stop for one voice. A transition ramp, outgoing or incoming, is taken over
+  /// at the gain it has reached. Audio thread only.
+  void stopVoice(ActiveClip& clip) noexcept;
 
   /// Retire a voice: remove it and post its ClipStopped event. Audio thread only.
   void retireVoice(const ActiveClip& voice);
