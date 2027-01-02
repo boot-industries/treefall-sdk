@@ -78,16 +78,17 @@ struct TransportCommand {
     UpdateLoop,
     // UI-thread voice mutations routed onto the audio thread so no
     // ActiveClip field is written from two threads.
-    Restart,             // Restart all voices for a handle from trim IN (with fade-in)
-    Seek,                // Seek all voices for a handle to an absolute position
-    UpdateMetadata,      // Apply a full metadata batch to active voices
-    StopOthers,          // Stop every voice except cmd.handle (choke primitive)
-    StartWithGroupChoke, // Atomically admit start, then fade registered same-group peers
-    StartWithStopOthers, // Atomically admit start, then fade every other voice
-    Pause,               // Ramp every live voice of cmd.handle to silence and hold it
-    Resume,              // Ramp every held voice of cmd.handle back up from its held position
-    ScheduledStart,      // A start held on the audio thread until data.schedule fires it
-    CancelScheduledStart // Settle the pending scheduled start tagged requestTag as cancelled
+    Restart,              // Restart all voices for a handle from trim IN (with fade-in)
+    Seek,                 // Seek all voices for a handle to an absolute position
+    UpdateMetadata,       // Apply a full metadata batch to active voices
+    StopOthers,           // Stop every voice except cmd.handle (choke primitive)
+    StartWithGroupChoke,  // Atomically admit start, then fade registered same-group peers
+    StartWithStopOthers,  // Atomically admit start, then fade every other voice
+    Pause,                // Ramp every live voice of cmd.handle to silence and hold it
+    Resume,               // Ramp every held voice of cmd.handle back up from its held position
+    ScheduledStart,       // A start held on the audio thread until data.schedule fires it
+    CancelScheduledStart, // Settle the pending scheduled start tagged requestTag as cancelled
+    SetClipLevelTargets   // Replace the clips whose levels are measured
   };
 
   Type type;
@@ -177,6 +178,11 @@ struct TransportCommand {
       int64_t transitionFrames;  // transition: ramp length in output frames
       FadeCurve transitionCurve; // transition
     } schedule;
+
+    struct {
+      std::array<ClipHandle, kClipLevelMaxTargets> handles;
+      uint32_t count;
+    } levelTargets; // For SetClipLevelTargets
   } data;
 
   TransportCommand() noexcept : type(Type::Start), handle(0), data{} {}
@@ -377,6 +383,7 @@ public:
                                      const std::string& file_path, const ClipMetadata* metadata,
                                      std::shared_ptr<PreparedClipMedia>& prepared) override;
   SessionGraphError commitPreparedClip(const std::shared_ptr<PreparedClipMedia>& prepared) override;
+  SessionGraphError setClipLevelTargets(const ClipHandle* handles, size_t count) override;
 
   // ITransportController interface
   SessionGraphError startClip(ClipHandle handle, StartRequestTag requestTag = 0) override;
@@ -683,6 +690,23 @@ private:
 
   /// Publish the block's realtime telemetry snapshot at transport position `newSample`.
   void publishRealtimeTelemetry(int64_t newSample) noexcept;
+
+  // Clip levels (see ClipLevelTelemetry). Audio thread only. Callers of everything but
+  // applyClipLevelTargets() first check that a selection exists, so a callback with levels off
+  // runs none of it.
+
+  /// Replace the selection and start a fresh window.
+  void applyClipLevelTargets(const TransportCommand& command) noexcept;
+  /// Start the callback's RMS window.
+  void beginClipLevelBlock() noexcept;
+  /// Accumulate one rendered span from the voice lanes, which are read and never written.
+  void measureClipLevels(size_t numFrames) noexcept;
+  /// Extend the peak window by the callback's frames.
+  void finishClipLevelBlock(size_t numFrames) noexcept;
+  /// Write the pending snapshot's clip levels; `newSample` is the callback's end position.
+  void writeClipLevelTelemetry(int64_t newSample) noexcept;
+  /// Start a fresh peak window after a successful enqueue.
+  void rearmClipLevelWindow() noexcept;
 
   /// The live voice with this identity and start ordinal (a retrigger in place changes the
   /// ordinal), or null. Audio thread only.
@@ -999,6 +1023,21 @@ private:
   // shrink resets exactly the entries it leaves behind. Audio thread only.
   uint8_t m_snapshotGroupHigh{0};
   uint8_t m_snapshotOutputHigh{0};
+  // Clip level selection and its accumulators. Audio thread only.
+  static_assert(kClipLevelMaxLanes >= ClipSourceRegistry::Entry::MAX_FILE_CHANNELS,
+                "a reading must hold every lane a voice can have");
+  struct ClipLevelAccumulator {
+    std::array<float, kClipLevelMaxLanes> windowPeak{};       // linear, since the last enqueue
+    std::array<double, kClipLevelMaxLanes> blockSumSquares{}; // this callback
+    uint8_t clippedLaneMask{0};
+    uint8_t laneCount{0};
+    bool activeInWindow{false};
+  };
+  std::array<ClipHandle, kClipLevelMaxTargets> m_clipLevelTargets{};
+  uint32_t m_clipLevelTargetCount{0};
+  std::array<ClipLevelAccumulator, kClipLevelMaxTargets> m_clipLevelAccumulators{};
+  uint32_t m_clipLevelBlockFrames{0};
+  uint64_t m_clipLevelPeakWindowFrames{0};
   // Clock reference handed from processAudioWithTimeReference() to the next
   // processAudio() body; consumed (reset to unavailable) by every render call
   // so the reference-less entry point always reports unavailable. Audio thread only.

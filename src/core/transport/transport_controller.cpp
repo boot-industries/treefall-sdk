@@ -222,6 +222,24 @@ size_t consumePlayDelay(ActiveClip& clip, size_t numFrames) noexcept {
   return delayedFrames;
 }
 
+/// Lanes a voice renders into its slot: one per file channel under the discrete policy (two for a
+/// mono clip panned across its group), otherwise the stereo pair.
+size_t voiceLaneCount(const ActiveClip& clip, const TransportConfig& config) noexcept {
+  if (config.sourceChannelPolicy == SourceChannelPolicy::Discrete) {
+    return clip.routingPansMonoToStereo ? 2 : clip.numChannels;
+  }
+  return std::min<size_t>(2, config.maxSourceChannels);
+}
+
+/// A linear level in the decibel scale the routing meters publish.
+float clipLevelDb(float linear) noexcept {
+  if (!std::isfinite(linear) || linear <= 0.0f) {
+    return kAudioMeterSilenceDb;
+  }
+  const float db = 20.0f * std::log10(linear);
+  return std::isfinite(db) ? db : kAudioMeterSilenceDb;
+}
+
 } // namespace
 
 TransportPosition TransportController::positionAtSamples(int64_t samples) const {
@@ -291,6 +309,9 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
   resolveScheduledStarts();
   const bool publishTelemetry =
       m_realtimeTelemetry.beginRealtimeBlock(static_cast<uint32_t>(numFrames), m_sampleRate);
+  if (m_clipLevelTargetCount != 0) {
+    beginClipLevelBlock();
+  }
   // A zero-frame block still renders its one (empty) span: it publishes an empty meter window.
   std::array<float*, kRoutingMaxOutputs> spanOutputs{};
   size_t renderedFrames = 0;
@@ -304,6 +325,9 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
     renderedFrames += spanFrames;
   } while (renderedFrames < numFrames);
   const int64_t newSample = m_currentSample.load(std::memory_order_relaxed);
+  if (m_clipLevelTargetCount != 0) {
+    finishClipLevelBlock(numFrames);
+  }
 
   // Publish the post-render voice state for lock-free UI queries.
   publishVoiceSnapshot();
@@ -707,6 +731,11 @@ void TransportController::renderSpan(float* const* outputBuffers, size_t numFram
     advancePauseRamp(clip, activeFrames);
   }
 
+  // The lanes now hold exactly what the clips feed into routing.
+  if (m_clipLevelTargetCount != 0) {
+    measureClipLevels(numFrames);
+  }
+
   // Process routing matrix: clips → groups → master output.
   const SessionGraphError routingResult =
       m_routingMatrix->processRouting(const_cast<const float**>(m_clipChannelPointers.data()),
@@ -783,12 +812,150 @@ void TransportController::publishRealtimeTelemetry(int64_t newSample) noexcept {
   m_snapshotOutputHigh = outputCount;
   snapshot.master_meter = m_routingMatrix->getMasterMeter();
 
+  if (m_clipLevelTargetCount != 0) {
+    writeClipLevelTelemetry(newSample);
+  }
+
   if (m_realtimeTelemetry.publishFromRealtime(snapshot)) {
     // A successful enqueue transfers the pending canonical window to the
     // ring; the next successful render starts a fresh window.
     rearmRoutingMeterWindow();
+    if (m_clipLevelTargetCount != 0) {
+      rearmClipLevelWindow();
+    }
     m_realtimeTelemetrySnapshot.clock.discontinuity_in_window = false;
   }
+}
+
+void TransportController::applyClipLevelTargets(const TransportCommand& command) noexcept {
+  const auto& selection = command.data.levelTargets;
+  m_clipLevelTargets = selection.handles;
+  m_clipLevelTargetCount = selection.count;
+  m_clipLevelAccumulators = {};
+  m_clipLevelBlockFrames = 0;
+  m_clipLevelPeakWindowFrames = 0;
+  ClipLevelTelemetry& levels = m_realtimeTelemetrySnapshot.clip_levels;
+  levels = ClipLevelTelemetry{};
+  levels.target_count = static_cast<uint8_t>(m_clipLevelTargetCount);
+  for (size_t slot = 0; slot < m_clipLevelTargetCount; ++slot) {
+    levels.targets[slot].handle = m_clipLevelTargets[slot];
+  }
+}
+
+void TransportController::beginClipLevelBlock() noexcept {
+  for (size_t slot = 0; slot < m_clipLevelTargetCount; ++slot) {
+    m_clipLevelAccumulators[slot].blockSumSquares.fill(0.0);
+  }
+  m_clipLevelBlockFrames = 0;
+}
+
+void TransportController::measureClipLevels(size_t numFrames) noexcept {
+  for (size_t slot = 0; slot < m_clipLevelTargetCount; ++slot) {
+    std::array<size_t, MAX_ACTIVE_CLIPS> voices{};
+    size_t voiceCount = 0;
+    size_t laneCount = 0;
+    for (size_t voice = 0; voice < m_activeClipCount; ++voice) {
+      if (m_activeClips[voice].handle == m_clipLevelTargets[slot]) {
+        voices[voiceCount++] = voice;
+        laneCount = std::max(laneCount, voiceLaneCount(m_activeClips[voice], m_config));
+      }
+    }
+    if (voiceCount == 0) {
+      continue;
+    }
+
+    ClipLevelAccumulator& level = m_clipLevelAccumulators[slot];
+    level.activeInWindow = true;
+    level.laneCount = std::max(level.laneCount, static_cast<uint8_t>(laneCount));
+    for (size_t lane = 0; lane < laneCount; ++lane) {
+      // A voice with fewer lanes leaves the rest of its slot at the block's zero fill.
+      std::array<const float*, MAX_ACTIVE_CLIPS> samples{};
+      for (size_t voice = 0; voice < voiceCount; ++voice) {
+        samples[voice] =
+            m_clipChannelBuffers[voices[voice] * m_config.maxSourceChannels + lane].data();
+      }
+      float peak = level.windowPeak[lane];
+      double sumSquares = 0.0;
+      for (size_t frame = 0; frame < numFrames; ++frame) {
+        float sum = samples[0][frame];
+        for (size_t voice = 1; voice < voiceCount; ++voice) {
+          sum += samples[voice][frame];
+        }
+        if (!std::isfinite(sum)) {
+          continue;
+        }
+        const float magnitude = std::abs(sum);
+        peak = std::max(peak, magnitude);
+        sumSquares += static_cast<double>(sum) * static_cast<double>(sum);
+      }
+      level.windowPeak[lane] = peak;
+      level.blockSumSquares[lane] += sumSquares;
+      if (peak >= 1.0f) {
+        level.clippedLaneMask = static_cast<uint8_t>(level.clippedLaneMask | (1u << lane));
+      }
+    }
+  }
+  m_clipLevelBlockFrames += static_cast<uint32_t>(numFrames);
+}
+
+void TransportController::finishClipLevelBlock(size_t numFrames) noexcept {
+  const uint64_t room = std::numeric_limits<uint64_t>::max() - m_clipLevelPeakWindowFrames;
+  m_clipLevelPeakWindowFrames += std::min<uint64_t>(room, numFrames);
+}
+
+void TransportController::writeClipLevelTelemetry(int64_t newSample) noexcept {
+  ClipLevelTelemetry& levels = m_realtimeTelemetrySnapshot.clip_levels;
+  levels.peak_window_frames = m_clipLevelPeakWindowFrames;
+  levels.rms_window_frames = m_clipLevelBlockFrames;
+  levels.block_start_sample = newSample - static_cast<int64_t>(m_clipLevelBlockFrames);
+  for (size_t slot = 0; slot < m_clipLevelTargetCount; ++slot) {
+    const ClipLevelAccumulator& level = m_clipLevelAccumulators[slot];
+    ClipLevelReading reading{};
+    reading.handle = m_clipLevelTargets[slot];
+    reading.status = ClipLevelStatus::NoLiveVoice;
+    if (level.activeInWindow) {
+      reading.status = ClipLevelStatus::Measured;
+      reading.lane_count = level.laneCount;
+      reading.clipped_lane_mask = level.clippedLaneMask;
+      const ActiveClip* newest = nullptr;
+      for (size_t voice = 0; voice < m_activeClipCount; ++voice) {
+        const ActiveClip& clip = m_activeClips[voice];
+        if (clip.handle != reading.handle) {
+          continue;
+        }
+        ++reading.live_voice_count;
+        if (newest == nullptr || clip.startSample > newest->startSample ||
+            (clip.startSample == newest->startSample &&
+             isLaterStartOrdinal(clip.startOrdinal, newest->startOrdinal))) {
+          newest = &clip;
+        }
+      }
+      if (newest != nullptr) {
+        reading.newest_start_request_tag = newest->startRequestTag;
+        reading.newest_start_sample = newest->startSample;
+        reading.newest_voice_id = newest->voiceId;
+      }
+      for (size_t lane = 0; lane < level.laneCount; ++lane) {
+        reading.lanes[lane].peak_db = clipLevelDb(level.windowPeak[lane]);
+        if (m_clipLevelBlockFrames != 0) {
+          reading.lanes[lane].rms_db = clipLevelDb(static_cast<float>(std::sqrt(
+              level.blockSumSquares[lane] / static_cast<double>(m_clipLevelBlockFrames))));
+        }
+      }
+    }
+    levels.targets[slot] = reading;
+  }
+}
+
+void TransportController::rearmClipLevelWindow() noexcept {
+  for (size_t slot = 0; slot < m_clipLevelTargetCount; ++slot) {
+    ClipLevelAccumulator& level = m_clipLevelAccumulators[slot];
+    level.windowPeak.fill(0.0f);
+    level.clippedLaneMask = 0;
+    level.laneCount = 0;
+    level.activeInWindow = false;
+  }
+  m_clipLevelPeakWindowFrames = 0;
 }
 
 void TransportController::retireVoice(const ActiveClip& voice) {
@@ -1764,6 +1931,9 @@ void TransportController::processCommands() {
       cancelScheduledStartsWhere([&](const PendingScheduledStart& pending) {
         return pending.requestTag == cmd.requestTag;
       });
+      break;
+    case TransportCommand::Type::SetClipLevelTargets:
+      applyClipLevelTargets(cmd);
       break;
 
     default:

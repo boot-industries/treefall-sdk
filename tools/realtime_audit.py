@@ -444,6 +444,12 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
                 "cancelScheduledStartsWhere",
                 "resolveScheduledStarts",
                 "nextScheduledSplit",
+                "applyClipLevelTargets",
+                "beginClipLevelBlock",
+                "measureClipLevels",
+                "finishClipLevelBlock",
+                "writeClipLevelTelemetry",
+                "rearmClipLevelWindow",
             ),
         ),
         TargetRow(
@@ -469,6 +475,8 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
                 "voiceWrapsAtWindowEnd",
                 "voiceReadsToWindowEnd",
                 "consumePlayDelay",
+                "voiceLaneCount",
+                "clipLevelDb",
             ),
         ),
         TargetRow(

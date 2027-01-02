@@ -1151,6 +1151,30 @@ void TransportController::setSessionDefaults(const SessionDefaults& defaults) {
   m_sourceRegistry.setSessionDefaults(sanitized);
 }
 
+SessionGraphError TransportController::setClipLevelTargets(const ClipHandle* handles,
+                                                           size_t count) {
+  if (count > kClipLevelMaxTargets) {
+    return SessionGraphError::CapacityExceeded;
+  }
+  if (count != 0 && handles == nullptr) {
+    return SessionGraphError::InvalidParameter;
+  }
+  TransportCommand cmd{};
+  cmd.type = TransportCommand::Type::SetClipLevelTargets;
+  cmd.data.levelTargets = {};
+  for (size_t index = 0; index < count; ++index) {
+    if (handles[index] == 0) {
+      return SessionGraphError::InvalidHandle;
+    }
+    if (std::find(handles, handles + index, handles[index]) != handles + index) {
+      return SessionGraphError::InvalidParameter;
+    }
+    cmd.data.levelTargets.handles[index] = handles[index];
+  }
+  cmd.data.levelTargets.count = static_cast<uint32_t>(count);
+  return postCommand(cmd);
+}
+
 SessionGraphError TransportController::setClipVoiceMode(ClipHandle handle, VoiceMode mode) {
   // Store the policy persistently. It is read into the playback
   // context at fire time (startClip), so it takes effect on the next fire —

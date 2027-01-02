@@ -1604,6 +1604,24 @@ public:
   commitPreparedClip(const std::shared_ptr<PreparedClipMedia>& /*prepared*/) {
     return SessionGraphError::NotSupported;
   }
+
+  /// Select the clips whose levels RealtimeTelemetrySnapshot::clip_levels reports.
+  ///
+  /// The selection replaces the previous one at the next render callback and starts a fresh peak
+  /// window. `count` 0 turns clip levels off; with them off a callback does no metering work for
+  /// clips. The handles need not be registered. See ClipLevelTelemetry for what is measured.
+  /// Published like stopClip(): callable from concurrent control producers; takes no lock.
+  ///
+  /// @param handles `count` distinct nonzero clip handles; may be null when `count` is 0
+  /// @param count At most kClipLevelMaxTargets
+  /// @return OK when published; otherwise the current selection stays: CapacityExceeded for too
+  ///         many handles, InvalidParameter for null `handles` or a repeated handle,
+  ///         InvalidHandle for handle 0, NotReady when the command pool is full.
+  ///         The default returns NotSupported. Adding this virtual requires a C++ rebuild; an old
+  ///         prebuilt subclass must not receive this call. The stable C ABI tables are unchanged.
+  virtual SessionGraphError setClipLevelTargets(const ClipHandle* /*handles*/, size_t /*count*/) {
+    return SessionGraphError::NotSupported;
+  }
 };
 
 /// Create a transport controller with an immutable render contract.

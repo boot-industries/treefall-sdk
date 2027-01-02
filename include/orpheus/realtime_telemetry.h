@@ -16,10 +16,17 @@
 namespace orpheus {
 
 /// Stable schema version for RealtimeTelemetrySnapshot.
-inline constexpr uint32_t kRealtimeTelemetrySchemaVersion = 4;
+inline constexpr uint32_t kRealtimeTelemetrySchemaVersion = 5;
 
 /// Schema version for the canonical routing-meter payload.
 inline constexpr uint32_t kRoutingMeterTelemetrySchemaVersion = 1;
+
+/// Schema version for the per-clip level payload.
+inline constexpr uint32_t kClipLevelTelemetrySchemaVersion = 1;
+/// Clips that can be measured at once (ITransportController::setClipLevelTargets()).
+inline constexpr size_t kClipLevelMaxTargets = 8;
+/// Lanes carried by one clip level reading.
+inline constexpr size_t kClipLevelMaxLanes = 8;
 
 /// Publish each completed audio callback by default; visual consumers must not
 /// wait behind diagnostic decimation. Hosts may explicitly opt into a slower cadence.
@@ -108,6 +115,82 @@ struct RealtimeClockTelemetry {
 static_assert(std::is_trivially_copyable_v<RealtimeClockTelemetry>);
 static_assert(std::is_standard_layout_v<RealtimeClockTelemetry>);
 
+enum class ClipLevelStatus : uint8_t {
+  NotMeasured = 0, ///< The handle is not a level target
+  NoLiveVoice = 1, ///< A target with no voice in the peak window: it has no reading
+  Measured = 2,
+};
+
+struct ClipLaneLevel {
+  float peak_db{kAudioMeterSilenceDb};
+  float rms_db{kAudioMeterSilenceDb};
+};
+
+/// Level of one selected clip. The level fields hold a reading only when status is Measured.
+struct ClipLevelReading {
+  uint64_t handle{0};                   ///< ClipHandle of the target
+  uint64_t newest_start_request_tag{0}; ///< Newest live voice, as ActiveVoiceSnapshotEntry
+  int64_t newest_start_sample{0};
+  uint32_t newest_voice_id{0};
+  uint32_t live_voice_count{0}; ///< Voices alive after the final callback
+  ClipLevelStatus status{ClipLevelStatus::NotMeasured};
+  uint8_t lane_count{0};
+  uint8_t clipped_lane_mask{0}; ///< Bit n: lane n reached |x| >= 1.0 in the peak window
+  uint8_t reserved0{0};
+  uint32_t reserved1{0};
+  std::array<ClipLaneLevel, kClipLevelMaxLanes> lanes{};
+};
+
+/// Levels of the clips selected with ITransportController::setClipLevelTargets().
+///
+/// Measuring point: each voice's lanes after clip DSP, gain, fades and pan, before the routing
+/// matrix. Routing gain, mute and solo do not change a reading; clip mute does. Levels are sample
+/// peak and RMS, not true peak.
+///
+/// Voices of one clip that overlap read as the level of their sum, lane by lane and sample by
+/// sample: that is what the clip feeds into routing. The larger of the two voices would under-read
+/// an overlap.
+///
+/// Peak and the clipped mask cover the window since the previous successfully enqueued snapshot,
+/// so a full ring or a decimated publication never loses a peak. RMS covers the final callback.
+///
+/// A target is Measured when a voice of its handle existed at any time in the peak window. A
+/// paused voice is live and reads silence. Once a whole window had no voice the target is
+/// NoLiveVoice and its voice and level fields are at their defaults.
+struct ClipLevelTelemetry {
+  uint32_t schema_version{kClipLevelTelemetrySchemaVersion};
+  uint8_t target_count{0}; ///< Zero: clip levels are off
+  std::array<uint8_t, 3> reserved0{};
+  uint64_t peak_window_frames{0}; ///< Same rule as RoutingMeterTelemetry
+  uint32_t rms_window_frames{0};  ///< Frames of the final callback
+  uint32_t reserved1{0};
+  int64_t block_start_sample{0}; ///< Transport sample of the final callback's first frame
+  std::array<ClipLevelReading, kClipLevelMaxTargets> targets{};
+};
+
+static_assert(std::is_trivially_copyable_v<ClipLevelTelemetry>);
+static_assert(std::is_standard_layout_v<ClipLevelTelemetry>);
+
+/// Status of one handle in `levels`. `reading`, when given, is set to the handle's reading for
+/// Measured and to null otherwise.
+inline ClipLevelStatus findClipLevel(const ClipLevelTelemetry& levels, uint64_t handle,
+                                     const ClipLevelReading** reading = nullptr) noexcept {
+  if (reading != nullptr) {
+    *reading = nullptr;
+  }
+  for (size_t index = 0; index < levels.target_count && index < levels.targets.size(); ++index) {
+    const ClipLevelReading& target = levels.targets[index];
+    if (target.handle != handle) {
+      continue;
+    }
+    if (reading != nullptr && target.status == ClipLevelStatus::Measured) {
+      *reading = &target;
+    }
+    return target.status;
+  }
+  return ClipLevelStatus::NotMeasured;
+}
+
 /// Fixed-size transport, routing, and callback-health observation.
 ///
 /// This is deliberately presentation-neutral. Hosts may build meter histories,
@@ -128,7 +211,8 @@ struct RealtimeTelemetrySnapshot {
   std::array<AudioMeter, kRealtimeTelemetryMaxOutputs> output_meters{};
   AudioMeter master_meter{};
   RoutingMeterTelemetry routing_meters{};
-  RealtimeClockTelemetry clock{}; ///< Backend clock reference; see RealtimeClockTelemetry.
+  RealtimeClockTelemetry clock{};   ///< Backend clock reference; see RealtimeClockTelemetry.
+  ClipLevelTelemetry clip_levels{}; ///< Levels of the selected clips; see ClipLevelTelemetry.
 };
 
 static_assert(std::is_trivially_copyable_v<RealtimeTelemetrySnapshot>);

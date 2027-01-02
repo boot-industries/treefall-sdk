@@ -55,6 +55,7 @@ bool RealtimeTelemetry::publishFromRealtime(const RealtimeTelemetrySnapshot& sna
   slot.schema_version = kRealtimeTelemetrySchemaVersion;
   slot.routing_meters.schema_version = kRoutingMeterTelemetrySchemaVersion;
   slot.routing_meters.group_output_meters.schema_version = kGroupOutputMeterSnapshotSchemaVersion;
+  slot.clip_levels.schema_version = kClipLevelTelemetrySchemaVersion;
   write_index_.store(writeIndex + 1, std::memory_order_release);
   return true;
 }
