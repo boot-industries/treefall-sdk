@@ -202,6 +202,13 @@ find_package(Threads REQUIRED)
 orpheus_add_gtest(wasapi_owner_thread_test
     LIBS Threads::Threads)
 
+# Device wake records and stream state of an output backend. Host-neutral, so the
+# arithmetic and the cross-thread reads are verified on every platform and under TSan.
+orpheus_add_gtest(device_service_log_test
+    LIBS Threads::Threads
+    INCLUDES ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/core)
+orpheus_enable_warnings(device_service_log_test)
+
 if(WIN32 AND ORPHEUS_ENABLE_WASAPI)
     orpheus_add_gtest(wasapi_driver_test
         SOURCES wasapi_driver_test.cpp

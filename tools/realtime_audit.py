@@ -319,7 +319,23 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
             "WASAPI render loop {name}",
             "src/platform/audio_drivers/wasapi/wasapi_driver.cpp",
             "WASAPIAudioDriver",
-            ("audioLoop", "renderChunk", "recordOutputDiscontinuity"),
+            ("audioLoop", "renderChunk", "recordOutputDiscontinuity", "noteIdleWake"),
+        ),
+        TargetRow(
+            "Device service log inline {name}",
+            "src/core/common/device_service_log.h",
+            None,
+            tuple(
+                (name, rf"\bvoid\s+{name}\s*\([^)]*\)\s*noexcept\s*(?=\{{)")
+                for name in (
+                    "setScheduling",
+                    "beginWake",
+                    "observeClock",
+                    "endWake",
+                    "pushRecord",
+                    "publishState",
+                )
+            ),
         ),
         TargetRow(
             "ASIO driver callback {name}",

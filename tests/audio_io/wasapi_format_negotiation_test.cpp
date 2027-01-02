@@ -126,6 +126,14 @@ TEST(WASAPIFormatNegotiationTest, AnEmptyQueueIsStarvedOnlyWhenTheWakeIsLate) {
   EXPECT_TRUE(detail::wasapiEmptyQueueIsStarved(0, 960, 480, 0));
 }
 
+TEST(WASAPIFormatNegotiationTest, AStarvedStreamContinuesFromTheDeviceClockOnlyWhenItIsAhead) {
+  // The device ran 960 frames past the last one written: the gap is skipped.
+  EXPECT_EQ(detail::wasapiRebasedStreamPosition(1920, 2880), 2880u);
+  // A clock that stopped with the queue, or lags it, leaves the position alone.
+  EXPECT_EQ(detail::wasapiRebasedStreamPosition(1920, 1920), 1920u);
+  EXPECT_EQ(detail::wasapiRebasedStreamPosition(1920, 1440), 1920u);
+}
+
 TEST(WASAPIFormatNegotiationTest, MatchingRateInitializesWithoutConversion) {
   const auto choice =
       detail::chooseWASAPIFormat(offer(detail::WASAPIFormatSupport::Exact, 48000, 48000));
