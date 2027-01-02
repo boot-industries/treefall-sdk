@@ -43,6 +43,12 @@ inline int64_t programStartSample(
   return segmentCount == 0 ? trimInSamples : segments[0].startSample;
 }
 
+/// A file opened for one registration with no lock held.
+struct OpenedClipMedia {
+  std::shared_ptr<IAudioFileReader> reader; // the resampling decorator when rates differ
+  AudioFileMetadata metadata;               // engine-rate timeline
+};
+
 /// Control-side registry of the transport's registered clip sources.
 ///
 /// Owns every registered clip's reader, prepared/streaming source, persistent
@@ -168,6 +174,7 @@ public:
     return entries_;
   }
 
+  /// Open a file with no lock held, then publish it as the handle's entry.
   SessionGraphError registerClipAudioImpl(ClipHandle handle, const std::string& file_path,
                                           const ClipMetadata* initialMetadata);
   SessionGraphError validateClipMetadataFields(const AudioFileMetadata& file,
@@ -210,6 +217,19 @@ public:
 private:
   /// The stream worker, created on first use. Takes the registry lock.
   MediaStreamWorker& streamWorker();
+
+  /// Open and fingerprint a file once, at the engine rate. File I/O: caller holds no lock.
+  SessionGraphError openMedia(const std::string& file_path, OpenedClipMedia& opened) const;
+
+  /// Field and clip-DSP validation of a registration's initial metadata. Caller holds no lock.
+  SessionGraphError validateInitialMetadata(const AudioFileMetadata& file,
+                                            const ClipMetadata& metadata) const;
+
+  /// Admit an opened file against the current output count and group widths and insert its entry.
+  /// Caller holds mutex_. `opened` is consumed only on OK.
+  SessionGraphError publishEntryLocked(ClipHandle handle, OpenedClipMedia&& opened,
+                                       std::shared_ptr<IClipSource> source,
+                                       const ClipMetadata* initialMetadata);
 
   uint32_t m_sampleRate;
   uint32_t m_numGroups;

@@ -8,7 +8,19 @@
 #include <vector>
 
 namespace orpheus {
+namespace {
+
+std::atomic<uint64_t> g_readerOpens{0};
+std::atomic<uint64_t> g_readerHashes{0};
+
+} // namespace
+
 namespace audio_io {
+
+ReaderOpenCounts readerOpenCountsForTesting() noexcept {
+  return {g_readerOpens.load(std::memory_order_relaxed),
+          g_readerHashes.load(std::memory_order_relaxed)};
+}
 
 Result<AudioFileMetadata> openAudioDecoder(const std::string& file_path, DecoderOpenMode mode,
                                            std::unique_ptr<IAudioDecoder>& decoder) {
@@ -76,12 +88,14 @@ Result<AudioFileMetadata> DecodingAudioFileReader::open(const std::string& file_
   m_is_open.store(false, std::memory_order_release);
   m_current_position.store(0, std::memory_order_release);
 
+  g_readerOpens.fetch_add(1, std::memory_order_relaxed);
   Result<AudioFileMetadata> result =
       audio_io::openAudioDecoder(file_path, audio_io::DecoderOpenMode::Read, m_decoder);
   if (!result.isOk()) {
     return result;
   }
   // A hash failure leaves the field empty without failing the open.
+  g_readerHashes.fetch_add(1, std::memory_order_relaxed);
   const FileHashResult hash = sha256File(file_path);
   result.value.file_hash_sha256 = hash.isOK() ? hash.digestHex : std::string{};
   m_metadata = result.value;

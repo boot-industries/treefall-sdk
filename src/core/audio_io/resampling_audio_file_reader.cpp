@@ -41,8 +41,12 @@ Result<AudioFileMetadata> ResamplingAudioFileReader::open(const std::string& fil
   if (!res.isOk()) {
     return res;
   }
+  return adoptOpenInner(res.value);
+}
 
-  AudioFileMetadata meta = res.value;
+Result<AudioFileMetadata>
+ResamplingAudioFileReader::adoptOpenInner(const AudioFileMetadata& innerMetadata) {
+  AudioFileMetadata meta = innerMetadata;
   m_sourceRate = meta.sample_rate;
   m_numChannels = meta.num_channels;
   m_sourceDurationSamples = meta.duration_samples;

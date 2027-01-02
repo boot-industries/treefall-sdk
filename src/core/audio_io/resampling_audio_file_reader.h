@@ -29,6 +29,9 @@ public:
   ResamplingAudioFileReader(std::shared_ptr<IAudioFileReader> inner, uint32_t targetRate);
 
   Result<AudioFileMetadata> open(const std::string& file_path) override;
+  /// Present an inner reader that is already open, without opening it again. `innerMetadata` is
+  /// what its open() returned; the result is the same metadata on the target-rate timeline.
+  Result<AudioFileMetadata> adoptOpenInner(const AudioFileMetadata& innerMetadata);
   Result<size_t> readSamples(float* buffer, size_t num_samples) override;
   SessionGraphError seek(int64_t sample_position) override;
   void close() override;

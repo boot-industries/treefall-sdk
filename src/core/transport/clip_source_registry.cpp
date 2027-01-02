@@ -184,24 +184,99 @@ SessionGraphError ClipSourceRegistry::registerClipAudioImpl(ClipHandle handle,
     return SessionGraphError::InvalidParameter;
   }
 
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (entries_.find(handle) != entries_.end()) {
-    // Registration is a clean-cutover operation: callers must stop, drain,
-    // and unregister before supplying replacement media for a handle.
-    return SessionGraphError::NotReady;
+  {
+    // Refuse a taken handle before any file work. Publication checks again.
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (entries_.find(handle) != entries_.end()) {
+      return SessionGraphError::NotReady;
+    }
   }
 
-  // Create audio file reader (convert unique_ptr to shared_ptr for thread-safe lifetime)
-  auto uniqueReader = createAudioFileReader();
-  auto result = uniqueReader->open(file_path);
+  OpenedClipMedia opened;
+  const SessionGraphError openResult = openMedia(file_path, opened);
+  if (openResult != SessionGraphError::OK) {
+    return openResult;
+  }
+  if (initialMetadata != nullptr) {
+    const SessionGraphError validation = validateInitialMetadata(opened.metadata, *initialMetadata);
+    if (validation != SessionGraphError::OK) {
+      return validation;
+    }
+  }
 
+  std::lock_guard<std::mutex> lock(mutex_);
+  return publishEntryLocked(handle, std::move(opened), nullptr, initialMetadata);
+}
+
+SessionGraphError ClipSourceRegistry::openMedia(const std::string& file_path,
+                                                OpenedClipMedia& opened) const {
+  std::shared_ptr<IAudioFileReader> reader = createAudioFileReader();
+  auto result = reader->open(file_path);
   if (!result.isOk()) {
     fprintf(stderr, "TransportController: AudioFileReader::open('%s') failed with error %d\n",
             file_path.c_str(), (int)result.error);
     return result.error;
   }
 
-  // Store reader and metadata for this clip.
+  // If the file's sample rate differs from the engine rate, wrap the
+  // reader in a deterministic polyphase resampler so it plays at correct pitch.
+  // The decorator presents metadata/positions in the ENGINE-rate timeline, so
+  // trims/fades/cues stay sample-accurate against the transport.
+  if (result.value.sample_rate != m_sampleRate) {
+    auto resampling = std::make_shared<ResamplingAudioFileReader>(std::move(reader), m_sampleRate);
+    result = resampling->adoptOpenInner(result.value);
+    if (!result.isOk()) {
+      return result.error;
+    }
+    reader = std::move(resampling);
+  }
+  if (result.value.num_channels == 0 || result.value.num_channels > m_maxSourceChannels) {
+    return SessionGraphError::InvalidParameter;
+  }
+  opened.reader = std::move(reader);
+  opened.metadata = std::move(result.value);
+  return SessionGraphError::OK;
+}
+
+SessionGraphError ClipSourceRegistry::validateInitialMetadata(const AudioFileMetadata& file,
+                                                              const ClipMetadata& metadata) const {
+  int64_t trimOut = 0;
+  const SessionGraphError validation = validateClipMetadataFields(file, metadata, trimOut);
+  if (validation != SessionGraphError::OK) {
+    return validation;
+  }
+  ClipDspProcessor preparedDsp;
+  if (preparedDsp.prepare(metadata.dsp, m_sampleRate, file.num_channels) !=
+      ClipDspValidationError::OK) {
+    return SessionGraphError::InvalidParameter;
+  }
+  return SessionGraphError::OK;
+}
+
+SessionGraphError ClipSourceRegistry::publishEntryLocked(ClipHandle handle,
+                                                         OpenedClipMedia&& opened,
+                                                         std::shared_ptr<IClipSource> source,
+                                                         const ClipMetadata* initialMetadata) {
+  if (entries_.find(handle) != entries_.end()) {
+    // Registration is a clean-cutover operation: callers must stop, drain,
+    // and unregister before supplying replacement media for a handle.
+    return SessionGraphError::NotReady;
+  }
+  if (m_sourceChannelPolicy == SourceChannelPolicy::Discrete &&
+      opened.metadata.num_channels > m_outputChannels) {
+    return SessionGraphError::InvalidParameter;
+  }
+  // Group widths can change until this lock is taken, so the metadata is admitted here. Every
+  // refusal comes before the media moves: a refused file is closed by the caller, not under the
+  // registry lock.
+  int64_t trimOut = 0;
+  if (initialMetadata != nullptr) {
+    const auto validation = validateClipMetadataFields(opened.metadata, *initialMetadata, trimOut);
+    if (validation != SessionGraphError::OK) {
+      return validation;
+    }
+  }
+
   std::shared_ptr<Entry> created;
   try {
     created = std::make_shared<Entry>();
@@ -210,31 +285,9 @@ SessionGraphError ClipSourceRegistry::registerClipAudioImpl(ClipHandle handle,
     return SessionGraphError::InternalError;
   }
   Entry& entry = *created;
-
-  // If the file's sample rate differs from the engine rate, wrap the
-  // reader in a deterministic polyphase resampler so it plays at correct pitch.
-  // The decorator presents metadata/positions in the ENGINE-rate timeline, so
-  // trims/fades/cues stay sample-accurate against the transport.
-  if (result.value.sample_rate != m_sampleRate) {
-    auto inner = std::shared_ptr<IAudioFileReader>(std::move(uniqueReader));
-    auto resampling = std::make_shared<ResamplingAudioFileReader>(inner, m_sampleRate);
-    // Re-open through the decorator to capture engine-rate metadata.
-    auto rres = resampling->open(file_path);
-    if (!rres.isOk()) {
-      return rres.error;
-    }
-    entry.reader = resampling;
-    entry.metadata = rres.value; // sample_rate == m_sampleRate, duration in engine frames
-  } else {
-    entry.reader = std::shared_ptr<IAudioFileReader>(std::move(uniqueReader));
-    entry.metadata = result.value;
-  }
-
-  if (entry.metadata.num_channels == 0 || entry.metadata.num_channels > m_maxSourceChannels ||
-      (m_sourceChannelPolicy == SourceChannelPolicy::Discrete &&
-       entry.metadata.num_channels > m_outputChannels)) {
-    return SessionGraphError::InvalidParameter;
-  }
+  entry.reader = std::move(opened.reader);
+  entry.metadata = std::move(opened.metadata);
+  entry.source = std::move(source);
 
   if (const auto inferred = inferUnambiguousChannelFormat(entry.metadata.num_channels)) {
     entry.sourceLayout = inferred->layout;
@@ -265,15 +318,6 @@ SessionGraphError ClipSourceRegistry::registerClipAudioImpl(ClipHandle handle,
   entry.trimOutSamples = entry.metadata.duration_samples;
 
   if (initialMetadata != nullptr) {
-    int64_t trimOut = 0;
-    const auto validation = validateClipMetadataFields(entry.metadata, *initialMetadata, trimOut);
-    if (validation != SessionGraphError::OK)
-      return validation;
-    ClipDspProcessor preparedDsp;
-    if (preparedDsp.prepare(initialMetadata->dsp, m_sampleRate, entry.metadata.num_channels) !=
-        ClipDspValidationError::OK) {
-      return SessionGraphError::InvalidParameter;
-    }
     applyClipMetadata(entry, *initialMetadata, trimOut);
   }
 
