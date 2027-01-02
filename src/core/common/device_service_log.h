@@ -14,6 +14,9 @@ namespace orpheus::detail {
 /// Unread wake records a backend keeps before new ones are dropped.
 inline constexpr size_t kDeviceWakeRecordCapacity = 256;
 
+/// Longest a stream may stand still across wakes before it is reported as not advancing.
+inline constexpr uint64_t kDeviceStreamProgressGraceNs = 1'000'000'000ULL;
+
 /// Device service timing of one output stream: what each wake of the render thread found and
 /// did, and the stream's state after it.
 ///
@@ -36,9 +39,7 @@ public:
                      ? static_cast<uint64_t>(period_frames) * 1'000'000'000ULL / sample_rate
                      : 0;
     previous_wake_ns_ = 0;
-    clock_valid_ = false;
-    clock_frames_ = 0;
-    clock_time_ns_ = 0;
+    has_marker_ = false;
     wake_ = {};
     current_ = {};
     current_.device_period_frames = period_frames;
@@ -69,11 +70,35 @@ public:
     previous_wake_ns_ = wake_ns;
   }
 
-  /// The device clock reading of this wake.
+  /// The device clock reading of this wake, and with it whether the stream has moved since an
+  /// earlier one: by the device clock, or by the frames handed over when it gave no reading.
+  /// A wake without a time cannot be judged and leaves the progress as it was.
   void observeClock(bool valid, uint64_t clock_frames, uint64_t clock_time_ns) noexcept {
-    clock_valid_ = valid;
-    clock_frames_ = clock_frames;
-    clock_time_ns_ = clock_time_ns;
+    current_.device_clock_valid = valid;
+    current_.device_clock_frames = clock_frames;
+    current_.device_clock_time_ns = clock_time_ns;
+    const uint64_t now_ns = wake_.wake_time_ns;
+    if (now_ns == 0) {
+      return;
+    }
+    const uint64_t marker = valid ? clock_frames : current_.rendered_frames;
+    if (!has_marker_ || marker_is_clock_ != valid) {
+      // The two markers do not compare, so a change of source is no movement.
+      if (!has_marker_) {
+        last_advance_ns_ = now_ns;
+      }
+      has_marker_ = true;
+      marker_is_clock_ = valid;
+      marker_ = marker;
+    } else if (marker != marker_) {
+      marker_ = marker;
+      last_advance_ns_ = now_ns;
+      current_.progress = AudioStreamProgress::Advancing;
+    } else if (now_ns - last_advance_ns_ >= kDeviceStreamProgressGraceNs &&
+               current_.progress != AudioStreamProgress::NotAdvancing) {
+      current_.progress = AudioStreamProgress::NotAdvancing;
+      ++current_.not_advancing_count;
+    }
   }
 
   /// Ends the wake: records it and publishes the stream state. `end_ns` is when the written
@@ -114,6 +139,7 @@ public:
   AudioDeviceStreamState state() const noexcept {
     AudioDeviceStreamState copy;
     copy.supported = true;
+    copy.progress_grace_ns = kDeviceStreamProgressGraceNs;
     for (uint32_t attempt = 0; attempt < kStateReadAttempts; ++attempt) {
       const uint64_t revision = published_.revision.load(std::memory_order_acquire);
       copy.scheduling = published_.scheduling.load(std::memory_order_acquire);
@@ -123,6 +149,11 @@ public:
       copy.dropped_wake_records = published_.dropped_wake_records.load(std::memory_order_acquire);
       copy.observed_time_ns = published_.observed_time_ns.load(std::memory_order_acquire);
       copy.device_period_frames = published_.device_period_frames.load(std::memory_order_acquire);
+      copy.progress = published_.progress.load(std::memory_order_acquire);
+      copy.device_clock_valid = published_.device_clock_valid.load(std::memory_order_acquire);
+      copy.device_clock_frames = published_.device_clock_frames.load(std::memory_order_acquire);
+      copy.device_clock_time_ns = published_.device_clock_time_ns.load(std::memory_order_acquire);
+      copy.not_advancing_count = published_.not_advancing_count.load(std::memory_order_acquire);
       if ((revision & 1u) == 0 && published_.revision.load(std::memory_order_acquire) == revision) {
         break;
       }
@@ -148,6 +179,11 @@ private:
     std::atomic<uint64_t> dropped_wake_records{0};
     std::atomic<uint64_t> observed_time_ns{0};
     std::atomic<uint32_t> device_period_frames{0};
+    std::atomic<AudioStreamProgress> progress{AudioStreamProgress::Unknown};
+    std::atomic<bool> device_clock_valid{false};
+    std::atomic<uint64_t> device_clock_frames{0};
+    std::atomic<uint64_t> device_clock_time_ns{0};
+    std::atomic<uint64_t> not_advancing_count{0};
   };
 
   void pushRecord() noexcept {
@@ -171,15 +207,22 @@ private:
     published_.dropped_wake_records.store(current_.dropped_wake_records, std::memory_order_release);
     published_.observed_time_ns.store(current_.observed_time_ns, std::memory_order_release);
     published_.device_period_frames.store(current_.device_period_frames, std::memory_order_release);
+    published_.progress.store(current_.progress, std::memory_order_release);
+    published_.device_clock_valid.store(current_.device_clock_valid, std::memory_order_release);
+    published_.device_clock_frames.store(current_.device_clock_frames, std::memory_order_release);
+    published_.device_clock_time_ns.store(current_.device_clock_time_ns, std::memory_order_release);
+    published_.not_advancing_count.store(current_.not_advancing_count, std::memory_order_release);
     published_.revision.store(revision + 2, std::memory_order_release);
   }
 
   // Render thread only, except in reset().
   uint64_t period_ns_{0};
   uint64_t previous_wake_ns_{0};
-  bool clock_valid_{false};
-  uint64_t clock_frames_{0};
-  uint64_t clock_time_ns_{0};
+  /// Where the stream stood when it last moved, and when that was.
+  bool has_marker_{false};
+  bool marker_is_clock_{false};
+  uint64_t marker_{0};
+  uint64_t last_advance_ns_{0};
   AudioDeviceWakeRecord wake_{};
   AudioDeviceStreamState current_{};
 

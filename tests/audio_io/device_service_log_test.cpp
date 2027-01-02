@@ -181,6 +181,102 @@ TEST(DeviceServiceLogTest, AResetStartsANewStream) {
   EXPECT_EQ(record.lateness_ns, 0u);
 }
 
+/// One wake at `wake_ns` with a device clock reading, writing one period.
+void clockedWake(detail::DeviceServiceLog& log, uint64_t wake_ns, uint64_t clock_frames) {
+  log.beginWake(wake_ns);
+  log.observeClock(true, clock_frames, wake_ns);
+  log.endWake(wake_ns, 0, kPeriodFrames, false);
+}
+
+TEST(DeviceServiceLogTest, AStillDeviceClockIsReportedOnceTheGraceTimeHasPassed) {
+  constexpr uint64_t kGrace = detail::kDeviceStreamProgressGraceNs;
+  constexpr uint64_t kStart = 100 * kMs;
+  detail::DeviceServiceLog log;
+  log.reset(kPeriodFrames, kSampleRate);
+  clockedWake(log, kStart, 0);
+  EXPECT_EQ(log.state().progress, AudioStreamProgress::Unknown);
+  const uint64_t moved = kStart + kPeriodNs;
+  clockedWake(log, moved, 480);
+  EXPECT_EQ(log.state().progress, AudioStreamProgress::Advancing);
+
+  // Frames are still written on every wake: the device clock decides.
+  clockedWake(log, moved + kGrace - 1, 480);
+  EXPECT_EQ(log.state().progress, AudioStreamProgress::Advancing);
+  EXPECT_EQ(log.state().not_advancing_count, 0u);
+  clockedWake(log, moved + kGrace, 480);
+  EXPECT_EQ(log.state().progress, AudioStreamProgress::NotAdvancing);
+  clockedWake(log, moved + 3 * kGrace, 480);
+  AudioDeviceStreamState state = log.state();
+  EXPECT_EQ(state.progress, AudioStreamProgress::NotAdvancing);
+  EXPECT_EQ(state.not_advancing_count, 1u);
+  EXPECT_EQ(state.progress_grace_ns, kGrace);
+  EXPECT_TRUE(state.device_clock_valid);
+  EXPECT_EQ(state.device_clock_frames, 480u);
+  EXPECT_EQ(state.device_clock_time_ns, moved + 3 * kGrace);
+
+  // Movement ends it, and the grace time runs again from there.
+  const uint64_t resumed = moved + 3 * kGrace + kPeriodNs;
+  clockedWake(log, resumed, 481);
+  EXPECT_EQ(log.state().progress, AudioStreamProgress::Advancing);
+  EXPECT_EQ(log.state().not_advancing_count, 1u);
+  clockedWake(log, resumed + kGrace, 481);
+  EXPECT_EQ(log.state().progress, AudioStreamProgress::NotAdvancing);
+  EXPECT_EQ(log.state().not_advancing_count, 2u);
+
+  log.reset(kPeriodFrames, kSampleRate);
+  state = log.state();
+  EXPECT_EQ(state.progress, AudioStreamProgress::Unknown);
+  EXPECT_EQ(state.not_advancing_count, 0u);
+  EXPECT_FALSE(state.device_clock_valid);
+}
+
+TEST(DeviceServiceLogTest, AClockThatNeverMovesIsReportedFromTheFirstWake) {
+  detail::DeviceServiceLog log;
+  log.reset(kPeriodFrames, kSampleRate);
+  clockedWake(log, 100 * kMs, 0);
+  clockedWake(log, 100 * kMs + detail::kDeviceStreamProgressGraceNs - 1, 0);
+  EXPECT_EQ(log.state().progress, AudioStreamProgress::Unknown);
+  clockedWake(log, 100 * kMs + detail::kDeviceStreamProgressGraceNs, 0);
+  EXPECT_EQ(log.state().progress, AudioStreamProgress::NotAdvancing);
+  EXPECT_EQ(log.state().not_advancing_count, 1u);
+}
+
+TEST(DeviceServiceLogTest, WithoutAClockTheRenderedFramesShowWhetherTheStreamAdvances) {
+  detail::DeviceServiceLog log;
+  log.reset(kPeriodFrames, kSampleRate);
+  // The frames of one wake are seen by the next.
+  uint64_t now = 100 * kMs;
+  wake(log, now);
+  now += kPeriodNs;
+  wake(log, now);
+  EXPECT_EQ(log.state().progress, AudioStreamProgress::Advancing);
+  EXPECT_FALSE(log.state().device_clock_valid);
+  now += kPeriodNs;
+  wake(log, now, 0);
+  const uint64_t moved = now;
+  wake(log, moved + detail::kDeviceStreamProgressGraceNs - 1, 0);
+  EXPECT_EQ(log.state().progress, AudioStreamProgress::Advancing);
+  wake(log, moved + detail::kDeviceStreamProgressGraceNs, 0);
+  EXPECT_EQ(log.state().progress, AudioStreamProgress::NotAdvancing);
+}
+
+TEST(DeviceServiceLogTest, LosingOrGainingTheClockIsNotMovement) {
+  detail::DeviceServiceLog log;
+  log.reset(kPeriodFrames, kSampleRate);
+  clockedWake(log, 100 * kMs, 7);
+  clockedWake(log, 100 * kMs + detail::kDeviceStreamProgressGraceNs, 7);
+  ASSERT_EQ(log.state().progress, AudioStreamProgress::NotAdvancing);
+  // The rendered frames differ from the clock position, and so does the
+  // position the clock comes back with.
+  wake(log, 1200 * kMs, 0);
+  EXPECT_EQ(log.state().progress, AudioStreamProgress::NotAdvancing);
+  clockedWake(log, 1210 * kMs, 7);
+  EXPECT_EQ(log.state().progress, AudioStreamProgress::NotAdvancing);
+  clockedWake(log, 1220 * kMs, 8);
+  EXPECT_EQ(log.state().progress, AudioStreamProgress::Advancing);
+  EXPECT_EQ(log.state().not_advancing_count, 1u);
+}
+
 TEST(DeviceServiceLogTest, AReaderAndTheRenderThreadRunConcurrently) {
   constexpr uint64_t kWakes = 4000;
   detail::DeviceServiceLog log;

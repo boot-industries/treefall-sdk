@@ -321,7 +321,20 @@ struct AudioDeviceWakeRecord {
   bool discontinuity = false; ///< This wake was counted in output_discontinuities
 };
 
+/// Whether the device is consuming the stream.
+enum class AudioStreamProgress : uint8_t {
+  Unknown = 0,      ///< Nothing to judge by yet
+  Advancing = 1,    ///< The device clock moved within the grace time
+  NotAdvancing = 2, ///< The render thread is woken, but the device clock has stood still
+};
+
 /// Coherent state of a backend's output stream, for polling from a control thread.
+///
+/// `progress` follows the device clock, or `rendered_frames` while the backend has no clock
+/// reading. It turns NotAdvancing when that has not moved for `progress_grace_ns` and back to
+/// Advancing with the next movement. It is judged once per wake, so it also stands still when
+/// the wakes themselves stop: compare `wake_count` between polls. It is a report only. The
+/// driver keeps running and reopens nothing, and the route outcome and state do not change.
 struct AudioDeviceStreamState {
   bool supported = false; ///< False: the backend does not report this
   AudioRenderThreadScheduling scheduling = AudioRenderThreadScheduling::Unknown;
@@ -331,6 +344,12 @@ struct AudioDeviceStreamState {
   uint64_t dropped_wake_records = 0;
   uint64_t observed_time_ns = 0; ///< Wake time of the wake that published this state
   uint32_t device_period_frames = 0;
+  AudioStreamProgress progress = AudioStreamProgress::Unknown;
+  bool device_clock_valid = false;
+  uint64_t device_clock_frames = 0;  ///< Device clock position in stream frames
+  uint64_t device_clock_time_ns = 0; ///< Host time of that position
+  uint64_t not_advancing_count = 0;  ///< Times the stream entered NotAdvancing since start()
+  uint64_t progress_grace_ns = 0;    ///< Grace time in force
 };
 
 /// Audio backend family.
