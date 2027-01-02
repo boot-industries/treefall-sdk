@@ -61,9 +61,12 @@ about realtime safety and architecture contracts, not micro-optimizing DSP.
   when a row no longer matches a definition. This lexical gate is a bounded
   source audit, not a recursive call-graph proof: it cannot see forbidden work
   inside a callee that is not listed.
-- Whole command calls are non-realtime: registry preparation and retained-payload
-  reclamation may lock, allocate, or perform I/O on the producer. The atomic
-  admission primitives are bounded, not a wall-clock wait-free guarantee.
+- Whole command calls are non-realtime: clip preparation and retained-payload
+  reclamation may lock, allocate, or perform I/O on the producer. Each registered
+  clip has its own lock, held for the whole call on that clip; the registry lock
+  covers only lookup and publication, so file work on one clip delays no call on
+  another. The atomic admission primitives are bounded, not a wall-clock wait-free
+  guarantee.
 - Ingress counters saturate at `UINT32_MAX` with widened atomic backing and
   bounded compensation. Valid use allows at most `UINT32_MAX` simultaneous
   command calls per controller. Independent observations need not satisfy the

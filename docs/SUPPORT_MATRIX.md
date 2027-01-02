@@ -152,6 +152,10 @@ Windows CI is compile/package conformance only and cannot promote the backend.
   and negotiated rate/buffer reporting are implemented and required to compile in
   Windows CI. Promotion from release candidate to Supported is blocked until the
   self-hosted real-device acceptance workflow publishes a passing artifact.
+- WASAPI device wake records, the stream-position re-base after a starved buffer,
+  render-thread scheduling and stream-progress reports are verified against the
+  driver's test runtime only. They are unproven on physical hardware and do not
+  change the backend's status.
 - ASIO requires a separately supplied vendor SDK and is not part of release
   artifacts or required CI. It has fake-driver tests only and no real-device
   acceptance record.

@@ -14,12 +14,44 @@ filters, so the same audio reads differently than in 0.9.9. Review stored readin
 thresholds and alarms that were set against the old values. Audio passing through the SDK
 is unchanged; only tones made by `dsp::Oscillator` differ.
 
-Rebuild every C++ consumer against matching headers and libraries: `LoudnessMeter` grows
-to about 15 KB, and the oscillator table is compiled from a public header. No function
-signature changes. The C ABI is unchanged.
+Rebuild every C++ consumer, and every subclass of `ITransportController` and
+`IAudioDriver`, against matching headers and libraries. `ITransportController` gains four
+appended virtual functions and `IAudioDriver` two, all with default bodies;
+`RealtimeTelemetrySnapshot` gains an appended block (schema version 5);
+`SessionGraphError` gains two values, so a `switch` over it without a `default` needs new
+cases; `StreamingClipSource` and `MediaStreamWorker` change layout; `LoudnessMeter` grows
+to about 15 KB and the oscillator table is compiled from a public header. An old prebuilt
+subclass must not receive the new calls. The C ABI is unchanged.
 
 ### Added
 
+- **Levels of selected clips.** `ITransportController::setClipLevelTargets()` selects up to
+  eight clips, and `RealtimeTelemetrySnapshot::clip_levels` reports sample peak, RMS and
+  clipped lanes for each. A level is taken after the clip's DSP, gain, fades and pan and
+  before the routing matrix, so group and master changes do not move it. Two voices of one
+  clip read as the level of their sum. `findClipLevel()` tells a clip that is not selected,
+  a selected clip with no voice, and a measured one apart. With no clip selected the
+  callback does no extra metering work.
+- **Clip preparation off the control thread.** `beginClipPreparation()` issues a ticket,
+  `prepareClipMedia()` opens, fingerprints and decodes or primes the file on any thread, and
+  `commitPreparedClip()` registers it ready to start without file work. If the handle was
+  registered, unregistered or given a newer ticket meanwhile, the commit returns the new
+  `SessionGraphError::PreparationSuperseded` and changes nothing. `CapacityExceeded` is the
+  other new value, for a request larger than a fixed capacity.
+- **Device service timing.** `IAudioDriver::readDeviceWakeRecords()` drains one record per
+  wake of a backend's render thread: lateness, time from wake to handing over the frames,
+  queued and written frames, and whether the wake was a discontinuity.
+  `getDeviceStreamState()` reports wake and late-wake counts, frames rendered, and whether the
+  render thread runs with realtime scheduling. These times are separate from the host
+  processing load of the performance monitor. The WASAPI driver reports them; other drivers
+  return `supported == false`.
+- **Stream progress.** `AudioDeviceStreamState::progress` becomes `NotAdvancing` when an
+  output stream keeps waking its thread while the device clock has stood still for 1 s, and
+  `Advancing` again when it moves. It is a report only: the driver keeps running and the
+  route outcome does not change. WASAPI only.
+- **Audit rule set for application callbacks.** A row of a `tools/realtime_audit.py
+  --targets-file` file accepts `"rules": "hard-except-reads"`: every callback rule applies,
+  and file reads are reported as tracked debt. `"hard"` and `"debt"` are unchanged.
 - **`TruePeakMeter`** (`treefall/true_peak_meter.h`, target `Treefall::diagnostics`) is
   the true-peak meter that routing uses, now public. One instance measures one channel;
   `process()` and `processBuffer()` never allocate and are safe in an audio callback.
@@ -28,9 +60,31 @@ signature changes. The C ABI is unchanged.
 
 - **Copyright owner.** `LICENSE` names Chris Lyons instead of "Orpheus SDK Contributors". The
   licence is still MIT.
+- **Calls on different clips no longer wait for each other.** Each registered clip has its
+  own lock. `unregisterClipAudio()` waits for a control call in progress on the same clip and
+  no longer for calls on other clips.
+- **Stream worker threads.** The worker that feeds long clips owns four threads instead of
+  one. One works at a time; the others take over from a file read that has not returned
+  within 100 ms.
 
 ### Fixed
 
+- **Registration blocked every other clip.** Opening, hashing and decoding a file held one
+  lock shared by all clips, so a slow or unreachable file delayed starting a clip that was
+  ready. File work now holds no shared lock.
+- **Files at another sample rate were opened and hashed twice** at registration. They are now
+  opened and hashed once.
+- **One stalled file read starved every streaming clip.** A read that did not return stopped
+  look-ahead for all of them. It now affects only its own clip, whose misses are reported
+  under its handle; up to three such reads are set aside at once. A control call on that clip
+  returns `NotReady` after 2.5 s on the stuck read, and at once after that until the read
+  returns. Destroying the transport waits at most 1 s for it.
+- **WASAPI host times after a gap.** After a starved buffer the stream position stayed behind
+  the device clock by the length of the gap, so later blocks carried host times in the past.
+  The position is now re-based on the device clock on the block that reports the
+  discontinuity, and jumps by the length of the gap there. These WASAPI changes are verified
+  against the driver's test runtime only. They have not run on Windows audio hardware, and
+  the backend's support status is unchanged.
 - **True-peak readings.** The interpolation filter did not match ITU-R BS.1770-4, Annex 2.
   Peaks between samples were missed: a sine at a quarter of the sample rate could read
   3.01 dB low. Low frequencies read up to 0.67 dB high. The meter now uses the published
