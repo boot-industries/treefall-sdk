@@ -16,7 +16,7 @@ using PublishFromRealtimeSignature =
     bool (orpheus::RealtimeTelemetry::*)(const orpheus::RealtimeTelemetrySnapshot&) noexcept;
 static_assert(std::is_same_v<decltype(&orpheus::RealtimeTelemetry::publishFromRealtime),
                              PublishFromRealtimeSignature>);
-static_assert(orpheus::kRealtimeTelemetrySchemaVersion == 4u);
+static_assert(orpheus::kRealtimeTelemetrySchemaVersion == 5u);
 static_assert(std::is_trivially_copyable_v<orpheus::RealtimeClockTelemetry>);
 static_assert(std::is_standard_layout_v<orpheus::RealtimeClockTelemetry>);
 static_assert(std::is_trivially_copyable_v<orpheus::TransportUnderrun>);
@@ -123,7 +123,7 @@ int main() {
   transport->processAudioWithTimeReference(outputs, 2, left.size(), reference);
   auto clockStorage = std::make_unique<orpheus::RealtimeTelemetrySnapshot>();
   auto& clockOutput = *clockStorage;
-  if (!transportTelemetry.tryRead(clockOutput) || clockOutput.schema_version != 4u ||
+  if (!transportTelemetry.tryRead(clockOutput) || clockOutput.schema_version != 5u ||
       !clockOutput.clock.device_sample_position_valid ||
       clockOutput.clock.device_sample_position != 960 || !clockOutput.clock.host_time_valid ||
       clockOutput.clock.host_time_nanoseconds != 5'000'000 ||

@@ -324,6 +324,28 @@ opened file, so the file's channel count and duration stay authoritative: a
 speaker patch is validated against the file's channel count. The registered DSP
 program is prepared per voice when the clip starts.
 
+Registration reads the file on the calling thread. To keep file work off the
+control thread, prepare the clip under a ticket and commit the result:
+
+```cpp
+// Control thread
+ClipPreparationTicket ticket;
+transport->beginClipPreparation(handle, ticket);
+
+// Any other thread, never the audio callback
+std::shared_ptr<PreparedClipMedia> prepared;
+const auto result = transport->prepareClipMedia(ticket, path, &metadata, prepared);
+
+// Control thread, once the worker has finished
+transport->commitPreparedClip(prepared);
+```
+
+The committed clip is ready to start. If the handle was registered,
+unregistered or given a newer ticket in the meantime, the commit returns
+`PreparationSuperseded` and changes nothing. Drop `prepared` to discard it.
+
+Change the settings of a registered clip in one batch:
+
 ```cpp
 // Batch update all clip settings (survives stop/start cycles)
 ClipMetadata metadata;
@@ -673,8 +695,8 @@ For WAV, AIFF, FLAC and MP3, `readSamples()` takes no SDK lock and allocates
 nothing after `open()`; `open()`, `seek()`, `close()` and
 `readSamplesEndingAt()` may lock and allocate. AAC `readSamples()` takes no SDK
 lock but may allocate and block inside AudioToolbox or Media Foundation, so it
-belongs on a control or worker thread only; a blocked read stalls every
-streaming source that shares the media worker.
+belongs on a control or worker thread only. A blocked read stalls its own
+streaming source, not the others that share the media worker.
 
 ### Stated limits
 

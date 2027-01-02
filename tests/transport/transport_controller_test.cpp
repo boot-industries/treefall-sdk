@@ -267,12 +267,12 @@ RealtimeTelemetrySnapshot readOnly(RealtimeTelemetry& telemetry) {
 
 } // namespace
 
-TEST_F(TransportControllerTest, TelemetrySchemaVersionIsFour) {
-  static_assert(kRealtimeTelemetrySchemaVersion == 4u);
+TEST_F(TransportControllerTest, TelemetrySchemaVersionIsFive) {
+  static_assert(kRealtimeTelemetrySchemaVersion == 5u);
   RealtimeTelemetry* telemetry = m_transport->getRealtimeTelemetry();
   StereoBlock block;
   m_transport->processAudio(block.buffers, 2, kClockBlockFrames);
-  EXPECT_EQ(readOnly(*telemetry).schema_version, 4u);
+  EXPECT_EQ(readOnly(*telemetry).schema_version, 5u);
 }
 
 TEST_F(TransportControllerTest, TimeReferencePublishesClockTelemetry) {

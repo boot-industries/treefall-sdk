@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include <orpheus/transport_controller.h>
 
+#include <memory>
 #include <type_traits>
 
 namespace {
@@ -167,6 +168,17 @@ int main() {
       base.resumeClip(1) != orpheus::SessionGraphError::NotSupported ||
       base.setOutputChannelCount(2) != orpheus::SessionGraphError::NotSupported) {
     return 3;
+  }
+  // Ticketed clip preparation and clip level selection are appended with unsupported defaults.
+  orpheus::ClipPreparationTicket ticket;
+  std::shared_ptr<orpheus::PreparedClipMedia> prepared;
+  const orpheus::ClipHandle target = 1;
+  if (base.beginClipPreparation(1, ticket) != orpheus::SessionGraphError::NotSupported ||
+      base.prepareClipMedia(ticket, "clip.wav", nullptr, prepared) !=
+          orpheus::SessionGraphError::NotSupported ||
+      base.commitPreparedClip(prepared) != orpheus::SessionGraphError::NotSupported ||
+      base.setClipLevelTargets(&target, 1) != orpheus::SessionGraphError::NotSupported) {
+    return 5;
   }
   // The master limiter switch is appended too: refused, and reported as the historic always-on.
   if (base.setClippingProtection(false) != orpheus::SessionGraphError::NotSupported ||

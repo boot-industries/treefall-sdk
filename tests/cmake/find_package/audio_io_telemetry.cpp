@@ -150,6 +150,15 @@ int main() {
       full_telemetry.output_discontinuities != 0) {
     return 5;
   }
+  // A custom driver that reports no device service timing says so.
+  const orpheus::IAudioDriver& base = driver;
+  const orpheus::AudioDeviceStreamState stream = base.getDeviceStreamState();
+  orpheus::AudioDeviceWakeRecord record;
+  if (stream.supported || stream.progress != orpheus::AudioStreamProgress::Unknown ||
+      stream.scheduling != orpheus::AudioRenderThreadScheduling::Unknown ||
+      driver.readDeviceWakeRecords(&record, 1) != 0) {
+    return 6;
+  }
   return telemetry.input_render_failures != 0 ||
                  telemetry.route_outcome != orpheus::AudioRouteRuntimeOutcome::Healthy
              ? 3

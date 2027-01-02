@@ -106,7 +106,7 @@ Delivered: `ITransportController::processAudioWithTimeReference()` takes a
 (device sample position, host time, discontinuity; zero means unavailable),
 and the shipped examples forward it. The transport carries the reference on
 the audio thread without allocation or locks and publishes it in
-`RealtimeTelemetrySnapshot::clock` (schema version 4): the final rendered
+`RealtimeTelemetrySnapshot::clock` (since schema version 4): the final rendered
 block's device position and host time with separate validity flags, its frame
 count, a saturating cumulative discontinuity count that acts as the clock epoch
 across decimated callbacks and dropped snapshots, and a flag for a break since
@@ -120,7 +120,8 @@ loops, and transport segments do not advance it. `TimePoint` still carries no
 rate, origin or epoch. Backend coverage differs, and so does the reference
 point: CoreAudio supplies device position and host time when the HAL timestamp
 is valid; the dummy driver supplies both; WASAPI supplies the stream position
-(frames written since start) and, when the endpoint's device clock gives a
+(frames written since start, re-based on the device clock on the block that
+follows a starved buffer) and, when the endpoint's device clock gives a
 reading, the host time at which that clock reaches the block; the optional ASIO
 backend supplies the driver's sample position when the driver marks it valid
 and the host time of its buffer switch. Applications must still consume
@@ -543,9 +544,9 @@ ASAN_OPTIONS=detect_leaks=1 ctest --test-dir build
 
 Treefall separates one nonreentrant audio consumer and one callback/message pump
 from concurrent control producers. UI, MIDI, OSC, and automation threads may post
-commands directly; registry-dependent preparation remains internally serialized
-control/background work, not realtime work. SessionGraph and routing keep their
-own threading contracts.
+commands directly; clip preparation is control or background work, not realtime
+work, and is serialized per clip: file work on one clip never delays a call on
+another. SessionGraph and routing keep their own threading contracts.
 
 ### Control and Message Threads
 

@@ -299,6 +299,59 @@ struct AudioIoTelemetry {
   uint64_t output_discontinuities = 0;
 };
 
+/// How the operating system schedules a backend's render thread.
+enum class AudioRenderThreadScheduling : uint8_t {
+  Unknown = 0,
+  Realtime = 1, ///< The backend obtained its elevated audio scheduling
+  Normal = 2,   ///< It asked and was refused: the thread runs at default priority
+};
+
+/// One wake of a backend's render thread. Times are in the backend's monotonic host clock,
+/// the domain of AudioProcessBlock::host_time_nanoseconds. This is device service timing:
+/// it is never part of the host processing load a performance monitor reports.
+struct AudioDeviceWakeRecord {
+  uint64_t sequence = 0;     ///< 1-based since start(); a gap means dropped records
+  uint64_t wake_time_ns = 0; ///< 0 when the backend could not read its clock
+  uint64_t lateness_ns = 0;  ///< Time past the previous wake plus one device period; 0 on time
+  uint64_t wake_to_release_ns =
+      0;                      ///< Wake to handing the frames to the device; 0 when none written
+  uint32_t queued_frames = 0; ///< Frames still queued in the device buffer at the wake
+  uint32_t written_frames = 0;
+  bool late = false;          ///< lateness_ns is at least half a device period
+  bool discontinuity = false; ///< This wake was counted in output_discontinuities
+};
+
+/// Whether the device is consuming the stream.
+enum class AudioStreamProgress : uint8_t {
+  Unknown = 0,      ///< Nothing to judge by yet
+  Advancing = 1,    ///< The device clock moved within the grace time
+  NotAdvancing = 2, ///< The render thread is woken, but the device clock has stood still
+};
+
+/// Coherent state of a backend's output stream, for polling from a control thread.
+///
+/// `progress` follows the device clock, or `rendered_frames` while the backend has no clock
+/// reading. It turns NotAdvancing when that has not moved for `progress_grace_ns` and back to
+/// Advancing with the next movement. It is judged once per wake, so it also stands still when
+/// the wakes themselves stop: compare `wake_count` between polls. It is a report only. The
+/// driver keeps running and reopens nothing, and the route outcome and state do not change.
+struct AudioDeviceStreamState {
+  bool supported = false; ///< False: the backend does not report this
+  AudioRenderThreadScheduling scheduling = AudioRenderThreadScheduling::Unknown;
+  uint64_t wake_count = 0; ///< Since start()
+  uint64_t late_wake_count = 0;
+  uint64_t rendered_frames = 0; ///< Frames handed to the device since start()
+  uint64_t dropped_wake_records = 0;
+  uint64_t observed_time_ns = 0; ///< Wake time of the wake that published this state
+  uint32_t device_period_frames = 0;
+  AudioStreamProgress progress = AudioStreamProgress::Unknown;
+  bool device_clock_valid = false;
+  uint64_t device_clock_frames = 0;  ///< Device clock position in stream frames
+  uint64_t device_clock_time_ns = 0; ///< Host time of that position
+  uint64_t not_advancing_count = 0;  ///< Times the stream entered NotAdvancing since start()
+  uint64_t progress_grace_ns = 0;    ///< Grace time in force
+};
+
 /// Audio backend family.
 enum class AudioBackend : uint8_t {
   Unknown,
@@ -462,6 +515,31 @@ public:
   virtual AudioRouteCompatibility probeRoute(const AudioDriverConfig& config) const {
     (void)config;
     return {};
+  }
+
+  /// Get the state of the output stream as of its latest device wake. Control thread; takes no
+  /// lock the audio thread could wait for. start() resets it, and it keeps its last values
+  /// after stop(). The default reports `supported == false`.
+  ///
+  /// Adding this virtual requires a C++ rebuild; an old prebuilt subclass must not receive
+  /// this call.
+  virtual AudioDeviceStreamState getDeviceStreamState() const noexcept {
+    return {};
+  }
+
+  /// Drain wake records, oldest first. One consumer, not the audio thread.
+  ///
+  /// Copies at most `capacity` records to `records` and returns the count. Records that find
+  /// the backend's queue full are dropped and counted in
+  /// AudioDeviceStreamState::dropped_wake_records. start() discards unread records, so do not
+  /// call this concurrently with it. The default returns zero.
+  ///
+  /// Adding this virtual requires a C++ rebuild; an old prebuilt subclass must not receive
+  /// this call.
+  virtual size_t readDeviceWakeRecords(AudioDeviceWakeRecord* records, size_t capacity) noexcept {
+    (void)records;
+    (void)capacity;
+    return 0;
   }
 };
 /// Factory function for dummy audio driver (for testing).

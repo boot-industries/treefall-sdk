@@ -94,6 +94,11 @@ KNOWN_DEBT_PATTERNS = {
 PatternSet = tuple[tuple[tuple[str, str], ...], bool]
 HARD_REALTIME_SET: PatternSet = (tuple(FORBIDDEN_DRIVER_PATTERNS.items()), True)
 FILE_READER_DEBT_SET: PatternSet = (tuple(KNOWN_DEBT_PATTERNS.items()), False)
+_DEBT_PATTERN_KEYS = frozenset(KNOWN_DEBT_PATTERNS)
+HARD_EXCEPT_READS_SET: PatternSet = (
+    tuple(item for item in FORBIDDEN_DRIVER_PATTERNS.items() if item[0] not in _DEBT_PATTERN_KEYS),
+    True,
+)
 
 
 @dataclass(frozen=True)
@@ -319,7 +324,23 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
             "WASAPI render loop {name}",
             "src/platform/audio_drivers/wasapi/wasapi_driver.cpp",
             "WASAPIAudioDriver",
-            ("audioLoop", "renderChunk", "recordOutputDiscontinuity"),
+            ("audioLoop", "renderChunk", "recordOutputDiscontinuity", "noteIdleWake"),
+        ),
+        TargetRow(
+            "Device service log inline {name}",
+            "src/core/common/device_service_log.h",
+            None,
+            tuple(
+                (name, rf"\bvoid\s+{name}\s*\([^)]*\)\s*noexcept\s*(?=\{{)")
+                for name in (
+                    "setScheduling",
+                    "beginWake",
+                    "observeClock",
+                    "endWake",
+                    "pushRecord",
+                    "publishState",
+                )
+            ),
         ),
         TargetRow(
             "ASIO driver callback {name}",
@@ -427,6 +448,8 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
                 "resumeVoice",
                 "advancePauseRamp",
                 "stopFadeSamples",
+                "transitionFadeOutGain",
+                "stopVoice",
                 "retireVoice",
                 "renderSpan",
                 "publishRealtimeTelemetry",
@@ -444,6 +467,12 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
                 "cancelScheduledStartsWhere",
                 "resolveScheduledStarts",
                 "nextScheduledSplit",
+                "applyClipLevelTargets",
+                "beginClipLevelBlock",
+                "measureClipLevels",
+                "finishClipLevelBlock",
+                "writeClipLevelTelemetry",
+                "rearmClipLevelWindow",
             ),
         ),
         TargetRow(
@@ -453,7 +482,10 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
             (
                 "incrementSaturated",
                 "isLaterStartOrdinal",
-                "beginOperatorStop",
+                "resetStopFade",
+                "beginFadeOut",
+                "gainAt",
+                "programEndFade",
                 "playbackWindowStart",
                 "playbackWindowEnd",
                 "resetSegmentCursor",
@@ -469,6 +501,8 @@ def repository_target_rows() -> tuple[TargetRow, ...]:
                 "voiceWrapsAtWindowEnd",
                 "voiceReadsToWindowEnd",
                 "consumePlayDelay",
+                "voiceLaneCount",
+                "clipLevelDb",
             ),
         ),
         TargetRow(
@@ -711,19 +745,25 @@ def default_targets(root: Path) -> list[ScanTarget]:
     return [target for row in repository_target_rows() for target in row.expand(root)]
 
 
-PATTERN_SETS_BY_RULES = {"hard": HARD_REALTIME_SET, "debt": FILE_READER_DEBT_SET}
+PATTERN_SETS_BY_RULES = {
+    "hard": (HARD_REALTIME_SET,),
+    "debt": (FILE_READER_DEBT_SET,),
+    "hard-except-reads": (HARD_EXCEPT_READS_SET, FILE_READER_DEBT_SET),
+}
 
 
 def load_targets_file(path: Path) -> list[ScanTarget]:
     """Read an application's own targets: a JSON list of label, path (relative
-    to the file), function (a regex) and rules ("hard" or "debt")."""
+    to the file), function (a regex) and rules: "hard" applies every callback
+    rule, "debt" only reports file reads, and "hard-except-reads" applies every
+    callback rule but reports file reads as tracked debt."""
     try:
         return [
             ScanTarget(
                 row["label"],
                 path.resolve().parent / row["path"],
                 row["function"],
-                pattern_sets=(PATTERN_SETS_BY_RULES[row["rules"]],),
+                pattern_sets=PATTERN_SETS_BY_RULES[row["rules"]],
             )
             for row in json.loads(path.read_text(encoding="utf-8"))
         ]
@@ -734,7 +774,12 @@ def load_targets_file(path: Path) -> list[ScanTarget]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd())
-    parser.add_argument("--targets-file", type=Path, help="JSON list of extra callbacks to scan")
+    parser.add_argument(
+        "--targets-file",
+        type=Path,
+        help="JSON list of extra callbacks to scan: label, path, function and rules "
+        "(hard, debt or hard-except-reads)",
+    )
     parser.add_argument("--fail-known-debt", action="store_true")
     args = parser.parse_args()
 

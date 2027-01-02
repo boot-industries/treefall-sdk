@@ -7,10 +7,19 @@
 #include <cassert>
 #include <chrono>
 #include <cstring>
-#include <functional>
 #include <utility>
 
 namespace orpheus {
+
+namespace {
+
+int64_t steadyNowNs() noexcept {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+} // namespace
 
 // ============================================================================
 // PreparedClipSource
@@ -437,6 +446,7 @@ SessionGraphError StreamingClipSource::decodePage(Page& page, int64_t alignedSta
     return SessionGraphError::InvalidParameter;
   }
 
+  m_readStartedNs.store(steadyNowNs(), std::memory_order_relaxed);
   const SessionGraphError seekResult = m_reader->seek(alignedStart);
   if (seekResult != SessionGraphError::OK) {
     return seekResult;
@@ -729,14 +739,24 @@ SessionGraphError StreamingClipSource::primeForCommand(int64_t pos, size_t frame
   m_commandFillRequest.freshPageMask = 0;
   m_fillCv.notify_all();
 
-  const auto deadline = std::chrono::steady_clock::now() + kFillWaitTimeout;
-  const bool completed = m_fillCv.wait_until(lock, deadline, [&]() {
+  // Reads that keep returning are slow, not stalled, so the demand wait starts again with each
+  // reader call of this source. At most one look-ahead read precedes the command's own pages.
+  const auto settled = [&]() {
     return m_commandFillRequest.generation != generation ||
            m_commandFillRequest.state == CommandFillState::Succeeded ||
            m_commandFillRequest.state == CommandFillState::Failed ||
            m_commandFillRequest.state == CommandFillState::Cancelled;
-  });
-  static_cast<void>(completed);
+  };
+  auto deadline = std::chrono::steady_clock::now() + kFillWaitTimeout;
+  while (!m_fillCv.wait_until(lock, deadline, settled)) {
+    const std::chrono::steady_clock::time_point latestRead{
+        std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::nanoseconds(m_readStartedNs.load(std::memory_order_relaxed)))};
+    if (latestRead + kFillWaitTimeout <= deadline) {
+      break;
+    }
+    deadline = latestRead + kFillWaitTimeout;
+  }
 
   if (m_commandFillRequest.generation != generation) {
     lock.unlock();
@@ -763,20 +783,21 @@ SessionGraphError StreamingClipSource::primeForCommand(int64_t pos, size_t frame
     return SessionGraphError::NotReady;
   }
 
-  // The demand deadline is an ownership fence, not a read/cancellation bound.
-  // A started decode must acknowledge cancellation before reader fallback.
+  // The demand deadline is an ownership fence. A started decode must acknowledge cancellation
+  // before the reader fallback; one that does not is stuck inside a reader call.
   if (m_commandFillRequest.state == CommandFillState::Pending) {
     m_commandFillRequest.state = CommandFillState::Cancelled;
     m_fillCv.notify_all();
   } else if (m_commandFillRequest.state == CommandFillState::Filling) {
     m_commandFillRequest.state = CommandFillState::CancelRequested;
     m_fillCv.notify_all();
-    m_fillCv.wait(lock, [&]() {
-      return m_commandFillRequest.generation != generation ||
-             m_commandFillRequest.state == CommandFillState::Succeeded ||
-             m_commandFillRequest.state == CommandFillState::Failed ||
-             m_commandFillRequest.state == CommandFillState::Cancelled;
-    });
+    if (!m_fillCv.wait_for(lock, kFillCancelAckTimeout, settled)) {
+      // The worker still owns the pages it claimed and releases them when the read returns.
+      m_commandFillRequest.abandoned = true;
+      lock.unlock();
+      rollback();
+      return SessionGraphError::NotReady;
+    }
     if (m_commandFillRequest.generation != generation) {
       lock.unlock();
       rollback();
@@ -793,13 +814,20 @@ SessionGraphError StreamingClipSource::primeForCommand(int64_t pos, size_t frame
     }
   }
 
-  // The worker has acknowledged cancellation (or never claimed the pending
-  // request). Reset the transaction before serialized synchronous fallback.
-  // An arbitrary reader call may still block indefinitely.
+  // The worker has acknowledged cancellation (or never claimed the pending request). Read here
+  // once no other read of this source is in progress: a look-ahead read that is merely slow
+  // finishes within the rest of the bound, and one that does not return must not hold up this
+  // control call with it. Every window pass of the worker notifies m_fillCv.
+  std::unique_lock<std::mutex> readerLock(m_readerMutex, std::defer_lock);
+  if (!m_fillCv.wait_until(lock, deadline + kFillCancelAckTimeout,
+                           [&readerLock]() { return readerLock.try_lock(); })) {
+    markReadStalledLocked();
+    lock.unlock();
+    rollback();
+    return SessionGraphError::NotReady;
+  }
   m_commandFillRequest = {};
   lock.unlock();
-
-  std::lock_guard<std::mutex> readerLock(m_readerMutex);
   const SessionGraphError result =
       decodeMissingIntoCommandPool(missingPages, missingCount, claimedMask);
   if (result != SessionGraphError::OK) {
@@ -807,6 +835,13 @@ SessionGraphError StreamingClipSource::primeForCommand(int64_t pos, size_t frame
     return result;
   }
   return commit(static_cast<uint16_t>(originalMask | readyPinMask | claimedMask));
+}
+
+void StreamingClipSource::markReadStalledLocked() noexcept {
+  m_commandFillRequest = {};
+  m_commandFillRequest.generation = m_nextCommandFillGeneration++;
+  m_commandFillRequest.state = CommandFillState::CancelRequested;
+  m_commandFillRequest.abandoned = true;
 }
 
 void StreamingClipSource::releaseCommandPrime(PrimeReservation reservation) noexcept {
@@ -947,17 +982,18 @@ SessionGraphError StreamingClipSource::prefill(int64_t pos, size_t max_pages,
   };
 
   std::unique_lock<std::mutex> lock(m_fillMutex);
-  m_fillCv.wait_for(lock, kFillWaitTimeout, allWantedResident);
-  lock.unlock();
-
-  bool demandResident = false;
+  m_fillCv.wait_for(lock, kFillWaitTimeout,
+                    [&]() { return m_commandFillRequest.abandoned || allWantedResident(); });
   for (auto& page : m_pages) {
     if (page.start.load(std::memory_order_acquire) == base) {
-      demandResident = true;
-      break;
+      return SessionGraphError::OK;
     }
   }
-  return demandResident ? SessionGraphError::OK : SessionGraphError::NotReady;
+  if (m_commandFillRequest.state == CommandFillState::Idle &&
+      !std::unique_lock<std::mutex>(m_readerMutex, std::try_to_lock).owns_lock()) {
+    markReadStalledLocked();
+  }
+  return SessionGraphError::NotReady;
 }
 
 void StreamingClipSource::serviceVoiceWindow(const VoiceDemandSnapshot& snapshot,
@@ -1108,7 +1144,9 @@ void StreamingClipSource::finishCommandFillFailure(CommandFillWork& work,
   }
   {
     std::lock_guard<std::mutex> lock(m_fillMutex);
-    if (m_commandFillRequest.generation == work.generation) {
+    if (m_commandFillRequest.generation == work.generation && m_commandFillRequest.abandoned) {
+      m_commandFillRequest = {};
+    } else if (m_commandFillRequest.generation == work.generation) {
       m_commandFillRequest.residentPinMask = work.initialResidentMask;
       m_commandFillRequest.freshPageMask = 0;
       m_commandFillRequest.state = m_commandFillRequest.state == CommandFillState::CancelRequested
@@ -1126,6 +1164,11 @@ bool StreamingClipSource::serviceCommandDemandPage(CommandFillWork& work) {
   }
   if (work.generation == 0) {
     std::lock_guard<std::mutex> lock(m_fillMutex);
+    if (m_commandFillRequest.abandoned) {
+      // The read that stalled has returned, or this call would not run.
+      m_commandFillRequest = {};
+      return false;
+    }
     if (m_commandFillRequest.state != CommandFillState::Pending ||
         m_commandFillRequest.generation == 0) {
       return false;
@@ -1392,135 +1435,194 @@ void StreamingClipSource::rollbackLoopAnchorTransition(LoopAnchorTransition& tra
 // MediaStreamWorker
 // ============================================================================
 
-MediaStreamWorker::MediaStreamWorker() : m_thread([this]() { run(); }) {}
+MediaStreamWorker::MediaStreamWorker() : m_state(std::make_shared<State>()) {
+  size_t started = 0;
+  try {
+    for (; started < kThreadCount; ++started) {
+      m_threads[started] = std::thread(&MediaStreamWorker::run, m_state, started);
+    }
+  } catch (...) {
+    m_state->mutex.lock();
+    std::fill(m_state->finished.begin() + static_cast<ptrdiff_t>(started), m_state->finished.end(),
+              true);
+    m_state->mutex.unlock();
+    stop();
+    throw;
+  }
+}
 
 MediaStreamWorker::~MediaStreamWorker() {
+  stop();
+}
+
+void MediaStreamWorker::stop() noexcept {
+  std::array<bool, kThreadCount> finished{};
   {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_stop = true;
+    std::unique_lock<std::mutex> lock(m_state->mutex);
+    m_state->stop = true;
+    m_state->wake.notify_all();
+    m_state->wake.wait_for(lock, kShutdownBound, [this]() {
+      return std::all_of(m_state->finished.begin(), m_state->finished.end(),
+                         [](bool done) { return done; });
+    });
+    finished = m_state->finished;
   }
-  m_wake.notify_all();
-  if (m_thread.joinable()) {
-    m_thread.join();
+  for (size_t thread = 0; thread < kThreadCount; ++thread) {
+    if (!m_threads[thread].joinable()) {
+      continue;
+    }
+    if (finished[thread]) {
+      m_threads[thread].join();
+    } else {
+      m_threads[thread].detach();
+    }
   }
 }
 
 void MediaStreamWorker::attach(const std::shared_ptr<StreamingClipSource>& source) {
   {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    bool registered = false;
-    for (auto it = m_sources.begin(); it != m_sources.end();) {
-      if (auto live = it->lock()) {
-        registered |= live.get() == source.get();
-        ++it;
-      } else {
-        it = m_sources.erase(it);
-      }
-    }
+    std::lock_guard<std::mutex> lock(m_state->mutex);
+    auto& sources = m_state->sources;
+    // Compare ownership instead of locking: a strong reference taken here could become the last
+    // one and close the file under the mutex.
+    std::erase_if(sources, [](const auto& registered) { return registered.expired(); });
+    const bool registered =
+        std::any_of(sources.begin(), sources.end(), [&source](const auto& candidate) {
+          return !candidate.owner_before(source) && !source.owner_before(candidate);
+        });
     if (!registered) {
-      m_sources.push_back(source);
+      sources.push_back(source);
     }
     // Publish attachment under the snapshot lock, before the first service.
     source->m_attached.store(true, std::memory_order_release);
   }
-  m_wake.notify_all();
+  m_state->wake.notify_all();
 }
 
-void MediaStreamWorker::snapshotSources(std::vector<SourceService>& live,
-                                        std::vector<SourceService>& next,
-                                        std::vector<PreviousSource>& previous) {
-  // Drop idle snapshot ownership before locking weak references. Only an
-  // in-progress transaction keeps its source alive between service rounds.
-  for (auto& entry : live) {
-    if (entry.command.generation == 0) {
-      entry.source.reset();
-    }
-  }
-  std::erase_if(live, [](const SourceService& entry) { return !entry.source; });
-  // Carry the command-fill state forward by source identity. The previous
-  // round's entries are sorted by source pointer once, so every source below
-  // resolves its predecessor with a binary search instead of a linear scan of
-  // the whole snapshot. std::less gives a total order over unrelated
-  // pointers, so the ordering is well defined.
-  previous.clear();
-  previous.reserve(live.size());
-  for (const auto& entry : live) {
-    previous.push_back({entry.source.get(), entry.command});
-  }
-  const auto by_identity = [](const StreamingClipSource* lhs, const StreamingClipSource* rhs) {
-    return std::less<const StreamingClipSource*>{}(lhs, rhs);
-  };
-  std::sort(previous.begin(), previous.end(),
-            [&by_identity](const PreviousSource& lhs, const PreviousSource& rhs) {
-              return by_identity(lhs.identity, rhs.identity);
-            });
+void MediaStreamWorker::snapshotSources(State& state, std::vector<SourceService>& live,
+                                        std::vector<SourceService>& next) {
   next.clear();
-  next.reserve(m_sources.size());
-  for (auto it = m_sources.begin(); it != m_sources.end();) {
+  next.reserve(state.sources.size());
+  for (auto it = state.sources.begin(); it != state.sources.end();) {
     if (auto source = it->lock()) {
-      SourceService entry{std::move(source), {}};
-      const StreamingClipSource* const identity = entry.source.get();
-      const auto match = std::lower_bound(
-          previous.begin(), previous.end(), identity,
-          [&by_identity](const PreviousSource& candidate, const StreamingClipSource* key) {
-            return by_identity(candidate.identity, key);
-          });
-      if (match != previous.end() && match->identity == identity) {
-        entry.command = match->command;
-      }
-      next.push_back(std::move(entry));
+      next.push_back({std::move(source), false});
       ++it;
     } else {
-      it = m_sources.erase(it);
+      it = state.sources.erase(it);
     }
   }
+  // What `live` still holds has command work in progress and is registered, so it is in the new
+  // snapshot too: dropping the old references destroys nothing under the mutex.
   live.swap(next);
   next.clear();
 }
 
-void MediaStreamWorker::serviceRound(std::vector<SourceService>& live, size_t& cursor) {
+void MediaStreamWorker::serviceRound(State& state, size_t thread, std::vector<SourceService>& live,
+                                     size_t& cursor) {
   if (live.empty()) {
     cursor = 0;
     return;
   }
   cursor %= live.size();
+  // Runs one source call and returns whether this thread still services the sources afterwards. A
+  // source another thread is still inside has a stalled read: it is set aside, not waited for.
+  const auto callSource = [&](StreamingClipSource& source, auto&& call) {
+    if (!source.m_serviceBusy.exchange(true, std::memory_order_acquire)) {
+      state.callStartedNs[thread].store(steadyNowNs(), std::memory_order_relaxed);
+      call(source);
+      state.callStartedNs[thread].store(0, std::memory_order_relaxed);
+      source.m_serviceBusy.store(false, std::memory_order_release);
+    }
+    return state.active.load(std::memory_order_relaxed) == thread;
+  };
   // Mark sources with a command opportunity so completion cannot also grant
   // them a look-ahead page in this round. All command work precedes look-ahead.
   for (size_t offset = 0; offset < live.size(); ++offset) {
-    const size_t index = (cursor + offset) % live.size();
-    live[index].commandServiced = live[index].source->serviceCommandDemandPage(live[index].command);
+    SourceService& entry = live[(cursor + offset) % live.size()];
+    entry.commandServiced = false;
+    const bool servicing = callSource(*entry.source, [&entry](StreamingClipSource& source) {
+      entry.commandServiced = source.serviceCommandDemandPage(source.m_workerCommand);
+      source.m_workerCommandActive.store(source.m_workerCommand.generation != 0,
+                                         std::memory_order_release);
+    });
+    if (!servicing) {
+      return;
+    }
   }
   for (size_t offset = 0; offset < live.size(); ++offset) {
-    const size_t index = (cursor + offset) % live.size();
-    if (!live[index].commandServiced) {
-      live[index].source->serviceWindow(1);
+    SourceService& entry = live[(cursor + offset) % live.size()];
+    if (entry.commandServiced) {
+      continue;
+    }
+    if (!callSource(*entry.source, [](StreamingClipSource& source) { source.serviceWindow(1); })) {
+      return;
     }
   }
   cursor = (cursor + 1) % live.size();
 }
 
-void MediaStreamWorker::run() {
-  std::unique_lock<std::mutex> lock(m_mutex);
+void MediaStreamWorker::run(std::shared_ptr<State> state, size_t thread) {
+  constexpr int64_t kStallThresholdNs =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(kStallThreshold).count();
   std::vector<SourceService> live;
   std::vector<SourceService> next;
-  std::vector<PreviousSource> previous;
   size_t cursor = 0;
-  while (!m_stop) {
-    snapshotSources(live, next, previous);
+  // Drops snapshot ownership with the mutex released, because the last reference closes the file.
+  // Closing counts as a source call: it can stall like a read.
+  const auto releaseSources = [&](bool keepCommandWork) {
+    state->callStartedNs[thread].store(steadyNowNs(), std::memory_order_relaxed);
+    std::erase_if(live, [keepCommandWork](const SourceService& entry) {
+      return !keepCommandWork ||
+             !entry.source->m_workerCommandActive.load(std::memory_order_acquire);
+    });
+    state->callStartedNs[thread].store(0, std::memory_order_relaxed);
+  };
+
+  std::unique_lock<std::mutex> lock(state->mutex);
+  while (!state->stop) {
+    const size_t active = state->active.load(std::memory_order_relaxed);
+    if (active != thread) {
+      if (!live.empty()) {
+        // Another thread took over during a call of this one: it owns the sources now.
+        lock.unlock();
+        releaseSources(false);
+        lock.lock();
+        continue;
+      }
+      const int64_t started = state->callStartedNs[active].load(std::memory_order_relaxed);
+      if (started != 0 && steadyNowNs() - started >= kStallThresholdNs) {
+        state->active.store(thread, std::memory_order_relaxed);
+        continue;
+      }
+      state->wake.wait_for(lock, kStandbyPollInterval);
+      continue;
+    }
+    snapshotSources(*state, live, next);
     lock.unlock();
-    serviceRound(live, cursor);
+    serviceRound(*state, thread, live, cursor);
+    releaseSources(true);
     lock.lock();
     // Audio demand is polled without audio-side locking/notification. The
     // polling cadence is not a reader-service or command-latency guarantee.
-    m_wake.wait_for(lock, std::chrono::milliseconds(2), [this]() { return m_stop; });
+    state->wake.wait_for(lock, std::chrono::milliseconds(2), [&state]() { return state->stop; });
   }
   lock.unlock();
   for (auto& entry : live) {
-    if (entry.command.generation != 0) {
-      entry.source->finishCommandFillFailure(entry.command,
-                                             StreamingClipSource::CommandFillState::Cancelled);
+    StreamingClipSource& source = *entry.source;
+    if (source.m_serviceBusy.exchange(true, std::memory_order_acquire)) {
+      continue; // the thread inside the source ends its command work when the read returns
     }
+    if (source.m_workerCommand.generation != 0) {
+      source.finishCommandFillFailure(source.m_workerCommand,
+                                      StreamingClipSource::CommandFillState::Cancelled);
+      source.m_workerCommandActive.store(false, std::memory_order_release);
+    }
+    source.m_serviceBusy.store(false, std::memory_order_release);
   }
+  live.clear();
+  lock.lock();
+  state->finished[thread] = true;
+  state->wake.notify_all();
 }
 
 } // namespace orpheus

@@ -177,8 +177,10 @@ public:
     }
     wait_blocked = true;
     wait_cv.notify_all();
-    wait_cv.wait(lock, [this] { return stop_signaled.load(std::memory_order_acquire); });
-    return stop_wake_status;
+    wait_cv.wait(lock, [this, index] {
+      return stop_signaled.load(std::memory_order_acquire) || index < wait_statuses.size();
+    });
+    return stop_signaled.load(std::memory_order_acquire) ? stop_wake_status : wait_statuses[index];
   }
 
   detail::WASAPIRenderStatus getPadding(uint32_t& padding) noexcept override {
@@ -246,13 +248,21 @@ public:
     return output_float32;
   }
   uint64_t monotonicNanoseconds() noexcept override {
-    return monotonic_ns.fetch_add(monotonic_step_ns.load(std::memory_order_acquire),
-                                  std::memory_order_acq_rel) +
-           monotonic_step_ns.load(std::memory_order_acquire);
+    const size_t read = monotonic_reads.fetch_add(1, std::memory_order_relaxed);
+    const uint64_t step = read < monotonic_steps.size()
+                              ? monotonic_steps[read]
+                              : monotonic_step_ns.load(std::memory_order_acquire);
+    return monotonic_ns.fetch_add(step, std::memory_order_acq_rel) + step;
   }
   bool clockPosition(uint64_t& played_frames, uint64_t& host_time_ns) noexcept override {
-    played_frames = clock_played_frames;
-    host_time_ns = clock_time_ns;
+    const size_t read = clock_reads.fetch_add(1, std::memory_order_relaxed);
+    if (read < clock_sequence.size()) {
+      played_frames = clock_sequence[read].first;
+      host_time_ns = clock_sequence[read].second;
+    } else {
+      played_frames = clock_played_frames;
+      host_time_ns = clock_time_ns;
+    }
     return clock_valid;
   }
   bool defaultEndpointMoved() const noexcept override {
@@ -268,7 +278,7 @@ public:
     }
     enter_thread = std::this_thread::get_id();
     enter_calls.fetch_add(1, std::memory_order_acq_rel);
-    return true;
+    return enter_render_thread_result;
   }
   void leaveRenderThread() noexcept override {
     leave_thread = std::this_thread::get_id();
@@ -291,6 +301,15 @@ public:
     wait_statuses = std::move(statuses);
     wait_index.store(0, std::memory_order_relaxed);
     stop_signaled.store(false, std::memory_order_release);
+  }
+
+  /// Hands a parked worker more wakes; waitForBlockedWait() returns once it has
+  /// used them up.
+  void addWakes(size_t count, detail::WASAPIRenderStatus status) {
+    std::lock_guard<std::mutex> lock(wait_mutex);
+    wait_statuses.insert(wait_statuses.end(), count, status);
+    wait_blocked = false;
+    wait_cv.notify_all();
   }
 
   detail::WASAPIWorkerLauncher workerLauncher() {
@@ -352,6 +371,11 @@ public:
   bool clock_valid{false};
   uint64_t clock_played_frames{0};
   uint64_t clock_time_ns{0};
+  /// Played frames and host time per clockPosition() call, in order; the fixed
+  /// reading above once used up.
+  std::vector<std::pair<uint64_t, uint64_t>> clock_sequence;
+  std::atomic<size_t> clock_reads{0};
+  bool enter_render_thread_result{true};
   std::function<void(detail::WASAPIResolvedFormat&)> mutate_resolved;
   SessionGraphError initialize_result{SessionGraphError::OK};
   detail::WASAPIRenderStatus prefill_status{detail::WASAPIRenderStatus::Ready};
@@ -389,6 +413,9 @@ public:
   /// default step makes every wake late, so an empty queue is a starved one.
   std::atomic<uint64_t> monotonic_ns{0};
   std::atomic<uint64_t> monotonic_step_ns{1'000'000'000ULL};
+  /// Step of each reading, in order; monotonic_step_ns once used up.
+  std::vector<uint64_t> monotonic_steps;
+  std::atomic<size_t> monotonic_reads{0};
   std::thread::id enter_thread;
   std::thread::id leave_thread;
   std::atomic<bool> stop_signaled{false};
@@ -1667,8 +1694,8 @@ TEST(WASAPIDriverTest, AnEmptyQueueOnAnOnTimeWakeIsNotADiscontinuity) {
   runtime->buffer_frames = 512;
   runtime->engine_period_frames = 256;
   runtime->low_latency = true;
-  // One reading per refill and one per empty wake: 5 ms between a refill and
-  // the next wake.
+  // One reading per wake and one per refill: 5 ms between a refill and the
+  // next wake.
   runtime->monotonic_step_ns.store(5'000'000ULL);
   runtime->padding_sequence = {0, 0, 0, 0, 0};
   runtime->resetWaits({detail::WASAPIRenderStatus::Ready, detail::WASAPIRenderStatus::Ready,
@@ -2438,6 +2465,225 @@ TEST(WASAPIDriverTest, MonitorTotalsEqualTheFramesRenderedAcrossUnequalWakesAndA
     EXPECT_EQ(recorded_frames, callback.frames.load());
     EXPECT_EQ(callback.clip_queries.load(), 3u);
   }
+  EXPECT_EQ(driver.stop(), SessionGraphError::OK);
+}
+
+TEST(WASAPIDriverTest, HostTimeFollowsTheDeviceClockAfterAStarvedBuffer) {
+  constexpr uint64_t kMs = 1'000'000ULL;
+  auto fake = std::make_unique<FakeRenderRuntime>();
+  auto* runtime = fake.get();
+  runtime->buffer_frames = 960;
+  runtime->engine_period_frames = 480;
+  runtime->clock_valid = true;
+  // Wakes at 10, 20, 70 and 80 ms, each refilled 1 ms later. 960 frames of
+  // silence are queued first and the first two wakes add 480 each, so 1920 are
+  // written when the third finds the queue empty. The device clock then stands
+  // 960 frames beyond them.
+  runtime->monotonic_steps = {10 * kMs, 1 * kMs, 9 * kMs, 1 * kMs,
+                              49 * kMs, 1 * kMs, 9 * kMs, 1 * kMs};
+  runtime->padding_sequence = {480, 480, 0, 480};
+  runtime->clock_sequence = {{480, 10 * kMs}, {960, 20 * kMs}, {2880, 70 * kMs}, {3360, 80 * kMs}};
+  runtime->resetWaits({detail::WASAPIRenderStatus::Ready, detail::WASAPIRenderStatus::Ready,
+                       detail::WASAPIRenderStatus::Ready, detail::WASAPIRenderStatus::Ready});
+  WASAPIAudioDriver driver(std::move(fake), runtime->workerLauncher());
+  auto config = validConfig();
+  config.buffer_size = 960;
+  ASSERT_EQ(driver.initialize(config), SessionGraphError::OK);
+
+  CaptureCallback callback;
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  ASSERT_TRUE(runtime->waitForBlockedWait());
+  ASSERT_EQ(callback.callback_count.load(), 4u);
+  EXPECT_EQ(callback.blocks[1].position, 1440u);
+  EXPECT_EQ(callback.blocks[1].host_time, 30 * kMs);
+  EXPECT_FALSE(callback.blocks[1].discontinuity);
+  // The block after the gap starts where the device is now.
+  EXPECT_TRUE(callback.blocks[2].discontinuity);
+  EXPECT_EQ(callback.blocks[2].position, 2880u);
+  EXPECT_EQ(callback.blocks[2].host_time, 70 * kMs);
+  // The next one follows it without a gap: 480 frames ahead of the clock.
+  EXPECT_FALSE(callback.blocks[3].discontinuity);
+  EXPECT_EQ(callback.blocks[3].position, 3840u);
+  EXPECT_EQ(callback.blocks[3].host_time, 90 * kMs);
+  EXPECT_EQ(driver.getTelemetry().output_discontinuities, 1u);
+
+  // The re-base moves the position, not the count of frames handed over.
+  EXPECT_EQ(driver.getDeviceStreamState().rendered_frames, 2400u);
+  std::array<AudioDeviceWakeRecord, 8> records{};
+  ASSERT_EQ(driver.readDeviceWakeRecords(records.data(), records.size()), 4u);
+  for (size_t index = 0; index < 4; ++index) {
+    SCOPED_TRACE(index);
+    EXPECT_EQ(records[index].discontinuity, index == 2);
+  }
+  EXPECT_EQ(driver.stop(), SessionGraphError::OK);
+}
+
+TEST(WASAPIDriverTest, ALateWakeIsReportedLateAndIsNotHostLoad) {
+  constexpr uint64_t kMs = 1'000'000ULL;
+  constexpr uint64_t kStep = 250'000ULL;
+  const bool timing = detail::wasapiCallbackTimingCompiled();
+  auto fake = std::make_unique<FakeRenderRuntime>();
+  auto* runtime = fake.get();
+  runtime->buffer_frames = 960;
+  runtime->engine_period_frames = 480;
+  runtime->configured_padding = 480;
+  // Every wake takes 250 us per later reading: two around the render when it
+  // is timed, and the one after the release. The third wake comes 35 ms after
+  // the second, the others one 10 ms period apart.
+  const uint64_t readings_after_wake = timing ? 3 : 1;
+  for (const uint64_t spacing : {10 * kMs, 10 * kMs, 35 * kMs, 10 * kMs}) {
+    runtime->monotonic_steps.push_back(spacing - readings_after_wake * kStep);
+    runtime->monotonic_steps.insert(runtime->monotonic_steps.end(),
+                                    static_cast<size_t>(readings_after_wake), kStep);
+  }
+  runtime->resetWaits({detail::WASAPIRenderStatus::Ready, detail::WASAPIRenderStatus::Ready,
+                       detail::WASAPIRenderStatus::Ready, detail::WASAPIRenderStatus::Ready});
+  WASAPIAudioDriver driver(std::move(fake), runtime->workerLauncher());
+  auto config = validConfig();
+  config.buffer_size = 480;
+  ASSERT_EQ(driver.initialize(config), SessionGraphError::OK);
+  RecordingMonitor monitor;
+  driver.setPerformanceMonitor(&monitor);
+
+  CaptureCallback callback;
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  ASSERT_TRUE(runtime->waitForBlockedWait());
+
+  std::array<AudioDeviceWakeRecord, 8> records{};
+  ASSERT_EQ(driver.readDeviceWakeRecords(records.data(), records.size()), 4u);
+  for (size_t index = 0; index < 4; ++index) {
+    SCOPED_TRACE(index);
+    const AudioDeviceWakeRecord& record = records[index];
+    EXPECT_EQ(record.sequence, index + 1);
+    EXPECT_EQ(record.late, index == 2);
+    EXPECT_EQ(record.lateness_ns, index == 2 ? 25 * kMs : 0u);
+    EXPECT_EQ(record.wake_to_release_ns, readings_after_wake * kStep);
+    EXPECT_EQ(record.queued_frames, 480u);
+    EXPECT_EQ(record.written_frames, 480u);
+    EXPECT_FALSE(record.discontinuity);
+  }
+  const AudioDeviceStreamState state = driver.getDeviceStreamState();
+  EXPECT_TRUE(state.supported);
+  EXPECT_EQ(state.wake_count, 4u);
+  EXPECT_EQ(state.late_wake_count, 1u);
+  EXPECT_EQ(state.rendered_frames, 1920u);
+  EXPECT_EQ(state.device_period_frames, 480u);
+
+  if (!timing) {
+    EXPECT_EQ(monitor.count.load(), 0u);
+  } else {
+    ASSERT_EQ(monitor.count.load(), 4u);
+    EXPECT_EQ(monitor.entries[2].duration_us, 250u);
+    EXPECT_EQ(monitor.entries[2].duration_us, monitor.entries[1].duration_us);
+  }
+  EXPECT_EQ(monitor.underruns.load(), 0u);
+  EXPECT_EQ(driver.stop(), SessionGraphError::OK);
+}
+
+TEST(WASAPIDriverTest, AWakeWithNothingToWriteIsStillRecorded) {
+  auto fake = std::make_unique<FakeRenderRuntime>();
+  auto* runtime = fake.get();
+  // A low-latency stream keeps two 128-frame periods queued in a longer
+  // buffer. No frames from the wait, a full buffer, a queue at its level, and
+  // then one period to write.
+  runtime->buffer_frames = 1056;
+  runtime->engine_period_frames = 128;
+  runtime->low_latency = true;
+  runtime->padding_sequence = {1056, 256, 128};
+  runtime->resetWaits({detail::WASAPIRenderStatus::NoFrames, detail::WASAPIRenderStatus::Ready,
+                       detail::WASAPIRenderStatus::Ready, detail::WASAPIRenderStatus::Ready});
+  WASAPIAudioDriver driver(std::move(fake), runtime->workerLauncher());
+  auto config = validConfig();
+  config.buffer_size = 128;
+  ASSERT_EQ(driver.initialize(config), SessionGraphError::OK);
+
+  CaptureCallback callback;
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  ASSERT_TRUE(runtime->waitForBlockedWait());
+  std::array<AudioDeviceWakeRecord, 8> records{};
+  ASSERT_EQ(driver.readDeviceWakeRecords(records.data(), records.size()), 4u);
+  constexpr std::array<uint32_t, 4> kQueued{1056, 1056, 256, 128};
+  constexpr std::array<uint32_t, 4> kWritten{0, 0, 0, 128};
+  for (size_t index = 0; index < 4; ++index) {
+    SCOPED_TRACE(index);
+    EXPECT_EQ(records[index].queued_frames, kQueued[index]);
+    EXPECT_EQ(records[index].written_frames, kWritten[index]);
+    EXPECT_EQ(records[index].wake_to_release_ns != 0, index == 3);
+  }
+  EXPECT_EQ(driver.stop(), SessionGraphError::OK);
+}
+
+TEST(WASAPIDriverTest, RenderThreadSchedulingIsReported) {
+  for (const bool realtime : {true, false}) {
+    SCOPED_TRACE(realtime);
+    auto fake = std::make_unique<FakeRenderRuntime>();
+    auto* runtime = fake.get();
+    runtime->enter_render_thread_result = realtime;
+    runtime->resetWaits({detail::WASAPIRenderStatus::Ready});
+    WASAPIAudioDriver driver(std::move(fake), runtime->workerLauncher());
+    ASSERT_EQ(driver.initialize(validConfig()), SessionGraphError::OK);
+    EXPECT_TRUE(driver.getDeviceStreamState().supported);
+    EXPECT_EQ(driver.getDeviceStreamState().scheduling, AudioRenderThreadScheduling::Unknown);
+
+    CaptureCallback callback;
+    ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+    ASSERT_TRUE(runtime->waitForBlockedWait());
+    EXPECT_EQ(driver.getDeviceStreamState().scheduling, realtime
+                                                            ? AudioRenderThreadScheduling::Realtime
+                                                            : AudioRenderThreadScheduling::Normal);
+    EXPECT_EQ(driver.stop(), SessionGraphError::OK);
+  }
+}
+
+TEST(WASAPIDriverTest, AFrozenDeviceClockIsReportedAsNotAdvancing) {
+  auto fake = std::make_unique<FakeRenderRuntime>();
+  auto* runtime = fake.get();
+  runtime->buffer_frames = 960;
+  runtime->engine_period_frames = 480;
+  runtime->configured_padding = 480;
+  // Two readings per wake: one wake every 10 ms. The clock moves once and then
+  // stays at 960 frames.
+  runtime->monotonic_step_ns.store(5'000'000ULL);
+  runtime->clock_valid = true;
+  runtime->clock_sequence = {{480, 5'000'000ULL}};
+  runtime->clock_played_frames = 960;
+  runtime->clock_time_ns = 15'000'000ULL;
+  runtime->resetWaits({detail::WASAPIRenderStatus::Ready, detail::WASAPIRenderStatus::Ready});
+  WASAPIAudioDriver driver(std::move(fake), runtime->workerLauncher());
+  auto config = validConfig();
+  config.buffer_size = 480;
+  ASSERT_EQ(driver.initialize(config), SessionGraphError::OK);
+
+  CaptureCallback callback;
+  ASSERT_EQ(driver.start(&callback), SessionGraphError::OK);
+  ASSERT_TRUE(runtime->waitForBlockedWait());
+  EXPECT_EQ(driver.getDeviceStreamState().progress, AudioStreamProgress::Advancing);
+
+  // 990 ms of wakes on a still clock are within the grace time.
+  runtime->addWakes(99, detail::WASAPIRenderStatus::Ready);
+  ASSERT_TRUE(runtime->waitForBlockedWait());
+  EXPECT_EQ(driver.getDeviceStreamState().progress, AudioStreamProgress::Advancing);
+
+  runtime->addWakes(20, detail::WASAPIRenderStatus::Ready);
+  ASSERT_TRUE(runtime->waitForBlockedWait());
+  AudioDeviceStreamState state = driver.getDeviceStreamState();
+  EXPECT_EQ(state.progress, AudioStreamProgress::NotAdvancing);
+  EXPECT_EQ(state.not_advancing_count, 1u);
+  EXPECT_TRUE(state.device_clock_valid);
+  EXPECT_EQ(state.device_clock_frames, 960u);
+  // A report only: the route is healthy and every wake is still rendered.
+  EXPECT_TRUE(driver.isRunning());
+  EXPECT_EQ(driver.getTelemetry().route_outcome, AudioRouteRuntimeOutcome::Healthy);
+  EXPECT_EQ(driver.getAudioIoRouteState().state, AudioRouteState::Running);
+  EXPECT_EQ(callback.callback_count.load(), 121u);
+
+  runtime->clock_played_frames = 1440;
+  runtime->addWakes(1, detail::WASAPIRenderStatus::Ready);
+  ASSERT_TRUE(runtime->waitForBlockedWait());
+  state = driver.getDeviceStreamState();
+  EXPECT_EQ(state.progress, AudioStreamProgress::Advancing);
+  EXPECT_EQ(state.not_advancing_count, 1u);
+  EXPECT_EQ(state.device_clock_frames, 1440u);
   EXPECT_EQ(driver.stop(), SessionGraphError::OK);
 }
 

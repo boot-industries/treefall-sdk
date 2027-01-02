@@ -1015,6 +1015,9 @@ SessionGraphError WASAPIAudioDriver::startOnOwner(IAudioCallback* callback) noex
     return SessionGraphError::InternalError;
   }
   frames_written_ = prefilled;
+  service_log_.reset(resolved_.engine_period_frames != 0 ? resolved_.engine_period_frames
+                                                         : fill_frames_,
+                     config_.sample_rate);
 
   try {
     thread_ = worker_launcher_([this] { audioLoop(); });
@@ -1183,6 +1186,15 @@ void WASAPIAudioDriver::setPerformanceMonitor(IPerformanceMonitor* monitor) {
   performance_monitor_target_.replaceAndDrain(monitor);
 }
 
+AudioDeviceStreamState WASAPIAudioDriver::getDeviceStreamState() const noexcept {
+  return service_log_.state();
+}
+
+size_t WASAPIAudioDriver::readDeviceWakeRecords(AudioDeviceWakeRecord* records,
+                                                size_t capacity) noexcept {
+  return service_log_.read(records, capacity);
+}
+
 void WASAPIAudioDriver::clearCallback() noexcept {
   callback_target_.replaceAndDrain(nullptr);
 }
@@ -1212,6 +1224,14 @@ void WASAPIAudioDriver::markTerminalFailure(detail::WASAPIRenderStatus status,
 
 void WASAPIAudioDriver::recordOutputDiscontinuity() noexcept {
   detail::publishSaturatingIncrement(output_discontinuities_);
+}
+
+void WASAPIAudioDriver::noteIdleWake(uint64_t wake_ns, uint32_t queued_frames) noexcept {
+  uint64_t played_frames = 0;
+  uint64_t clock_time_ns = 0;
+  const bool clock_valid = runtime_->clockPosition(played_frames, clock_time_ns);
+  service_log_.observeClock(clock_valid, played_frames, clock_time_ns);
+  service_log_.endWake(wake_ns, queued_frames, 0, false);
 }
 
 bool WASAPIAudioDriver::hasResources() const noexcept {
@@ -1284,13 +1304,16 @@ void WASAPIAudioDriver::audioLoop() noexcept {
   const uint32_t buffer_frames = runtime_->bufferFrames();
   const size_t frame_bytes = resolved_.format_shape.block_align;
   const int64_t sample_rate = config_.sample_rate;
-  runtime_->enterRenderThread();
+  service_log_.setScheduling(runtime_->enterRenderThread());
 
   while (running_.load(std::memory_order_acquire)) {
     // A wake with no room to write means the device still holds a full buffer.
     // That is the opposite of a dropout, so it is neither counted nor marked.
     const auto wait_result = runtime_->wait();
     if (wait_result == detail::WASAPIRenderStatus::NoFrames) {
+      const uint64_t wake_ns = runtime_->monotonicNanoseconds();
+      service_log_.beginWake(wake_ns);
+      noteIdleWake(wake_ns, buffer_frames);
       continue;
     }
     if (wait_result == detail::WASAPIRenderStatus::Timeout) {
@@ -1314,10 +1337,13 @@ void WASAPIAudioDriver::audioLoop() noexcept {
     if (!running_.load(std::memory_order_acquire)) {
       break;
     }
+    const uint64_t wake_ns = runtime_->monotonicNanoseconds();
+    service_log_.beginWake(wake_ns);
 
     uint32_t padding = 0;
     const auto padding_result = runtime_->getPadding(padding);
     if (padding_result == detail::WASAPIRenderStatus::NoFrames) {
+      noteIdleWake(wake_ns, buffer_frames);
       continue;
     }
     if (padding_result != detail::WASAPIRenderStatus::Ready) {
@@ -1331,18 +1357,20 @@ void WASAPIAudioDriver::audioLoop() noexcept {
     }
     // The queue already holds what this stream keeps queued.
     if (padding >= fill_frames_) {
+      noteIdleWake(wake_ns, padding);
       continue;
     }
     // An empty buffer after a rendered block means the device took every
     // queued frame before this wake. That is a gap only when the wake is also
     // late enough for the queue to have played out: an engine that drains
     // ahead in large pulls empties a short queue on every on-time wake.
+    bool starved_wake = false;
     if (rendered_block && padding == 0) {
-      const uint64_t now_ns = runtime_->monotonicNanoseconds();
-      const bool timed = refilled_at_ns != 0 && now_ns >= refilled_at_ns;
+      const bool timed = refilled_at_ns != 0 && wake_ns >= refilled_at_ns;
       if (!timed ||
-          detail::wasapiEmptyQueueIsStarved(now_ns - refilled_at_ns, fill_frames_,
+          detail::wasapiEmptyQueueIsStarved(wake_ns - refilled_at_ns, fill_frames_,
                                             resolved_.engine_period_frames, config_.sample_rate)) {
+        starved_wake = true;
         discontinuity = true;
         recordOutputDiscontinuity();
       }
@@ -1366,6 +1394,12 @@ void WASAPIAudioDriver::audioLoop() noexcept {
     uint64_t played_frames = 0;
     uint64_t clock_time_ns = 0;
     const bool clock_valid = runtime_->clockPosition(played_frames, clock_time_ns);
+    service_log_.observeClock(clock_valid, played_frames, clock_time_ns);
+    // The device kept running while it had nothing to play. Continue from
+    // where its clock is, or every later host time would lag by the gap.
+    if (starved_wake && clock_valid) {
+      frames_written_ = detail::wasapiRebasedStreamPosition(frames_written_, played_frames);
+    }
 
 #if defined(ORPHEUS_ENABLE_AUDIO_CALLBACK_TIMING)
     // One wake is one device callback, however many blocks it takes: the
@@ -1415,6 +1449,7 @@ void WASAPIAudioDriver::audioLoop() noexcept {
     }
     frames_written_ += frames;
     refilled_at_ns = runtime_->monotonicNanoseconds();
+    service_log_.endWake(refilled_at_ns, padding, frames, starved_wake);
     rendered_block = true;
     discontinuity = false;
   }

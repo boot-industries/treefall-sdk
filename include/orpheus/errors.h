@@ -71,6 +71,8 @@ enum class SessionGraphError : uint8_t {
   InvalidClipTrimPoints = 18,
   InvalidFadeDuration = 19,
   ClipNotRegistered = 20,
+  PreparationSuperseded = 21, ///< The handle changed after the preparation ticket was issued
+  CapacityExceeded = 22,      ///< The request is larger than a fixed capacity
   InternalError = 255
 };
 

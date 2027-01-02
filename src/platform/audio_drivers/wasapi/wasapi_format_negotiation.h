@@ -96,6 +96,13 @@ constexpr bool wasapiEmptyQueueIsStarved(uint64_t elapsed_ns, uint32_t queued_fr
   return elapsed_ns >= needed_frames * 1'000'000'000ULL / sample_rate;
 }
 
+/// Stream position to continue from after a starved buffer: the device clock when it has run
+/// past what was written, so the next block's host time follows the device again.
+constexpr uint64_t wasapiRebasedStreamPosition(uint64_t frames_written,
+                                               uint64_t played_frames) noexcept {
+  return played_frames > frames_written ? played_frames : frames_written;
+}
+
 /// Host time, in nanoseconds, to pair with a device-clock position reading.
 ///
 /// IAudioClock::GetPosition stamps its reading with the performance counter in

@@ -316,7 +316,10 @@ struct ClipPlaybackSegment {
 
 /// Clip metadata for batch updates.
 ///
-/// `fadeOut*` defines the envelope at a natural trim-OUT boundary. The
+/// `fadeOut*` defines the envelope at a natural trim-OUT boundary. It lies inside
+/// the program: the voice is silent at trim OUT and retires there, so
+/// onClipStopped() follows the end of the fade and not one fade length later.
+/// Without a fade-out the voice retires after a 10 ms de-click tail. The
 /// `stopFadeOut*` fields independently define the envelope for an operator
 /// stop: stopClip(), stopAllClips(), stopOtherClips(), or group choke.
 struct ClipMetadata {
@@ -346,6 +349,17 @@ struct ClipMetadata {
   std::array<ClipPlaybackSegment, kMaxClipPlaybackSegments> segments{};
   ClipDspProgram dsp;
 };
+/// One off-thread preparation of a clip handle, issued by
+/// ITransportController::beginClipPreparation().
+struct ClipPreparationTicket {
+  ClipHandle handle = 0;
+  uint64_t serial = 0; ///< Never zero in an issued ticket
+};
+
+/// A file opened, fingerprinted and made ready to play for one ticket. Opaque.
+/// Destroying it closes the file and frees the audio; no controller call is needed.
+class PreparedClipMedia;
+
 /// Session-level default metadata for new clips.
 ///
 /// These values are copied when registerClipAudio() creates a registry entry;
@@ -543,13 +557,14 @@ static_assert(std::is_trivially_copyable_v<TransportTimeReference>);
 ///   stopOtherClips(), updateClipTrimPoints(), updateClipFades(), updateClipGain(),
 ///   setClipLoopMode(), updateClipMetadata(), restartClip(), seekClip(), pauseClip(),
 ///   resumeClip(), and the indirect seekToCuePoint() path use bounded MPSC admission.
-/// - **Whole control calls are not realtime-safe.** Registry-dependent
-///   preparation can allocate, lock, or perform file I/O. Registration,
-///   preparation and playback start share the registry lock, so moving file
-///   work to a worker does not prevent another control call from waiting on
-///   it. Reclaiming a reused command payload is also control-side work.
-///   Only ownership acquisition/publication and audio consumption are bounded
-///   nonblocking primitives; this is not a wall-clock wait-free guarantee.
+/// - **Whole control calls are not realtime-safe.** Preparation can allocate,
+///   lock, or perform file I/O. Each registered clip has its own lock, held
+///   for the whole control call on that clip, file work included, so a call on
+///   one clip never waits for file work on another. The registry lock is held
+///   only to look a clip up or to publish one. Reclaiming a reused command
+///   payload is also control-side work. Only ownership acquisition/publication
+///   and audio consumption are bounded nonblocking primitives; this is not a
+///   wall-clock wait-free guarantee.
 /// - **255 usable nodes; at most 32 publication CAS attempts.** Admission order
 ///   is successful publication order, preserving each producer's ordered calls,
 ///   not a scheduler-independent total order for overlapping calls. Refusal
@@ -604,6 +619,12 @@ public:
   ///       continues from trim-in, so it never plays audio past trim-out. The same holds for
   ///       stopAllClips(), stopOtherClips() and the group choke of startClipWithGroupChoke().
   ///       A natural-end fade never wraps.
+  /// @note A voice that scheduleTransition() is fading out is taken over: it fades from the gain
+  ///       the ramp has reached, over the clip's stop fade or what is left of the ramp, whichever
+  ///       is shorter, and onClipStopped() reports it with its own request tag and voice id. The
+  ///       incoming clip's ramp stops rising when that clip is stopped. A second stop does not
+  ///       restart the fade. stopAllClips() does the same; stopOtherClips() and chokes leave an
+  ///       outgoing ramp as it is.
   virtual SessionGraphError stopClip(ClipHandle handle) = 0;
 
   /// Stop all currently playing clips
@@ -786,7 +807,8 @@ public:
   /// SessionGraphError::NotReady. The registry entry remains intact until those
   /// lifetimes have drained, so replacement registration cannot race a raw
   /// command source pointer. Calling on an unregistered handle is an idempotent
-  /// SessionGraphError::OK.
+  /// SessionGraphError::OK. The call waits for a control call in progress on the
+  /// same clip, never for one on another clip.
   ///
   /// This is a non-realtime call and must not be invoked from the audio callback.
   ///
@@ -1509,7 +1531,9 @@ public:
   /// is the exact voice `outgoingVoiceId` of `outgoingHandle`: a voice that has since been
   /// retriggered in place is not faded, and one that ended or began stopping before the sample
   /// keeps its own ending while the incoming clip still starts. During the ramp the outgoing
-  /// voice reads as a stopClip() fade does.
+  /// voice reads as a stopClip() fade does, but never past the end of its program: when that
+  /// comes before the ramp end, the voice is faded to silence over the 10 ms before it and
+  /// retired there. stopClip() and stopAllClips() take the ramp over.
   ///
   /// Scheduling, reservation, reporting and cancellation are those of startClipAt() with
   /// `requestTag` naming the incoming start. Consumption settles it as ScheduleMissed when the
@@ -1528,6 +1552,85 @@ public:
   ///         start carries (unknown, fired or settled); NotReady when the command pool is full.
   ///         The default returns NotSupported. Adding this virtual requires a C++ rebuild.
   virtual SessionGraphError cancelScheduledStart(StartRequestTag /*requestTag*/) {
+    return SessionGraphError::NotSupported;
+  }
+
+  /// Begin preparing media for an unregistered handle away from the control thread.
+  ///
+  /// The three calls split registration so that no control call does file work:
+  /// beginClipPreparation() on the control thread issues a ticket, prepareClipMedia() on any
+  /// thread does all the file work, and commitPreparedClip() on the control thread registers the
+  /// result, ready to start. The new ticket is the handle's only valid one. A ticket goes stale
+  /// when a newer one is issued for the handle, when any call registers the handle, and when
+  /// unregisterClipAudio() returns OK for it, whether or not it was registered. To cancel a
+  /// preparation, let its ticket go stale or drop the prepared media.
+  ///
+  /// Control thread; no file work.
+  /// @param ticket Receives the ticket on OK; cleared otherwise
+  /// @return OK; InvalidHandle for handle 0; NotReady while the handle is registered.
+  ///         The default returns NotSupported. Adding this virtual requires a C++ rebuild; an old
+  ///         prebuilt subclass must not receive this call. The stable C ABI tables are unchanged.
+  virtual SessionGraphError beginClipPreparation(ClipHandle /*handle*/,
+                                                 ClipPreparationTicket& /*ticket*/) {
+    return SessionGraphError::NotSupported;
+  }
+
+  /// Open, fingerprint and decode or prime a file for one ticket.
+  ///
+  /// Any thread, never the audio thread. Blocks on file work and holds no registry or clip lock
+  /// while it opens, hashes, decodes or primes, so other control calls are not delayed. On OK the
+  /// file was opened and hashed once and its playback source is ready: fully decoded up to the
+  /// controller's whole-file limit, else streamed with the program start already cached. Nothing
+  /// is registered. Independent calls may run at the same time. The controller must outlive every
+  /// call in progress.
+  ///
+  /// @param metadata Complete initial metadata installed at commit, or null for session defaults
+  /// @param prepared Cleared first; receives the prepared media on OK
+  /// @return OK; InvalidHandle for a ticket with handle 0; InvalidParameter for serial 0 or an
+  ///         empty path; PreparationSuperseded, before any file work, for a stale ticket; open
+  ///         and source-width errors as registerClipAudio(); with `metadata`, its validation
+  ///         errors as registerClipAudioWithMetadata(); NotReady or InternalError when the audio
+  ///         cannot be read.
+  ///         The default returns NotSupported. Adding this virtual requires a C++ rebuild; an old
+  ///         prebuilt subclass must not receive this call. The stable C ABI tables are unchanged.
+  virtual SessionGraphError prepareClipMedia(const ClipPreparationTicket& /*ticket*/,
+                                             const std::string& /*file_path*/,
+                                             const ClipMetadata* /*metadata*/,
+                                             std::shared_ptr<PreparedClipMedia>& /*prepared*/) {
+    return SessionGraphError::NotSupported;
+  }
+
+  /// Register prepared media under its ticket's handle, ready to start.
+  ///
+  /// Control thread; no file work. Publishes as registerClipAudioWithMetadata() does, admitting
+  /// the file against the current output count and group width, and consumes `prepared`. Every
+  /// refusal changes nothing and leaves `prepared` as it was.
+  ///
+  /// @return OK; InvalidParameter for null media, media already committed or prepared by another
+  ///         controller, or a refused width; PreparationSuperseded for a stale ticket; metadata
+  ///         validation errors as registerClipAudioWithMetadata().
+  ///         The default returns NotSupported. Adding this virtual requires a C++ rebuild; an old
+  ///         prebuilt subclass must not receive this call. The stable C ABI tables are unchanged.
+  virtual SessionGraphError
+  commitPreparedClip(const std::shared_ptr<PreparedClipMedia>& /*prepared*/) {
+    return SessionGraphError::NotSupported;
+  }
+
+  /// Select the clips whose levels RealtimeTelemetrySnapshot::clip_levels reports.
+  ///
+  /// The selection replaces the previous one at the next render callback and starts a fresh peak
+  /// window. `count` 0 turns clip levels off; with them off a callback does no metering work for
+  /// clips. The handles need not be registered. See ClipLevelTelemetry for what is measured.
+  /// Published like stopClip(): callable from concurrent control producers; takes no lock.
+  ///
+  /// @param handles `count` distinct nonzero clip handles; may be null when `count` is 0
+  /// @param count At most kClipLevelMaxTargets
+  /// @return OK when published; otherwise the current selection stays: CapacityExceeded for too
+  ///         many handles, InvalidParameter for null `handles` or a repeated handle,
+  ///         InvalidHandle for handle 0, NotReady when the command pool is full.
+  ///         The default returns NotSupported. Adding this virtual requires a C++ rebuild; an old
+  ///         prebuilt subclass must not receive this call. The stable C ABI tables are unchanged.
+  virtual SessionGraphError setClipLevelTargets(const ClipHandle* /*handles*/, size_t /*count*/) {
     return SessionGraphError::NotSupported;
   }
 };

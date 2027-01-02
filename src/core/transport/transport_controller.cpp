@@ -45,13 +45,24 @@ bool isLaterStartOrdinal(uint64_t candidate, uint64_t reference) noexcept {
   const uint64_t delta = candidate - reference;
   return delta != 0 && delta < (uint64_t{1} << 63);
 }
-void beginOperatorStop(ActiveClip& clip) noexcept {
+/// Forget a stop fade and what it took over: the voice plays at full envelope level.
+void resetStopFade(ActiveClip& clip) noexcept {
+  clip.isStopping = false;
+  clip.isNaturalEnding = false;
+  clip.stopFadeStartGain = 1.0f;
+  clip.stopFadeLimitFrames = std::numeric_limits<int64_t>::max();
+  clip.transitionFadingOut = false;
+  clip.fadeEndsAtProgramEnd = false;
+}
+
+/// Begin a fade-out of `fadeFrames`. A voice still waiting for its play delay has nothing to fade:
+/// its fade is complete at once.
+void beginFadeOut(ActiveClip& clip, int64_t fadeFrames) noexcept {
   const bool wasWaitingForDelay = clip.playDelayFramesRemaining > 0;
   clip.isStopping = true;
   clip.isNaturalEnding = false;
   clip.playDelayFramesRemaining = 0;
-  clip.stopFadeFramesElapsed =
-      wasWaitingForDelay ? std::max<int64_t>(clip.stopFadeOutSamples, 0) : 0;
+  clip.stopFadeFramesElapsed = wasWaitingForDelay ? std::max<int64_t>(fadeFrames, 0) : 0;
 }
 
 int64_t windowStartAt(const ActiveClip& clip, uint32_t segmentIndex) noexcept {
@@ -173,6 +184,38 @@ bool programEndsAtWindowEnd(const ActiveClip& clip) noexcept {
   return nextPlaybackWindowStart(clip, clip.loopEnabled) < 0;
 }
 
+/// De-click of a fade that is cut by the end of its voice's program: a linear ramp, in output
+/// frames, that is silent at the end. It is the default tail of a natural end moved inside the
+/// program, and it is no longer than the fade or the window it lies in, so it begins at unity.
+struct ProgramEndFade {
+  double framesToEnd{0.0};
+  double rampFrames{0.0}; ///< Zero: the fade ends first, or the clip's own fade-out is at work
+
+  float gainAt(size_t frame) const noexcept {
+    if (rampFrames <= 0.0) {
+      return 1.0f;
+    }
+    const double framesLeft = framesToEnd - static_cast<double>(frame);
+    return static_cast<float>(std::clamp(framesLeft / rampFrames, 0.0, 1.0));
+  }
+};
+
+ProgramEndFade programEndFade(const ActiveClip& clip, int64_t fadeFrames,
+                              size_t declickFrames) noexcept {
+  if (!clip.fadeEndsAtProgramEnd || clip.fadeOutSamples > 0 || !programEndsAtWindowEnd(clip)) {
+    return {};
+  }
+  const auto windowEnd = static_cast<double>(playbackWindowEnd(clip));
+  const double framesToEnd = (windowEnd - clip.sourcePosition) / clip.playbackRate;
+  const double fadeToEnd = static_cast<double>(clip.stopFadeFramesElapsed) + framesToEnd;
+  if (fadeToEnd >= static_cast<double>(fadeFrames)) {
+    return {};
+  }
+  const double windowFrames =
+      (windowEnd - static_cast<double>(playbackWindowStart(clip))) / clip.playbackRate;
+  return {framesToEnd, std::min({static_cast<double>(declickFrames), fadeToEnd, windowFrames})};
+}
+
 struct VoiceProgram {
   int64_t windowEnd;
   int64_t jumpTarget;
@@ -193,14 +236,15 @@ bool voiceWrapsAtWindowEnd(const ActiveClip& clip, bool loopEnabled) noexcept {
 /// window of a program without looping has nothing to wrap to, so the fade or the pause ramp
 /// reads through it, and a pause near the end of the program holds instead of ending.
 bool voiceReadsToWindowEnd(const ActiveClip& clip, bool loopEnabled) noexcept {
-  return !(clip.isStopping || clip.pauseHold) || (voiceWrapsAtWindowEnd(clip, loopEnabled) &&
-                                                  nextPlaybackWindowStart(clip, loopEnabled) >= 0);
+  return !(clip.isStopping || clip.pauseHold) || clip.fadeEndsAtProgramEnd ||
+         (voiceWrapsAtWindowEnd(clip, loopEnabled) &&
+          nextPlaybackWindowStart(clip, loopEnabled) >= 0);
 }
 
 /// What a voice will read after its cursor. A voice whose program wraps reads up to its window
 /// end and then from its jump target, whether it plays or fades out. Every other voice reads
 /// linearly: the last window of a program that ends, an operator stop without looping, and the
-/// natural-ending fade-out, which reads past trim-out.
+/// default tail of a program without a fade-out, which reads past trim-out.
 VoiceProgram voiceProgram(const ActiveClip& clip) noexcept {
   if (!voiceWrapsAtWindowEnd(clip, clip.loopEnabled))
     return {clip.fileLengthSamples, -1};
@@ -220,6 +264,24 @@ size_t consumePlayDelay(ActiveClip& clip, size_t numFrames) noexcept {
       std::min<int64_t>(clip.playDelayFramesRemaining, static_cast<int64_t>(numFrames)));
   clip.playDelayFramesRemaining -= static_cast<int64_t>(delayedFrames);
   return delayedFrames;
+}
+
+/// Lanes a voice renders into its slot: one per file channel under the discrete policy (two for a
+/// mono clip panned across its group), otherwise the stereo pair.
+size_t voiceLaneCount(const ActiveClip& clip, const TransportConfig& config) noexcept {
+  if (config.sourceChannelPolicy == SourceChannelPolicy::Discrete) {
+    return clip.routingPansMonoToStereo ? 2 : clip.numChannels;
+  }
+  return std::min<size_t>(2, config.maxSourceChannels);
+}
+
+/// A linear level in the decibel scale the routing meters publish.
+float clipLevelDb(float linear) noexcept {
+  if (!std::isfinite(linear) || linear <= 0.0f) {
+    return kAudioMeterSilenceDb;
+  }
+  const float db = 20.0f * std::log10(linear);
+  return std::isfinite(db) ? db : kAudioMeterSilenceDb;
 }
 
 } // namespace
@@ -291,6 +353,9 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
   resolveScheduledStarts();
   const bool publishTelemetry =
       m_realtimeTelemetry.beginRealtimeBlock(static_cast<uint32_t>(numFrames), m_sampleRate);
+  if (m_clipLevelTargetCount != 0) {
+    beginClipLevelBlock();
+  }
   // A zero-frame block still renders its one (empty) span: it publishes an empty meter window.
   std::array<float*, kRoutingMaxOutputs> spanOutputs{};
   size_t renderedFrames = 0;
@@ -304,6 +369,9 @@ void TransportController::processAudio(float* const* outputBuffers, size_t numCh
     renderedFrames += spanFrames;
   } while (renderedFrames < numFrames);
   const int64_t newSample = m_currentSample.load(std::memory_order_relaxed);
+  if (m_clipLevelTargetCount != 0) {
+    finishClipLevelBlock(numFrames);
+  }
 
   // Publish the post-render voice state for lock-free UI queries.
   publishVoiceSnapshot();
@@ -524,6 +592,7 @@ void TransportController::renderSpan(float* const* outputBuffers, size_t numFram
         }
       }
       const bool pauseRamping = clip.pauseHold || clip.pauseRampIndex < m_pauseRampFrames;
+      const ProgramEndFade endFade = programEndFade(clip, activeStopFadeSamples, m_fadeOutSamples);
 
       for (size_t frame = 0; frame < segmentFrames; ++frame) {
         if (clip.gainCurrent < clipGainTarget) {
@@ -544,14 +613,17 @@ void TransportController::renderSpan(float* const* outputBuffers, size_t numFram
         }
 
         if (clip.isStopping) {
-          const float stopFadePosition = std::clamp(
-              static_cast<float>(clip.stopFadeFramesElapsed + static_cast<int64_t>(frame)) /
-                  static_cast<float>(activeStopFadeSamples),
-              0.0f, 1.0f);
-          gain *=
-              clip.stopFadeMirrored
-                  ? calculateFadeGain(1.0f - stopFadePosition, activeStopFadeCurve)
-                  : std::max(0.0f, 1.0f - calculateFadeGain(stopFadePosition, activeStopFadeCurve));
+          const int64_t fadeFrame = clip.stopFadeFramesElapsed + static_cast<int64_t>(frame);
+          if (clip.transitionFadingOut) {
+            gain *= transitionFadeOutGain(clip, fadeFrame);
+          } else {
+            const float stopFadePosition = std::clamp(static_cast<float>(fadeFrame) /
+                                                          static_cast<float>(activeStopFadeSamples),
+                                                      0.0f, 1.0f);
+            gain *= clip.stopFadeStartGain *
+                    std::max(0.0f, 1.0f - calculateFadeGain(stopFadePosition, activeStopFadeCurve));
+          }
+          gain *= endFade.gainAt(frame);
         }
         if (clip.transitionFadeInElapsed < clip.transitionFadeInFrames) {
           // A scheduled transition's incoming ramp, one step per output frame.
@@ -707,6 +779,11 @@ void TransportController::renderSpan(float* const* outputBuffers, size_t numFram
     advancePauseRamp(clip, activeFrames);
   }
 
+  // The lanes now hold exactly what the clips feed into routing.
+  if (m_clipLevelTargetCount != 0) {
+    measureClipLevels(numFrames);
+  }
+
   // Process routing matrix: clips → groups → master output.
   const SessionGraphError routingResult =
       m_routingMatrix->processRouting(const_cast<const float**>(m_clipChannelPointers.data()),
@@ -722,20 +799,20 @@ void TransportController::renderSpan(float* const* outputBuffers, size_t numFram
   while (i < m_activeClipCount) {
     ActiveClip& clip = m_activeClips[i];
 
+    // A paused voice never reaches natural-end or loop handling while it is held.
+    // The outgoing voice of a transition ends its fade here when its program ends first.
+    const bool reachesEnd = clip.isStopping
+                                ? clip.fadeEndsAtProgramEnd && programEndsAtWindowEnd(clip)
+                                : !clip.pauseHold;
+    if (reachesEnd && clip.currentSample >= playbackWindowEnd(clip)) {
+      (void)handlePlaybackBoundary(clip, clip.loopEnabled);
+    }
     if (clip.isStopping) {
       // A held voice is already silent: a stop retires it in the block that consumes it.
       if (voiceHeldSilent(clip) || clip.stopFadeFramesElapsed >= stopFadeSamples(clip)) {
         retireVoice(clip);
         continue;
       }
-
-      ++i;
-      continue;
-    }
-
-    // A paused voice never reaches natural-end or loop handling while it is held.
-    if (!clip.pauseHold && clip.currentSample >= playbackWindowEnd(clip)) {
-      (void)handlePlaybackBoundary(clip, clip.loopEnabled);
     }
     ++i;
   }
@@ -783,12 +860,150 @@ void TransportController::publishRealtimeTelemetry(int64_t newSample) noexcept {
   m_snapshotOutputHigh = outputCount;
   snapshot.master_meter = m_routingMatrix->getMasterMeter();
 
+  if (m_clipLevelTargetCount != 0) {
+    writeClipLevelTelemetry(newSample);
+  }
+
   if (m_realtimeTelemetry.publishFromRealtime(snapshot)) {
     // A successful enqueue transfers the pending canonical window to the
     // ring; the next successful render starts a fresh window.
     rearmRoutingMeterWindow();
+    if (m_clipLevelTargetCount != 0) {
+      rearmClipLevelWindow();
+    }
     m_realtimeTelemetrySnapshot.clock.discontinuity_in_window = false;
   }
+}
+
+void TransportController::applyClipLevelTargets(const TransportCommand& command) noexcept {
+  const auto& selection = command.data.levelTargets;
+  m_clipLevelTargets = selection.handles;
+  m_clipLevelTargetCount = selection.count;
+  m_clipLevelAccumulators = {};
+  m_clipLevelBlockFrames = 0;
+  m_clipLevelPeakWindowFrames = 0;
+  ClipLevelTelemetry& levels = m_realtimeTelemetrySnapshot.clip_levels;
+  levels = ClipLevelTelemetry{};
+  levels.target_count = static_cast<uint8_t>(m_clipLevelTargetCount);
+  for (size_t slot = 0; slot < m_clipLevelTargetCount; ++slot) {
+    levels.targets[slot].handle = m_clipLevelTargets[slot];
+  }
+}
+
+void TransportController::beginClipLevelBlock() noexcept {
+  for (size_t slot = 0; slot < m_clipLevelTargetCount; ++slot) {
+    m_clipLevelAccumulators[slot].blockSumSquares.fill(0.0);
+  }
+  m_clipLevelBlockFrames = 0;
+}
+
+void TransportController::measureClipLevels(size_t numFrames) noexcept {
+  for (size_t slot = 0; slot < m_clipLevelTargetCount; ++slot) {
+    std::array<size_t, MAX_ACTIVE_CLIPS> voices{};
+    size_t voiceCount = 0;
+    size_t laneCount = 0;
+    for (size_t voice = 0; voice < m_activeClipCount; ++voice) {
+      if (m_activeClips[voice].handle == m_clipLevelTargets[slot]) {
+        voices[voiceCount++] = voice;
+        laneCount = std::max(laneCount, voiceLaneCount(m_activeClips[voice], m_config));
+      }
+    }
+    if (voiceCount == 0) {
+      continue;
+    }
+
+    ClipLevelAccumulator& level = m_clipLevelAccumulators[slot];
+    level.activeInWindow = true;
+    level.laneCount = std::max(level.laneCount, static_cast<uint8_t>(laneCount));
+    for (size_t lane = 0; lane < laneCount; ++lane) {
+      // A voice with fewer lanes leaves the rest of its slot at the block's zero fill.
+      std::array<const float*, MAX_ACTIVE_CLIPS> samples{};
+      for (size_t voice = 0; voice < voiceCount; ++voice) {
+        samples[voice] =
+            m_clipChannelBuffers[voices[voice] * m_config.maxSourceChannels + lane].data();
+      }
+      float peak = level.windowPeak[lane];
+      double sumSquares = 0.0;
+      for (size_t frame = 0; frame < numFrames; ++frame) {
+        float sum = samples[0][frame];
+        for (size_t voice = 1; voice < voiceCount; ++voice) {
+          sum += samples[voice][frame];
+        }
+        if (!std::isfinite(sum)) {
+          continue;
+        }
+        const float magnitude = std::abs(sum);
+        peak = std::max(peak, magnitude);
+        sumSquares += static_cast<double>(sum) * static_cast<double>(sum);
+      }
+      level.windowPeak[lane] = peak;
+      level.blockSumSquares[lane] += sumSquares;
+      if (peak >= 1.0f) {
+        level.clippedLaneMask = static_cast<uint8_t>(level.clippedLaneMask | (1u << lane));
+      }
+    }
+  }
+  m_clipLevelBlockFrames += static_cast<uint32_t>(numFrames);
+}
+
+void TransportController::finishClipLevelBlock(size_t numFrames) noexcept {
+  const uint64_t room = std::numeric_limits<uint64_t>::max() - m_clipLevelPeakWindowFrames;
+  m_clipLevelPeakWindowFrames += std::min<uint64_t>(room, numFrames);
+}
+
+void TransportController::writeClipLevelTelemetry(int64_t newSample) noexcept {
+  ClipLevelTelemetry& levels = m_realtimeTelemetrySnapshot.clip_levels;
+  levels.peak_window_frames = m_clipLevelPeakWindowFrames;
+  levels.rms_window_frames = m_clipLevelBlockFrames;
+  levels.block_start_sample = newSample - static_cast<int64_t>(m_clipLevelBlockFrames);
+  for (size_t slot = 0; slot < m_clipLevelTargetCount; ++slot) {
+    const ClipLevelAccumulator& level = m_clipLevelAccumulators[slot];
+    ClipLevelReading reading{};
+    reading.handle = m_clipLevelTargets[slot];
+    reading.status = ClipLevelStatus::NoLiveVoice;
+    if (level.activeInWindow) {
+      reading.status = ClipLevelStatus::Measured;
+      reading.lane_count = level.laneCount;
+      reading.clipped_lane_mask = level.clippedLaneMask;
+      const ActiveClip* newest = nullptr;
+      for (size_t voice = 0; voice < m_activeClipCount; ++voice) {
+        const ActiveClip& clip = m_activeClips[voice];
+        if (clip.handle != reading.handle) {
+          continue;
+        }
+        ++reading.live_voice_count;
+        if (newest == nullptr || clip.startSample > newest->startSample ||
+            (clip.startSample == newest->startSample &&
+             isLaterStartOrdinal(clip.startOrdinal, newest->startOrdinal))) {
+          newest = &clip;
+        }
+      }
+      if (newest != nullptr) {
+        reading.newest_start_request_tag = newest->startRequestTag;
+        reading.newest_start_sample = newest->startSample;
+        reading.newest_voice_id = newest->voiceId;
+      }
+      for (size_t lane = 0; lane < level.laneCount; ++lane) {
+        reading.lanes[lane].peak_db = clipLevelDb(level.windowPeak[lane]);
+        if (m_clipLevelBlockFrames != 0) {
+          reading.lanes[lane].rms_db = clipLevelDb(static_cast<float>(std::sqrt(
+              level.blockSumSquares[lane] / static_cast<double>(m_clipLevelBlockFrames))));
+        }
+      }
+    }
+    levels.targets[slot] = reading;
+  }
+}
+
+void TransportController::rearmClipLevelWindow() noexcept {
+  for (size_t slot = 0; slot < m_clipLevelTargetCount; ++slot) {
+    ClipLevelAccumulator& level = m_clipLevelAccumulators[slot];
+    level.windowPeak.fill(0.0f);
+    level.clippedLaneMask = 0;
+    level.laneCount = 0;
+    level.activeInWindow = false;
+  }
+  m_clipLevelPeakWindowFrames = 0;
 }
 
 void TransportController::retireVoice(const ActiveClip& voice) {
@@ -805,16 +1020,54 @@ void TransportController::retireVoice(const ActiveClip& voice) {
 }
 
 int64_t TransportController::stopFadeSamples(const ActiveClip& clip) const noexcept {
-  if (!clip.isNaturalEnding) {
-    return clip.stopFadeOutSamples;
+  if (clip.isNaturalEnding) {
+    // A configured fade-out lies inside the program and is silent at its end: nothing is left to
+    // render. Without one, the default tail de-clicks the end.
+    return clip.fadeOutSamples != 0 ? 0 : static_cast<int64_t>(m_fadeOutSamples);
   }
-  return clip.fadeOutSamples != 0 ? clip.fadeOutSamples : static_cast<int64_t>(m_fadeOutSamples);
+  if (clip.transitionFadingOut) {
+    return clip.transitionFadeOutFrames;
+  }
+  return std::min(clip.stopFadeOutSamples, clip.stopFadeLimitFrames);
+}
+
+float TransportController::transitionFadeOutGain(const ActiveClip& clip,
+                                                 int64_t frame) const noexcept {
+  const float position = std::clamp(
+      static_cast<float>(frame) / static_cast<float>(clip.transitionFadeOutFrames), 0.0f, 1.0f);
+  return calculateFadeGain(1.0f - position, clip.transitionFadeOutCurve);
+}
+
+void TransportController::stopVoice(ActiveClip& clip) noexcept {
+  float startGain = 1.0f;
+  int64_t limitFrames = std::numeric_limits<int64_t>::max();
+  if (clip.transitionFadingOut) {
+    startGain = transitionFadeOutGain(clip, clip.stopFadeFramesElapsed) *
+                programEndFade(clip, clip.transitionFadeOutFrames, m_fadeOutSamples).gainAt(0);
+    limitFrames = clip.transitionFadeOutFrames - clip.stopFadeFramesElapsed;
+    clip.transitionFadingOut = false;
+  }
+  if (clip.transitionFadeInElapsed < clip.transitionFadeInFrames) {
+    startGain *=
+        calculateFadeGain(static_cast<float>(static_cast<double>(clip.transitionFadeInElapsed) /
+                                             static_cast<double>(clip.transitionFadeInFrames)),
+                          clip.transitionFadeInCurve);
+    clip.transitionFadeInElapsed = clip.transitionFadeInFrames;
+  }
+  clip.stopFadeStartGain = startGain;
+  clip.stopFadeLimitFrames = limitFrames;
+  beginFadeOut(clip, stopFadeSamples(clip));
 }
 
 PlaybackBoundaryAction TransportController::handlePlaybackBoundary(ActiveClip& clip,
                                                                    bool loopEnabled) noexcept {
   const auto boundary = advancePlaybackWindow(clip, loopEnabled);
   if (boundary == PlaybackBoundaryAction::Ended) {
+    if (clip.isStopping) {
+      // A transition's outgoing voice: silent at the end of its program, and a stop, not an end.
+      clip.stopFadeFramesElapsed = stopFadeSamples(clip);
+      return boundary;
+    }
     beginNaturalEnd(clip);
     return boundary;
   }
@@ -1210,14 +1463,14 @@ void TransportController::settleStartPrime(const TransportCommand& command, bool
 // predicate selects. None of them restarts an operator stop fade already in
 // progress: restarting begins the envelope again at full gain, so a second
 // stop on a fading voice would play the level back up before taking it down.
-// StopAll alone also takes over a natural-end tail, whose own fade-out can be
-// much longer than the operator's stop fade.
+// Stop and StopAll take over the ramp of a transition's outgoing voice, from the
+// gain it has reached; StopAll alone also the default tail of a natural end.
 template <typename Predicate>
 void TransportController::stopVoicesWhere(const Predicate& shouldStop) noexcept {
   for (size_t i = 0; i < m_activeClipCount; ++i) {
     ActiveClip& voice = m_activeClips[i];
     if (shouldStop(voice)) {
-      beginOperatorStop(voice);
+      stopVoice(voice);
     }
   }
 }
@@ -1351,10 +1604,11 @@ void TransportController::fireScheduledStart(size_t index) noexcept {
                  voice.startOrdinal == pending.outgoingStartOrdinal &&
                  voice.handle == schedule.outgoingHandle && !voice.isStopping) {
         // The outgoing voice fades with the mirrored curve over the same frames, then retires.
-        voice.stopFadeOutSamples = schedule.transitionFrames;
-        voice.stopFadeOutCurve = schedule.transitionCurve;
-        beginOperatorStop(voice);
-        voice.stopFadeMirrored = true;
+        voice.transitionFadeOutFrames = schedule.transitionFrames;
+        voice.transitionFadeOutCurve = schedule.transitionCurve;
+        voice.transitionFadingOut = true;
+        voice.fadeEndsAtProgramEnd = true;
+        beginFadeOut(voice, schedule.transitionFrames);
       }
     }
   }
@@ -1520,15 +1774,17 @@ void TransportController::processCommands() {
 
     case TransportCommand::Type::Stop:
       // Multi-voice: Stop ALL voice instances for this handle
-      stopVoicesWhere(
-          [&](const ActiveClip& voice) { return voice.handle == cmd.handle && !voice.isStopping; });
+      stopVoicesWhere([&](const ActiveClip& voice) {
+        return voice.handle == cmd.handle && (!voice.isStopping || voice.transitionFadingOut);
+      });
       cancelScheduledStartsWhere(
           [&](const PendingScheduledStart& pending) { return pending.handle == cmd.handle; });
       break;
 
     case TransportCommand::Type::StopAll:
-      stopVoicesWhere(
-          [](const ActiveClip& voice) { return !voice.isStopping || voice.isNaturalEnding; });
+      stopVoicesWhere([](const ActiveClip& voice) {
+        return !voice.isStopping || voice.isNaturalEnding || voice.transitionFadingOut;
+      });
       cancelScheduledStartsWhere([](const PendingScheduledStart&) { return true; });
       break;
 
@@ -1587,10 +1843,8 @@ void TransportController::processCommands() {
         voice.fadeOutSamples = outSamples;
         // Preserve updateClipFades()'s historical meaning for callers that
         // predate the independently configurable operator-stop fields.
-        if (!voice.stopFadeMirrored) {
-          voice.stopFadeOutCurve = cmd.data.fade.outCurve;
-          voice.stopFadeOutSamples = outSamples;
-        }
+        voice.stopFadeOutCurve = cmd.data.fade.outCurve;
+        voice.stopFadeOutSamples = outSamples;
       });
       break;
 
@@ -1690,8 +1944,7 @@ void TransportController::processCommands() {
               clip.segmentCount == 0 ? cmd.data.metadata.trimIn : clip.segments[0].startSample;
           clip.currentSample = startPosition;
           clip.sourcePosition = static_cast<double>(startPosition);
-          clip.isStopping = false;
-          clip.isNaturalEnding = false;
+          resetStopFade(clip);
           clip.endedNaturally = false;
           if (clip.source) {
             clip.source->setDemand(startPosition);
@@ -1703,11 +1956,8 @@ void TransportController::processCommands() {
         clip.fadeOutCurve = cmd.data.metadata.fadeOutCurve;
         clip.fadeInSamples = cmd.data.metadata.fadeInSamples;
         clip.fadeOutSamples = cmd.data.metadata.fadeOutSamples;
-        // A transition's outgoing fade keeps the length and curve it was scheduled with.
-        if (!clip.stopFadeMirrored) {
-          clip.stopFadeOutSamples = cmd.data.metadata.stopFadeOutSamples;
-          clip.stopFadeOutCurve = cmd.data.metadata.stopFadeOutCurve;
-        }
+        clip.stopFadeOutSamples = cmd.data.metadata.stopFadeOutSamples;
+        clip.stopFadeOutCurve = cmd.data.metadata.stopFadeOutCurve;
         clip.loopEnabled = cmd.data.metadata.loopEnabled;
         clip.gainLinear = cmd.data.metadata.gainLinear;
         clip.muted = cmd.data.metadata.muted;
@@ -1764,6 +2014,9 @@ void TransportController::processCommands() {
       cancelScheduledStartsWhere([&](const PendingScheduledStart& pending) {
         return pending.requestTag == cmd.requestTag;
       });
+      break;
+    case TransportCommand::Type::SetClipLevelTargets:
+      applyClipLevelTargets(cmd);
       break;
 
     default:
@@ -1928,16 +2181,14 @@ int64_t TransportController::restartVoiceInPlace(ActiveClip& clip, bool crossfad
   clip.currentSample = startPosition;
   clip.sourcePosition = static_cast<double>(startPosition);
   clip.playDelayFramesRemaining = clip.playDelayFrames;
-  clip.isNaturalEnding = false;
   clip.endedNaturally = false;
   if (clip.source) {
     clip.source->setDemand(startPosition);
   }
-  clip.isStopping = false;
+  resetStopFade(clip);
   clip.hasLoopedOnce = false;
   clip.concealing = false;
   clip.concealFadeInRemaining = 0;
-  clip.stopFadeMirrored = false;
   clip.transitionFadeInFrames = 0;
   clip.transitionFadeInElapsed = 0;
   // Broadcast-safe restart crossfade to avoid a click at the reset point.
@@ -2163,11 +2414,10 @@ bool TransportController::addActiveClip(const std::shared_ptr<ClipPlaybackContex
   clip.dspProcessor = context->dspProcessor;
   configureVoiceRouting(voiceIndex, clip.routingGroup, clip.numChannels,
                         shouldPanMonoToStereo(clip.routingGroup, clip.numChannels));
-  clip.isStopping = false;
+  resetStopFade(clip);
 
   // Initialize restart crossfade state
   clip.isRestarting = false;
-  clip.isNaturalEnding = false;
   clip.endedNaturally = false;
   clip.restartFadeFramesRemaining = 0;
   clip.pauseHold = false;
@@ -2177,7 +2427,6 @@ bool TransportController::addActiveClip(const std::shared_ptr<ClipPlaybackContex
   clip.hasLoopedOnce = false;
   clip.concealing = false;
   clip.concealFadeInRemaining = 0;
-  clip.stopFadeMirrored = false;
   clip.transitionFadeInFrames = 0;
   clip.transitionFadeInElapsed = 0;
 

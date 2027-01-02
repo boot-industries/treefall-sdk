@@ -97,11 +97,36 @@ ClipSourceRegistry::ClipSourceRegistry(uint32_t sampleRate, const TransportConfi
       m_groupOutputWidths(groupOutputWidths) {}
 
 void ClipSourceRegistry::setPreparedSourceMaxFrames(int64_t maxFrames) noexcept {
-  preparedSourceMaxFrames_ = maxFrames;
+  preparedSourceMaxFrames_.store(maxFrames, std::memory_order_relaxed);
 }
 
 int64_t ClipSourceRegistry::preparedSourceMaxFrames() const noexcept {
-  return preparedSourceMaxFrames_;
+  return preparedSourceMaxFrames_.load(std::memory_order_relaxed);
+}
+
+ClipSourceRegistry::LockedEntry ClipSourceRegistry::lockEntry(ClipHandle handle) const {
+  LockedEntry locked;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = entries_.find(handle);
+    if (it == entries_.end()) {
+      return locked;
+    }
+    locked.entry_ = it->second;
+  }
+  locked.lock_ = std::unique_lock<std::mutex>(locked.entry_->mutex);
+  if (locked.entry_->retired) {
+    return {};
+  }
+  return locked;
+}
+
+MediaStreamWorker& ClipSourceRegistry::streamWorker() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!streamWorker_) {
+    streamWorker_ = std::make_unique<MediaStreamWorker>();
+  }
+  return *streamWorker_;
 }
 
 void ClipSourceRegistry::setSessionDefaults(const SessionDefaults& defaults) {
@@ -159,29 +184,126 @@ SessionGraphError ClipSourceRegistry::registerClipAudioImpl(ClipHandle handle,
     return SessionGraphError::InvalidParameter;
   }
 
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (entries_.find(handle) != entries_.end()) {
-    // Registration is a clean-cutover operation: callers must stop, drain,
-    // and unregister before supplying replacement media for a handle.
-    return SessionGraphError::NotReady;
+  {
+    // Refuse a taken handle before any file work. Publication checks again.
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (entries_.find(handle) != entries_.end()) {
+      return SessionGraphError::NotReady;
+    }
   }
 
-  // Create audio file reader (convert unique_ptr to shared_ptr for thread-safe lifetime)
-  auto uniqueReader = createAudioFileReader();
-  auto result = uniqueReader->open(file_path);
+  OpenedClipMedia opened;
+  const SessionGraphError openResult = openMedia(file_path, opened);
+  if (openResult != SessionGraphError::OK) {
+    return openResult;
+  }
+  if (initialMetadata != nullptr) {
+    const SessionGraphError validation = validateInitialMetadata(opened.metadata, *initialMetadata);
+    if (validation != SessionGraphError::OK) {
+      return validation;
+    }
+  }
 
+  std::lock_guard<std::mutex> lock(mutex_);
+  return publishEntryLocked(handle, std::move(opened), nullptr, initialMetadata);
+}
+
+SessionGraphError ClipSourceRegistry::beginPreparation(ClipHandle handle,
+                                                       ClipPreparationTicket& ticket) {
+  ticket = {};
+  if (handle == 0) {
+    return SessionGraphError::InvalidHandle;
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (entries_.find(handle) != entries_.end()) {
+    return SessionGraphError::NotReady;
+  }
+  const uint64_t serial = nextPreparationSerial_++;
+  pendingPreparations_[handle] = serial;
+  ticket = {handle, serial};
+  return SessionGraphError::OK;
+}
+
+SessionGraphError ClipSourceRegistry::prepareMedia(const ClipPreparationTicket& ticket,
+                                                   const std::string& file_path,
+                                                   const ClipMetadata* metadata,
+                                                   std::shared_ptr<PreparedClipMedia>& prepared) {
+  prepared.reset();
+  if (ticket.handle == 0) {
+    return SessionGraphError::InvalidHandle;
+  }
+  if (ticket.serial == 0 || file_path.empty()) {
+    return SessionGraphError::InvalidParameter;
+  }
+  bool loopEnabled = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto pending = pendingPreparations_.find(ticket.handle);
+    if (pending == pendingPreparations_.end() || pending->second != ticket.serial) {
+      return SessionGraphError::PreparationSuperseded;
+    }
+    loopEnabled = m_sessionDefaults.loopEnabled;
+  }
+
+  auto result = std::make_shared<PreparedClipMedia>();
+  result->ticket = ticket;
+  result->owner = this;
+  const SessionGraphError opened = openMedia(file_path, result->media);
+  if (opened != SessionGraphError::OK) {
+    return opened;
+  }
+  int64_t start = 0;
+  if (metadata != nullptr) {
+    const SessionGraphError validation = validateInitialMetadata(result->media.metadata, *metadata);
+    if (validation != SessionGraphError::OK) {
+      return validation;
+    }
+    result->hasMetadata = true;
+    result->metadata = *metadata;
+    start = programStartSample(metadata->trimInSamples, metadata->segmentCount, metadata->segments);
+    loopEnabled = metadata->loopEnabled;
+  }
+  const SessionGraphError built = buildSource(result->media.reader, result->media.metadata, start,
+                                              loopEnabled, nullptr, result->source);
+  if (built != SessionGraphError::OK) {
+    return built;
+  }
+  prepared = std::move(result);
+  return SessionGraphError::OK;
+}
+
+SessionGraphError
+ClipSourceRegistry::commitPrepared(const std::shared_ptr<PreparedClipMedia>& prepared) {
+  if (!prepared || prepared->owner != this) {
+    return SessionGraphError::InvalidParameter;
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (prepared->committed) {
+    return SessionGraphError::InvalidParameter;
+  }
+  const auto pending = pendingPreparations_.find(prepared->ticket.handle);
+  if (pending == pendingPreparations_.end() || pending->second != prepared->ticket.serial) {
+    return SessionGraphError::PreparationSuperseded;
+  }
+  const SessionGraphError published =
+      publishEntryLocked(prepared->ticket.handle, std::move(prepared->media), prepared->source,
+                         prepared->hasMetadata ? &prepared->metadata : nullptr);
+  if (published == SessionGraphError::OK) {
+    prepared->committed = true;
+    prepared->media = {};
+    prepared->source.reset();
+  }
+  return published;
+}
+
+SessionGraphError ClipSourceRegistry::openMedia(const std::string& file_path,
+                                                OpenedClipMedia& opened) const {
+  std::shared_ptr<IAudioFileReader> reader = createAudioFileReader();
+  auto result = reader->open(file_path);
   if (!result.isOk()) {
     fprintf(stderr, "TransportController: AudioFileReader::open('%s') failed with error %d\n",
             file_path.c_str(), (int)result.error);
     return result.error;
-  }
-
-  // Store reader and metadata for this clip.
-  Entry entry;
-  try {
-    entry.commandLifetime = std::make_unique<SourceCommandLifetime>();
-  } catch (const std::bad_alloc&) {
-    return SessionGraphError::InternalError;
   }
 
   // If the file's sample rate differs from the engine rate, wrap the
@@ -189,25 +311,71 @@ SessionGraphError ClipSourceRegistry::registerClipAudioImpl(ClipHandle handle,
   // The decorator presents metadata/positions in the ENGINE-rate timeline, so
   // trims/fades/cues stay sample-accurate against the transport.
   if (result.value.sample_rate != m_sampleRate) {
-    auto inner = std::shared_ptr<IAudioFileReader>(std::move(uniqueReader));
-    auto resampling = std::make_shared<ResamplingAudioFileReader>(inner, m_sampleRate);
-    // Re-open through the decorator to capture engine-rate metadata.
-    auto rres = resampling->open(file_path);
-    if (!rres.isOk()) {
-      return rres.error;
+    auto resampling = std::make_shared<ResamplingAudioFileReader>(std::move(reader), m_sampleRate);
+    result = resampling->adoptOpenInner(result.value);
+    if (!result.isOk()) {
+      return result.error;
     }
-    entry.reader = resampling;
-    entry.metadata = rres.value; // sample_rate == m_sampleRate, duration in engine frames
-  } else {
-    entry.reader = std::shared_ptr<IAudioFileReader>(std::move(uniqueReader));
-    entry.metadata = result.value;
+    reader = std::move(resampling);
   }
-
-  if (entry.metadata.num_channels == 0 || entry.metadata.num_channels > m_maxSourceChannels ||
-      (m_sourceChannelPolicy == SourceChannelPolicy::Discrete &&
-       entry.metadata.num_channels > m_outputChannels)) {
+  if (result.value.num_channels == 0 || result.value.num_channels > m_maxSourceChannels) {
     return SessionGraphError::InvalidParameter;
   }
+  opened.reader = std::move(reader);
+  opened.metadata = std::move(result.value);
+  return SessionGraphError::OK;
+}
+
+SessionGraphError ClipSourceRegistry::validateInitialMetadata(const AudioFileMetadata& file,
+                                                              const ClipMetadata& metadata) const {
+  int64_t trimOut = 0;
+  const SessionGraphError validation = validateClipMetadataFields(file, metadata, trimOut);
+  if (validation != SessionGraphError::OK) {
+    return validation;
+  }
+  ClipDspProcessor preparedDsp;
+  if (preparedDsp.prepare(metadata.dsp, m_sampleRate, file.num_channels) !=
+      ClipDspValidationError::OK) {
+    return SessionGraphError::InvalidParameter;
+  }
+  return SessionGraphError::OK;
+}
+
+SessionGraphError ClipSourceRegistry::publishEntryLocked(ClipHandle handle,
+                                                         OpenedClipMedia&& opened,
+                                                         std::shared_ptr<IClipSource> source,
+                                                         const ClipMetadata* initialMetadata) {
+  if (entries_.find(handle) != entries_.end()) {
+    // Registration is a clean-cutover operation: callers must stop, drain,
+    // and unregister before supplying replacement media for a handle.
+    return SessionGraphError::NotReady;
+  }
+  if (m_sourceChannelPolicy == SourceChannelPolicy::Discrete &&
+      opened.metadata.num_channels > m_outputChannels) {
+    return SessionGraphError::InvalidParameter;
+  }
+  // Group widths can change until this lock is taken, so the metadata is admitted here. Every
+  // refusal comes before the media moves: a refused file is closed by the caller, not under the
+  // registry lock.
+  int64_t trimOut = 0;
+  if (initialMetadata != nullptr) {
+    const auto validation = validateClipMetadataFields(opened.metadata, *initialMetadata, trimOut);
+    if (validation != SessionGraphError::OK) {
+      return validation;
+    }
+  }
+
+  std::shared_ptr<Entry> created;
+  try {
+    created = std::make_shared<Entry>();
+    created->commandLifetime = std::make_unique<SourceCommandLifetime>();
+  } catch (const std::bad_alloc&) {
+    return SessionGraphError::InternalError;
+  }
+  Entry& entry = *created;
+  entry.reader = std::move(opened.reader);
+  entry.metadata = std::move(opened.metadata);
+  entry.source = std::move(source);
 
   if (const auto inferred = inferUnambiguousChannelFormat(entry.metadata.num_channels)) {
     entry.sourceLayout = inferred->layout;
@@ -238,28 +406,20 @@ SessionGraphError ClipSourceRegistry::registerClipAudioImpl(ClipHandle handle,
   entry.trimOutSamples = entry.metadata.duration_samples;
 
   if (initialMetadata != nullptr) {
-    int64_t trimOut = 0;
-    const auto validation = validateClipMetadataFields(entry, *initialMetadata, trimOut);
-    if (validation != SessionGraphError::OK)
-      return validation;
-    ClipDspProcessor preparedDsp;
-    if (preparedDsp.prepare(initialMetadata->dsp, m_sampleRate, entry.metadata.num_channels) !=
-        ClipDspValidationError::OK) {
-      return SessionGraphError::InvalidParameter;
-    }
     applyClipMetadata(entry, *initialMetadata, trimOut);
   }
 
-  entries_.emplace(handle, std::move(entry));
+  entries_.emplace(handle, std::move(created));
+  dropPreparationLocked(handle);
 
   return SessionGraphError::OK;
 }
 
-SessionGraphError ClipSourceRegistry::validateClipMetadataFields(const Entry& entry,
+SessionGraphError ClipSourceRegistry::validateClipMetadataFields(const AudioFileMetadata& file,
                                                                  const ClipMetadata& metadata,
                                                                  int64_t& trimOut) const {
-  const int64_t fileDurationSamples = entry.metadata.duration_samples;
-  const uint16_t fileChannels = entry.metadata.num_channels;
+  const int64_t fileDurationSamples = file.duration_samples;
+  const uint16_t fileChannels = file.num_channels;
   trimOut = metadata.trimOutSamples == 0 ? fileDurationSamples : metadata.trimOutSamples;
   if (metadata.trimInSamples < 0 || metadata.trimInSamples >= fileDurationSamples ||
       trimOut <= metadata.trimInSamples || trimOut > fileDurationSamples) {
@@ -338,70 +498,74 @@ ClipSourceRegistry::ensurePreparedSourceLocked(Entry& entry,
   // decode/resample/file I/O happens here (or on the stream worker) - the
   // audio thread only ever memcpy-reads the published source.
   const int64_t start = programStartSample(entry.trimInSamples, entry.segmentCount, entry.segments);
-  const auto prepareStreaming = [&](const std::shared_ptr<StreamingClipSource>& streaming) {
-    StreamingClipSource::LoopAnchorTransition transition{};
-    SessionGraphError result = streaming->prepareLoopAnchorTransition(
-        start, m_firstRenderFrames, entry.loopEnabled, transition);
-    if (result != SessionGraphError::OK) {
-      return result;
-    }
-    if (reservation != nullptr) {
-      result = streaming->primeForCommand(start, m_firstRenderFrames, *reservation);
-      if (result == SessionGraphError::NotReady) {
-        // The command pool cannot hold the whole window: keep the one-frame prime.
-        result = streaming->primeForCommand(start, 1, *reservation);
-      }
-    } else {
-      result = streaming->prefill(start);
-    }
-    if (result != SessionGraphError::OK) {
-      streaming->rollbackLoopAnchorTransition(transition);
-      return result;
-    }
-    streaming->commitLoopAnchorTransition(transition);
-    return SessionGraphError::OK;
-  };
-
-  if (entry.source) {
-    if (auto streaming = std::dynamic_pointer_cast<StreamingClipSource>(entry.source)) {
-      return prepareStreaming(streaming);
-    }
-    return SessionGraphError::OK;
+  if (!entry.source) {
+    return buildSource(entry.reader, entry.metadata, start, entry.loopEnabled, reservation,
+                       entry.source);
   }
-
-  const uint16_t numChannels = entry.metadata.num_channels;
-  if (!entry.reader || !entry.reader->isOpen() || numChannels == 0 ||
-      numChannels > m_maxSourceChannels) {
-    return SessionGraphError::NotReady;
+  if (auto* streaming = dynamic_cast<StreamingClipSource*>(entry.source.get())) {
+    return primeStreaming(*streaming, start, entry.loopEnabled, reservation);
   }
+  return SessionGraphError::OK;
+}
 
-  const int64_t lengthFrames = entry.metadata.duration_samples;
-  if (lengthFrames <= preparedSourceMaxFrames_) {
-    // Short clip: decode the whole file (engine-rate; entry.reader is already
-    // wrapped in the resampler when rates differ).
-    auto prepared = PreparedClipSource::decode(*entry.reader, numChannels, lengthFrames);
-    if (!prepared) {
-      return SessionGraphError::InternalError;
-    }
-    entry.source = prepared;
-    return SessionGraphError::OK;
-  }
-
-  // Attach before publishing the source into the registry. If any preparation
-  // step fails, only the worker's weak reference remains and the source is
-  // destroyed without leaving a partially prepared registry entry.
-  auto streaming = std::make_shared<StreamingClipSource>(entry.reader, numChannels, lengthFrames);
-  if (!streamWorker_) {
-    streamWorker_ = std::make_unique<MediaStreamWorker>();
-  }
-  streamWorker_->attach(streaming);
-  streaming->setDemand(start);
-
-  const SessionGraphError result = prepareStreaming(streaming);
+SessionGraphError
+ClipSourceRegistry::primeStreaming(StreamingClipSource& streaming, int64_t start, bool loopEnabled,
+                                   StreamingClipSource::PrimeReservation* reservation) const {
+  StreamingClipSource::LoopAnchorTransition transition{};
+  SessionGraphError result =
+      streaming.prepareLoopAnchorTransition(start, m_firstRenderFrames, loopEnabled, transition);
   if (result != SessionGraphError::OK) {
     return result;
   }
-  entry.source = streaming;
+  if (reservation != nullptr) {
+    result = streaming.primeForCommand(start, m_firstRenderFrames, *reservation);
+    if (result == SessionGraphError::NotReady) {
+      // The command pool cannot hold the whole window: keep the one-frame prime.
+      result = streaming.primeForCommand(start, 1, *reservation);
+    }
+  } else {
+    result = streaming.prefill(start);
+  }
+  if (result != SessionGraphError::OK) {
+    streaming.rollbackLoopAnchorTransition(transition);
+    return result;
+  }
+  streaming.commitLoopAnchorTransition(transition);
+  return SessionGraphError::OK;
+}
+
+SessionGraphError
+ClipSourceRegistry::buildSource(const std::shared_ptr<IAudioFileReader>& reader,
+                                const AudioFileMetadata& file, int64_t start, bool loopEnabled,
+                                StreamingClipSource::PrimeReservation* reservation,
+                                std::shared_ptr<IClipSource>& source) {
+  const uint16_t numChannels = file.num_channels;
+  if (!reader || !reader->isOpen() || numChannels == 0 || numChannels > m_maxSourceChannels) {
+    return SessionGraphError::NotReady;
+  }
+
+  const int64_t lengthFrames = file.duration_samples;
+  if (lengthFrames <= preparedSourceMaxFrames()) {
+    // Short clip: decode the whole file (engine-rate; the reader is already
+    // wrapped in the resampler when rates differ).
+    auto decoded = PreparedClipSource::decode(*reader, numChannels, lengthFrames);
+    if (!decoded) {
+      return SessionGraphError::InternalError;
+    }
+    source = std::move(decoded);
+    return SessionGraphError::OK;
+  }
+
+  // Attach before handing the source out. If any preparation step fails, only
+  // the worker's weak reference remains and the source is destroyed.
+  auto streaming = std::make_shared<StreamingClipSource>(reader, numChannels, lengthFrames);
+  streamWorker().attach(streaming);
+  streaming->setDemand(start);
+  const SessionGraphError result = primeStreaming(*streaming, start, loopEnabled, reservation);
+  if (result != SessionGraphError::OK) {
+    return result;
+  }
+  source = std::move(streaming);
   return SessionGraphError::OK;
 }
 

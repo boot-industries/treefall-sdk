@@ -166,9 +166,10 @@ TransportController::~TransportController() {
 }
 
 SessionGraphError TransportController::makeStartContextLocked(
-    ClipHandle handle, bool requireRegisteredSource, std::shared_ptr<ClipPlaybackContext>& context,
-    SourceCommandLifetime*& sourceLifetime, StreamingClipSource*& startSource,
-    StreamingClipSource::PrimeReservation& startPrime, bool& stopOthersOnPlay) {
+    ClipSourceRegistry::Entry* registered, ClipHandle handle, bool requireRegisteredSource,
+    std::shared_ptr<ClipPlaybackContext>& context, SourceCommandLifetime*& sourceLifetime,
+    StreamingClipSource*& startSource, StreamingClipSource::PrimeReservation& startPrime,
+    bool& stopOthersOnPlay) {
   sourceLifetime = nullptr;
   startSource = nullptr;
   startPrime = {};
@@ -187,9 +188,8 @@ SessionGraphError TransportController::makeStartContextLocked(
   try {
     context = std::make_shared<ClipPlaybackContext>();
     context->handle = handle;
-    auto it = m_sourceRegistry.entries().find(handle);
-    if (it != m_sourceRegistry.entries().end()) {
-      auto& entry = it->second;
+    if (registered != nullptr) {
+      auto& entry = *registered;
       stopOthersOnPlay = entry.stopOthersOnPlay;
       if (!hasStartableSourceLayout(entry)) {
         context.reset();
@@ -365,18 +365,20 @@ SessionGraphError TransportController::postStartCommand(ClipHandle handle,
                                                         const StartSchedule* schedule) {
   if (handle == 0)
     return SessionGraphError::InvalidHandle;
-  std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
-  const auto entry = m_sourceRegistry.entries().find(handle);
-  if (entry == m_sourceRegistry.entries().end()) {
+  const auto locked = m_sourceRegistry.lockEntry(handle);
+  if (!locked) {
     if (groupChoke || schedule != nullptr)
       return SessionGraphError::ClipNotRegistered;
-  } else if (!hasStartableSourceLayout(entry->second)) {
+  } else if (!hasStartableSourceLayout(*locked)) {
     return SessionGraphError::InvalidParameter;
   }
   // A scheduled start claims a tag slot first: a tag already pending is refused, and so is a
   // full table. The audio thread frees the slot when the schedule fires or settles.
   size_t tagSlot = kMaxScheduledStarts;
   if (schedule != nullptr) {
+    // Starts of different clips do not share a clip lock, so the check and the claim need their
+    // own.
+    std::lock_guard<std::mutex> tagLock(m_scheduledStartTagMutex);
     for (const auto& slot : m_scheduledStartTags) {
       if (slot.load(std::memory_order_acquire) == requestTag)
         return SessionGraphError::InvalidParameter;
@@ -410,8 +412,9 @@ SessionGraphError TransportController::postStartCommand(ClipHandle handle,
   StreamingClipSource* source = nullptr;
   StreamingClipSource::PrimeReservation prime{};
   bool stopOthers = false;
-  const SessionGraphError result = makeStartContextLocked(
-      handle, groupChoke || schedule != nullptr, context, lifetime, source, prime, stopOthers);
+  const SessionGraphError result =
+      makeStartContextLocked(locked.get(), handle, groupChoke || schedule != nullptr, context,
+                             lifetime, source, prime, stopOthers);
   if (result != SessionGraphError::OK) {
     if (source != nullptr && prime.pageMask != 0)
       source->releaseCommandPrime(prime);
@@ -710,6 +713,23 @@ SessionGraphError TransportController::registerClipAudioWithMetadata(ClipHandle 
   return m_sourceRegistry.registerClipAudioImpl(handle, file_path, &metadata);
 }
 
+SessionGraphError TransportController::beginClipPreparation(ClipHandle handle,
+                                                            ClipPreparationTicket& ticket) {
+  return m_sourceRegistry.beginPreparation(handle, ticket);
+}
+
+SessionGraphError
+TransportController::prepareClipMedia(const ClipPreparationTicket& ticket,
+                                      const std::string& file_path, const ClipMetadata* metadata,
+                                      std::shared_ptr<PreparedClipMedia>& prepared) {
+  return m_sourceRegistry.prepareMedia(ticket, file_path, metadata, prepared);
+}
+
+SessionGraphError
+TransportController::commitPreparedClip(const std::shared_ptr<PreparedClipMedia>& prepared) {
+  return m_sourceRegistry.commitPrepared(prepared);
+}
+
 SessionGraphError TransportController::prepareClipAudio(ClipHandle handle) {
   if (handle == 0) {
     return SessionGraphError::InvalidHandle;
@@ -720,13 +740,13 @@ SessionGraphError TransportController::prepareClipAudio(ClipHandle handle) {
   // window.
   const bool live = countActiveVoicesSnapshot(handle) != 0;
 
-  std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
-  auto it = m_sourceRegistry.entries().find(handle);
-  if (it == m_sourceRegistry.entries().end()) {
+  const auto locked = m_sourceRegistry.lockEntry(handle);
+  if (!locked) {
     return SessionGraphError::ClipNotRegistered;
   }
-  return live ? m_sourceRegistry.pinRestartWindowLocked(it->second)
-              : m_sourceRegistry.ensurePreparedSourceLocked(it->second);
+  auto& entry = *locked;
+  return live ? m_sourceRegistry.pinRestartWindowLocked(entry)
+              : m_sourceRegistry.ensurePreparedSourceLocked(entry);
 }
 
 SessionGraphError TransportController::unregisterClipAudio(ClipHandle handle) {
@@ -746,23 +766,29 @@ SessionGraphError TransportController::unregisterClipAudio(ClipHandle handle) {
     return SessionGraphError::NotReady;
   }
 
-  std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
-  auto it = m_sourceRegistry.entries().find(handle);
-  if (it == m_sourceRegistry.entries().end()) {
+  const auto locked = m_sourceRegistry.lockEntry(handle);
+  if (!locked) {
     // Idempotent: releasing an unregistered handle is a no-op success so hosts
     // can call it unconditionally on slot teardown.
+    std::lock_guard<std::mutex> registryLock(m_sourceRegistry.mutex());
+    m_sourceRegistry.dropPreparationLocked(handle);
     return SessionGraphError::OK;
   }
-  if (it->second.commandLifetime &&
-      (it->second.commandLifetime->unread.load(std::memory_order_acquire) != 0 ||
-       it->second.commandLifetime->active_voices.load(std::memory_order_acquire) != 0)) {
+  auto& entry = *locked;
+  if (entry.commandLifetime &&
+      (entry.commandLifetime->unread.load(std::memory_order_acquire) != 0 ||
+       entry.commandLifetime->active_voices.load(std::memory_order_acquire) != 0)) {
     return SessionGraphError::NotReady;
   }
-  if (auto streaming = std::dynamic_pointer_cast<StreamingClipSource>(it->second.source);
+  if (auto streaming = std::dynamic_pointer_cast<StreamingClipSource>(entry.source);
       streaming && streaming->hasPendingCommandPrimes()) {
     return SessionGraphError::NotReady;
   }
-  m_sourceRegistry.entries().erase(it);
+  // Declared after `locked`: the registry lock is released first, so the media closes outside it.
+  std::lock_guard<std::mutex> registryLock(m_sourceRegistry.mutex());
+  entry.retired = true;
+  m_sourceRegistry.entries().erase(handle);
+  m_sourceRegistry.dropPreparationLocked(handle);
   return SessionGraphError::OK;
 }
 
@@ -771,14 +797,14 @@ SessionGraphError TransportController::updateClipTrimPoints(ClipHandle handle,
                                                             int64_t trimOutSamples) {
   if (handle == 0)
     return SessionGraphError::InvalidHandle;
-  std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
-  auto it = m_sourceRegistry.entries().find(handle);
-  if (it == m_sourceRegistry.entries().end())
+  const auto locked = m_sourceRegistry.lockEntry(handle);
+  if (!locked)
     return SessionGraphError::ClipNotRegistered;
-  const int64_t duration = it->second.metadata.duration_samples;
-  for (uint32_t i = 0; i < it->second.segmentCount; ++i)
-    if (it->second.segments[i].startSample < trimInSamples ||
-        it->second.segments[i].endSample > trimOutSamples)
+  auto& entry = *locked;
+  const int64_t duration = entry.metadata.duration_samples;
+  for (uint32_t i = 0; i < entry.segmentCount; ++i)
+    if (entry.segments[i].startSample < trimInSamples ||
+        entry.segments[i].endSample > trimOutSamples)
       return SessionGraphError::InvalidClipTrimPoints;
   if (trimInSamples < 0 || trimInSamples >= duration || trimOutSamples <= trimInSamples ||
       trimOutSamples > duration)
@@ -794,16 +820,15 @@ SessionGraphError TransportController::updateClipTrimPoints(ClipHandle handle,
   cmd.handle = handle;
   cmd.data.trim = {trimInSamples, trimOutSamples};
   const SessionGraphError anchor = attachLoopAnchor(
-      it->second, cmd,
-      programStartSample(trimInSamples, it->second.segmentCount, it->second.segments),
-      it->second.loopEnabled);
+      entry, cmd, programStartSample(trimInSamples, entry.segmentCount, entry.segments),
+      entry.loopEnabled);
   if (anchor != SessionGraphError::OK)
     return anchor;
   const auto result = reservation.publish();
   if (result != SessionGraphError::OK)
     return result;
-  it->second.trimInSamples = trimInSamples;
-  it->second.trimOutSamples = trimOutSamples;
+  entry.trimInSamples = trimInSamples;
+  entry.trimOutSamples = trimOutSamples;
   return SessionGraphError::OK;
 }
 
@@ -816,11 +841,10 @@ SessionGraphError TransportController::updateClipFades(ClipHandle handle, double
 
   // Registry state includes every previously admitted trim, even if the
   // consumer has not rendered it yet. Validate and publish in one transaction.
-  std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
-  auto it = m_sourceRegistry.entries().find(handle);
-  if (it == m_sourceRegistry.entries().end())
+  const auto locked = m_sourceRegistry.lockEntry(handle);
+  if (!locked)
     return SessionGraphError::ClipNotRegistered;
-  const auto& entry = it->second;
+  auto& entry = *locked;
   const int64_t trimOut =
       entry.trimOutSamples == 0 ? entry.metadata.duration_samples : entry.trimOutSamples;
   const double clipDurationSeconds =
@@ -844,12 +868,12 @@ SessionGraphError TransportController::updateClipFades(ClipHandle handle, double
   const SessionGraphError result = reservation.publish();
   if (result != SessionGraphError::OK)
     return result;
-  it->second.fadeInSeconds = fadeInSeconds;
-  it->second.fadeOutSeconds = fadeOutSeconds;
-  it->second.fadeInCurve = fadeInCurve;
-  it->second.fadeOutCurve = fadeOutCurve;
-  it->second.stopFadeOutSeconds = fadeOutSeconds;
-  it->second.stopFadeOutCurve = fadeOutCurve;
+  entry.fadeInSeconds = fadeInSeconds;
+  entry.fadeOutSeconds = fadeOutSeconds;
+  entry.fadeInCurve = fadeInCurve;
+  entry.fadeOutCurve = fadeOutCurve;
+  entry.stopFadeOutSeconds = fadeOutSeconds;
+  entry.stopFadeOutCurve = fadeOutCurve;
   return SessionGraphError::OK;
 }
 
@@ -863,10 +887,10 @@ SessionGraphError TransportController::updateClipGain(ClipHandle handle, float g
     return SessionGraphError::InvalidParameter;
   }
 
-  std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
-  auto it = m_sourceRegistry.entries().find(handle);
-  if (it == m_sourceRegistry.entries().end())
+  const auto locked = m_sourceRegistry.lockEntry(handle);
+  if (!locked)
     return SessionGraphError::ClipNotRegistered;
+  auto& entry = *locked;
   const uint32_t index = acquireCommandNode();
   if (index == UINT32_MAX) {
     return SessionGraphError::NotReady;
@@ -880,17 +904,17 @@ SessionGraphError TransportController::updateClipGain(ClipHandle handle, float g
   const SessionGraphError result = reservation.publish();
   if (result != SessionGraphError::OK)
     return result;
-  it->second.gainDb = gainDb;
+  entry.gainDb = gainDb;
   return SessionGraphError::OK;
 }
 
 SessionGraphError TransportController::setClipLoopMode(ClipHandle handle, bool shouldLoop) {
   if (handle == 0)
     return SessionGraphError::InvalidHandle;
-  std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
-  auto it = m_sourceRegistry.entries().find(handle);
-  if (it == m_sourceRegistry.entries().end())
+  const auto locked = m_sourceRegistry.lockEntry(handle);
+  if (!locked)
     return SessionGraphError::ClipNotRegistered;
+  auto& entry = *locked;
   const uint32_t index = acquireCommandNode();
   if (index == UINT32_MAX) {
     return SessionGraphError::NotReady;
@@ -901,15 +925,14 @@ SessionGraphError TransportController::setClipLoopMode(ClipHandle handle, bool s
   cmd.handle = handle;
   cmd.data.booleanValue = shouldLoop;
   const SessionGraphError anchor = attachLoopAnchor(
-      it->second, cmd,
-      programStartSample(it->second.trimInSamples, it->second.segmentCount, it->second.segments),
+      entry, cmd, programStartSample(entry.trimInSamples, entry.segmentCount, entry.segments),
       shouldLoop);
   if (anchor != SessionGraphError::OK)
     return anchor;
   const auto result = reservation.publish();
   if (result != SessionGraphError::OK)
     return result;
-  it->second.loopEnabled = shouldLoop;
+  entry.loopEnabled = shouldLoop;
   return SessionGraphError::OK;
 }
 
@@ -919,13 +942,13 @@ SessionGraphError TransportController::setClipStopOthersMode(ClipHandle handle, 
   }
 
   // Store mode persistently in the registry entry
-  std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
-  auto it = m_sourceRegistry.entries().find(handle);
-  if (it == m_sourceRegistry.entries().end()) {
+  const auto locked = m_sourceRegistry.lockEntry(handle);
+  if (!locked) {
     return SessionGraphError::ClipNotRegistered;
   }
+  auto& entry = *locked;
 
-  it->second.stopOthersOnPlay = enabled;
+  entry.stopOthersOnPlay = enabled;
   return SessionGraphError::OK;
 }
 
@@ -935,14 +958,14 @@ SessionGraphError TransportController::updateClipMetadata(ClipHandle handle,
     return SessionGraphError::InvalidHandle;
   }
 
-  std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
-  auto it = m_sourceRegistry.entries().find(handle);
-  if (it == m_sourceRegistry.entries().end())
+  const auto locked = m_sourceRegistry.lockEntry(handle);
+  if (!locked)
     return SessionGraphError::ClipNotRegistered;
-  const uint16_t fileChannels = it->second.metadata.num_channels;
+  auto& entry = *locked;
+  const uint16_t fileChannels = entry.metadata.num_channels;
   int64_t trimOut = 0;
   const auto validation =
-      m_sourceRegistry.validateClipMetadataFields(it->second, metadata, trimOut);
+      m_sourceRegistry.validateClipMetadataFields(entry.metadata, metadata, trimOut);
   if (validation != SessionGraphError::OK)
     return validation;
 
@@ -1001,8 +1024,8 @@ SessionGraphError TransportController::updateClipMetadata(ClipHandle handle,
   StreamingClipSource* streaming = nullptr;
   SourceCommandLifetime* lifetime = nullptr;
   StreamingClipSource::LoopAnchorTransition transition{};
-  if (it->second.source)
-    streaming = dynamic_cast<StreamingClipSource*>(it->second.source.get());
+  if (entry.source)
+    streaming = dynamic_cast<StreamingClipSource*>(entry.source.get());
   if (streaming != nullptr) {
     const SessionGraphError prepareResult = streaming->prepareLoopAnchorTransition(
         programStartSample(metadata.trimInSamples, metadata.segmentCount, metadata.segments),
@@ -1010,7 +1033,7 @@ SessionGraphError TransportController::updateClipMetadata(ClipHandle handle,
     if (prepareResult != SessionGraphError::OK) {
       return prepareResult;
     }
-    lifetime = it->second.commandLifetime.get();
+    lifetime = entry.commandLifetime.get();
     if (lifetime == nullptr) {
       streaming->rollbackLoopAnchorTransition(transition);
       return SessionGraphError::InternalError;
@@ -1021,11 +1044,18 @@ SessionGraphError TransportController::updateClipMetadata(ClipHandle handle,
     m_sourceRegistry.retainSourceCommand(lifetime);
   }
 
+  // Group widths can change while the clip lock alone is held. Admission against the current
+  // width, publication and the routing-group write are one step under the registry lock.
+  std::lock_guard<std::mutex> registryLock(m_sourceRegistry.mutex());
+  if (metadata.routingGroup >= m_config.numGroups ||
+      fileChannels > m_groupOutputWidths[metadata.routingGroup].load(std::memory_order_acquire)) {
+    return SessionGraphError::InvalidParameter;
+  }
   const SessionGraphError postResult = reservation.publish();
   if (postResult != SessionGraphError::OK)
     return postResult;
 
-  ClipSourceRegistry::applyClipMetadata(it->second, metadata, trimOut);
+  ClipSourceRegistry::applyClipMetadata(entry, metadata, trimOut);
   return SessionGraphError::OK;
 }
 
@@ -1042,7 +1072,7 @@ SessionGraphError TransportController::setGroupOutputBus(RoutingGroupIndex group
   }
   for (const auto& [handle, entry] : m_sourceRegistry.entries()) {
     (void)handle;
-    if (entry.routingGroup == group && entry.metadata.num_channels > route.channelCount) {
+    if (entry->routingGroup == group && entry->metadata.num_channels > route.channelCount) {
       return SessionGraphError::InvalidParameter;
     }
   }
@@ -1068,7 +1098,7 @@ SessionGraphError TransportController::setOutputChannelCount(uint32_t outputChan
   if (m_config.sourceChannelPolicy == SourceChannelPolicy::Discrete) {
     for (const auto& [handle, entry] : m_sourceRegistry.entries()) {
       (void)handle;
-      if (entry.metadata.num_channels > outputChannels) {
+      if (entry->metadata.num_channels > outputChannels) {
         return SessionGraphError::InvalidParameter;
       }
     }
@@ -1121,6 +1151,30 @@ void TransportController::setSessionDefaults(const SessionDefaults& defaults) {
   m_sourceRegistry.setSessionDefaults(sanitized);
 }
 
+SessionGraphError TransportController::setClipLevelTargets(const ClipHandle* handles,
+                                                           size_t count) {
+  if (count > kClipLevelMaxTargets) {
+    return SessionGraphError::CapacityExceeded;
+  }
+  if (count != 0 && handles == nullptr) {
+    return SessionGraphError::InvalidParameter;
+  }
+  TransportCommand cmd{};
+  cmd.type = TransportCommand::Type::SetClipLevelTargets;
+  cmd.data.levelTargets = {};
+  for (size_t index = 0; index < count; ++index) {
+    if (handles[index] == 0) {
+      return SessionGraphError::InvalidHandle;
+    }
+    if (std::find(handles, handles + index, handles[index]) != handles + index) {
+      return SessionGraphError::InvalidParameter;
+    }
+    cmd.data.levelTargets.handles[index] = handles[index];
+  }
+  cmd.data.levelTargets.count = static_cast<uint32_t>(count);
+  return postCommand(cmd);
+}
+
 SessionGraphError TransportController::setClipVoiceMode(ClipHandle handle, VoiceMode mode) {
   // Store the policy persistently. It is read into the playback
   // context at fire time (startClip), so it takes effect on the next fire —
@@ -1130,24 +1184,23 @@ SessionGraphError TransportController::setClipVoiceMode(ClipHandle handle, Voice
     return SessionGraphError::InvalidHandle;
   }
 
-  std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
-  auto it = m_sourceRegistry.entries().find(handle);
-  if (it == m_sourceRegistry.entries().end()) {
+  const auto locked = m_sourceRegistry.lockEntry(handle);
+  if (!locked) {
     return SessionGraphError::ClipNotRegistered;
   }
-  it->second.voiceMode = mode;
+  auto& entry = *locked;
+  entry.voiceMode = mode;
   return SessionGraphError::OK;
 }
 
 SessionGraphError TransportController::restartClip(ClipHandle handle) {
   if (handle == 0)
     return SessionGraphError::InvalidHandle;
-  std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
-  const auto entry = m_sourceRegistry.entries().find(handle);
-  if (entry == m_sourceRegistry.entries().end())
+  const auto locked = m_sourceRegistry.lockEntry(handle);
+  if (!locked)
     return SessionGraphError::ClipNotRegistered;
   const bool needsStart = countActiveVoicesSnapshot(handle) == 0;
-  if (needsStart && !hasStartableSourceLayout(entry->second))
+  if (needsStart && !hasStartableSourceLayout(*locked))
     return SessionGraphError::InvalidParameter;
   const uint32_t index = acquireCommandNode();
   if (index == UINT32_MAX)
@@ -1158,9 +1211,9 @@ SessionGraphError TransportController::restartClip(ClipHandle handle) {
   command.type = TransportCommand::Type::Restart;
   if (needsStart) {
     bool stopOthers = false;
-    const auto result =
-        makeStartContextLocked(handle, true, command.startContext, command.sourceLifetime,
-                               command.startSource, command.startPrime, stopOthers);
+    const auto result = makeStartContextLocked(locked.get(), handle, true, command.startContext,
+                                               command.sourceLifetime, command.startSource,
+                                               command.startPrime, stopOthers);
     if (result != SessionGraphError::OK)
       return result;
     command.type =
@@ -1168,7 +1221,7 @@ SessionGraphError TransportController::restartClip(ClipHandle handle) {
   } else {
     // A live restart renders from the program start on its next block; prime that window so the
     // restart never depends on the stream worker. A failed prime publishes the Restart unprimed.
-    auto& registered = entry->second;
+    auto& registered = *locked;
     if (auto* streaming = dynamic_cast<StreamingClipSource*>(registered.source.get());
         streaming != nullptr && registered.commandLifetime) {
       StreamingClipSource::PrimeReservation prime{};
@@ -1216,12 +1269,11 @@ SessionGraphError TransportController::seekClip(ClipHandle handle, int64_t posit
     return SessionGraphError::InvalidHandle;
   }
 
-  std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
-  auto it = m_sourceRegistry.entries().find(handle);
-  if (it == m_sourceRegistry.entries().end()) {
+  const auto locked = m_sourceRegistry.lockEntry(handle);
+  if (!locked) {
     return SessionGraphError::ClipNotRegistered;
   }
-  ClipSourceRegistry::Entry& entry = it->second;
+  auto& entry = *locked;
   const int64_t fileLength = entry.metadata.duration_samples;
 
   // A published active voice is the authoritative control-thread admission
@@ -1294,14 +1346,14 @@ int TransportController::addCuePoint(ClipHandle handle, int64_t position, const 
     return -1; // Invalid handle
   }
 
-  std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
-  auto it = m_sourceRegistry.entries().find(handle);
-  if (it == m_sourceRegistry.entries().end()) {
+  const auto locked = m_sourceRegistry.lockEntry(handle);
+  if (!locked) {
     return -1; // Clip not registered
   }
+  auto& entry = *locked;
 
   // Clamp position to valid range [0, fileDuration]
-  int64_t fileDuration = it->second.metadata.duration_samples;
+  int64_t fileDuration = entry.metadata.duration_samples;
   int64_t clampedPosition = std::clamp(position, int64_t(0), fileDuration);
 
   // Create cue point
@@ -1311,7 +1363,7 @@ int TransportController::addCuePoint(ClipHandle handle, int64_t position, const 
   cue.color = color;
 
   // Add to vector and keep sorted by position
-  auto& cuePoints = it->second.cuePoints;
+  auto& cuePoints = entry.cuePoints;
   auto insertPos = std::lower_bound(
       cuePoints.begin(), cuePoints.end(), cue,
       [](const CuePoint& a, const CuePoint& b) { return a.position < b.position; });
@@ -1330,13 +1382,13 @@ SessionGraphError TransportController::seekToCuePoint(ClipHandle handle, uint32_
   // Get cue point position
   int64_t cuePosition = 0;
   {
-    std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
-    auto it = m_sourceRegistry.entries().find(handle);
-    if (it == m_sourceRegistry.entries().end()) {
+    const auto locked = m_sourceRegistry.lockEntry(handle);
+    if (!locked) {
       return SessionGraphError::ClipNotRegistered;
     }
+    auto& entry = *locked;
 
-    const auto& cuePoints = it->second.cuePoints;
+    const auto& cuePoints = entry.cuePoints;
     if (cueIndex >= cuePoints.size()) {
       return SessionGraphError::InvalidParameter; // Cue index out of range
     }
@@ -1353,13 +1405,13 @@ SessionGraphError TransportController::removeCuePoint(ClipHandle handle, uint32_
     return SessionGraphError::InvalidHandle;
   }
 
-  std::lock_guard<std::mutex> lock(m_sourceRegistry.mutex());
-  auto it = m_sourceRegistry.entries().find(handle);
-  if (it == m_sourceRegistry.entries().end()) {
+  const auto locked = m_sourceRegistry.lockEntry(handle);
+  if (!locked) {
     return SessionGraphError::ClipNotRegistered;
   }
+  auto& entry = *locked;
 
-  auto& cuePoints = it->second.cuePoints;
+  auto& cuePoints = entry.cuePoints;
   if (cueIndex >= cuePoints.size()) {
     return SessionGraphError::InvalidParameter; // Cue index out of range
   }

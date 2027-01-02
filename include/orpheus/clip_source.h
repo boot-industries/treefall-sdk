@@ -33,10 +33,11 @@
 //    Unprimed cache misses remain nonblocking false returns. Command
 //    preparation owns reader access and page publication before consumption.
 //  * While attached to a MediaStreamWorker, command priming and prefill request
-//    worker service. The 2 s demand wait does not bound cancellation
-//    acknowledgement, synchronous reader calls, or worker teardown. A blocked
-//    reader blocks service of all sources; no hard cancellation is provided.
-//    Reader access remains serialized during the acknowledged-timeout fallback.
+//    worker service and wait for it. A reader call cannot be cancelled, but one
+//    that does not return delays only its own source: the worker sets the source
+//    aside and another of its threads services the rest, and a control call on
+//    the source returns NotReady in bounded time (see primeForCommand()).
+//    Reader access remains serialized during the synchronous fallback.
 //
 // Reads are position-explicit (no shared file cursor). The transport publishes
 // all active voice cursors for each source before rendering, so overlapping
@@ -166,9 +167,12 @@ public:
   /// newly published page or pin in reservation. An existing reservation may
   /// be extended, but a request spanning more than kCommandPrimePages pages is
   /// rejected before mutation.
-  /// Attached: waits for worker service. The 2 s demand wait is followed by
-  /// cancellation acknowledgement before synchronous fallback; neither reader
-  /// calls nor acknowledgement have a hard time bound. Unattached: direct decode.
+  /// Attached: waits for worker service, and reads on this thread only when the worker did not
+  /// finish the request in time and no other read of the source is in progress. When a reader call
+  /// of this source does not return, the call returns NotReady once it has waited
+  /// kFillWaitTimeout + kFillCancelAckTimeout (2.5 s) on that read, and later calls return NotReady
+  /// at once until the read has returned. Slow reads that do return are waited for. Unattached:
+  /// direct decode, as long as the reader takes.
   SessionGraphError primeForCommand(int64_t pos, size_t frames, PrimeReservation& reservation);
 
   /// CONTROL THREAD for rejected/unread-command cleanup, or AUDIO THREAD after
@@ -186,8 +190,8 @@ public:
   /// `commandReservation` is supplied, the mandatory page is pinned as a
   /// command-owned page so a caller publishing a command can use command-prime
   /// capacity when the steady window is full.
-  /// Attached: waits up to 2 s for the requested window; look-ahead remains best
-  /// effort. This wait does not bound a blocked reader or worker teardown.
+  /// Attached: waits up to 2 s for the requested window; look-ahead remains best effort. While a
+  /// reader call of this source does not return, the bounds of primeForCommand() apply.
   SessionGraphError prefill(int64_t pos, size_t max_pages = kWindowPages,
                             PrimeReservation* commandReservation = nullptr);
 
@@ -305,6 +309,7 @@ private:
 
   static constexpr uint32_t kClaimed = UINT32_MAX;
   static constexpr std::chrono::milliseconds kFillWaitTimeout{2000};
+  static constexpr std::chrono::milliseconds kFillCancelAckTimeout{500};
 
   enum class CommandFillState : uint8_t {
     Idle,
@@ -323,11 +328,13 @@ private:
     CommandFillState state{CommandFillState::Idle};
     uint16_t residentPinMask{0};
     uint16_t freshPageMask{0};
+    // The requester gave up on a read that has not returned. Nobody waits for the request any more:
+    // it only keeps later requests out until the worker gets back to this source and resets it.
+    bool abandoned{false};
   };
 
-  // Worker-local transaction state: not stored in the source, so its layout and
-  // public service entry points remain unchanged. Fresh pages stay unpublished
-  // across rounds until the complete command working set succeeds.
+  // Worker-side transaction state. Fresh pages stay unpublished across rounds until the complete
+  // command working set succeeds.
   struct CommandFillWork {
     uint64_t generation{0};
     int64_t firstPage{0};
@@ -341,6 +348,9 @@ private:
 
   bool serviceCommandDemandPage(CommandFillWork& work);
   void finishCommandFillFailure(CommandFillWork& work, CommandFillState state);
+  /// Refuse control calls until the worker has serviced this source again. Caller holds
+  /// m_fillMutex and has found a read of this source that does not return.
+  void markReadStalledLocked() noexcept;
   void serviceWindow(size_t pageOpportunities);
 
   struct Page {
@@ -392,6 +402,7 @@ private:
 
   std::shared_ptr<IAudioFileReader> m_reader; // worker/control threads only
   std::mutex m_readerMutex;                   // serializes prefill vs service
+  std::atomic<int64_t> m_readStartedNs{0};    // newest page read, steady-clock nanoseconds
   std::mutex m_fillMutex;                     // protects the command-fill request transaction
   std::condition_variable m_fillCv;
   std::atomic<int64_t> m_demand{0};
@@ -405,7 +416,12 @@ private:
   std::array<uint8_t, kMaxVoiceDemands> m_voiceWindowPlan{};
   std::array<VoiceDemandBuffer, kVoiceDemandBufferCount> m_voiceDemandBuffers{};
   std::atomic<uint32_t> m_activeVoiceDemandBuffer{0};
-  size_t m_voiceDemandServiceCursor{0}; // worker-thread only
+  // Held by the worker thread that is inside a service call of this source. A thread that finds it
+  // taken skips the source. The holder owns m_workerCommand and m_voiceDemandServiceCursor.
+  std::atomic<bool> m_serviceBusy{false};
+  CommandFillWork m_workerCommand{};
+  std::atomic<bool> m_workerCommandActive{false}; // m_workerCommand is in progress
+  size_t m_voiceDemandServiceCursor{0};
   uint16_t m_voiceDemandPagePinMask{0}; // audio-owned command-pool demand leases
   std::atomic<uint32_t> m_pendingCommandPrimes{0};
   std::atomic<bool> m_attached{false}; // set by MediaStreamWorker::attach
@@ -419,15 +435,31 @@ private:
   Page m_pages[kNumPages];
 };
 
-/// Background thread servicing every StreamingClipSource of a transport.
+/// Background service of every StreamingClipSource of a transport.
 /// Weak registrations are identity-deduplicated and expired entries are pruned.
 /// Each round gives a source at most one page opportunity, with command demand
-/// before look-ahead and a rotating first source. Synchronous reader calls can
-/// block the whole worker and its destructor; this is not hard cancellation.
+/// before look-ahead and a rotating first source.
+///
+/// One of a fixed set of threads services the sources. Reader calls are synchronous and cannot be
+/// cancelled: when one has not returned within kStallThreshold, a standby thread takes over and
+/// services every other source, and the thread inside the call rejoins the standbys once it
+/// returns. A stalled source misses its own pages and delays no other source.
 class MediaStreamWorker {
 public:
+  /// Threads a worker owns for its whole life. One services the sources; the others stand by
+  /// and take over when a reader call has not returned within kStallThreshold. Three stalled
+  /// reads can be set aside at once; a fourth stops look-ahead until one returns.
+  static constexpr size_t kThreadCount = 4;
+  static constexpr std::chrono::milliseconds kStallThreshold{100};
+  static constexpr std::chrono::milliseconds kStandbyPollInterval{25};
+  /// Longest the destructor waits. A thread still inside a reader call is then left to finish
+  /// on its own: it keeps its source and reader alive and frees them when the call returns.
+  static constexpr std::chrono::milliseconds kShutdownBound{1000};
+
   MediaStreamWorker();
   ~MediaStreamWorker();
+  MediaStreamWorker(const MediaStreamWorker&) = delete;
+  MediaStreamWorker& operator=(const MediaStreamWorker&) = delete;
 
   /// CONTROL THREAD: register a source once by identity; repeated attach is a no-op.
   void attach(const std::shared_ptr<StreamingClipSource>& source);
@@ -437,26 +469,35 @@ private:
 
   struct SourceService {
     std::shared_ptr<StreamingClipSource> source;
-    StreamingClipSource::CommandFillWork command;
     bool commandServiced{false};
   };
-  struct PreviousSource {
-    const StreamingClipSource* identity;
-    StreamingClipSource::CommandFillWork command;
+
+  // Shared with the threads, so one that is still inside a reader call when the worker is destroyed
+  // never touches the worker itself.
+  struct State {
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::vector<std::weak_ptr<StreamingClipSource>> sources; // guarded by mutex
+    bool stop{false};                                        // guarded by mutex
+    std::array<bool, kThreadCount> finished{};               // guarded by mutex
+    std::atomic<size_t> active{0}; // servicing thread; written under mutex
+    // When each thread entered the source call it is in, steady-clock nanoseconds; 0 outside one.
+    std::array<std::atomic<int64_t>, kThreadCount> callStartedNs{};
   };
 
-  // Caller holds m_mutex. Active transactions retain their source until their
-  // claims/pins are published or rolled back; idle snapshots own no registration.
-  void snapshotSources(std::vector<SourceService>& live, std::vector<SourceService>& next,
-                       std::vector<PreviousSource>& previous);
-  static void serviceRound(std::vector<SourceService>& live, size_t& cursor);
-  void run();
+  /// Lock every registered source into `live`, in registration order, and prune expired ones.
+  /// Caller holds state.mutex. `next` is scratch whose capacity is reused.
+  static void snapshotSources(State& state, std::vector<SourceService>& live,
+                              std::vector<SourceService>& next);
+  /// One round over `live`. Ends early when another thread took over during a source call.
+  static void serviceRound(State& state, size_t thread, std::vector<SourceService>& live,
+                           size_t& cursor);
+  static void run(std::shared_ptr<State> state, size_t thread);
+  /// Stop the threads and wait up to kShutdownBound for them; leave a stalled one to finish alone.
+  void stop() noexcept;
 
-  std::mutex m_mutex;
-  std::condition_variable m_wake;
-  std::vector<std::weak_ptr<StreamingClipSource>> m_sources;
-  bool m_stop = false;
-  std::thread m_thread;
+  std::shared_ptr<State> m_state;
+  std::array<std::thread, kThreadCount> m_threads;
 };
 
 } // namespace orpheus

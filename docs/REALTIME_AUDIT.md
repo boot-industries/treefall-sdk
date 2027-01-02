@@ -61,9 +61,12 @@ about realtime safety and architecture contracts, not micro-optimizing DSP.
   when a row no longer matches a definition. This lexical gate is a bounded
   source audit, not a recursive call-graph proof: it cannot see forbidden work
   inside a callee that is not listed.
-- Whole command calls are non-realtime: registry preparation and retained-payload
-  reclamation may lock, allocate, or perform I/O on the producer. The atomic
-  admission primitives are bounded, not a wall-clock wait-free guarantee.
+- Whole command calls are non-realtime: clip preparation and retained-payload
+  reclamation may lock, allocate, or perform I/O on the producer. Each registered
+  clip has its own lock, held for the whole call on that clip; the registry lock
+  covers only lookup and publication, so file work on one clip delays no call on
+  another. The atomic admission primitives are bounded, not a wall-clock wait-free
+  guarantee.
 - Ingress counters saturate at `UINT32_MAX` with widened atomic backing and
   bounded compensation. Valid use allows at most `UINT32_MAX` simultaneous
   command calls per controller. Independent observations need not satisfy the
@@ -88,7 +91,8 @@ promises to those worker threads:
   takes no SDK lock but may allocate and block inside the operating-system
   decoder, which the SDK cannot bound or prove otherwise, and it applies no
   deadline to the call. It is for control and worker threads only. A blocked
-  read stalls the media stream worker and with it every streaming source.
+  read stalls its own streaming source; the media stream worker sets that
+  source aside and another of its threads services the rest.
 - On Windows each AAC decoder call enters the multithreaded COM apartment on
   the calling thread and leaves it again (a thread already in a single-threaded
   apartment is used as it is); Media Foundation is started when the decoder is
@@ -363,9 +367,11 @@ proof is inferred.
   callbacks. `FILE` is a JSON list; each row has a `label`, a `path` relative to
   the file, a `function` regex and `rules`: `hard` for the callback rules above
   (no locks, mutexes, waits, notifies, event `signal()`/`WaitableEvent`,
-  allocation or logging), or `debt` to report file reads without failing. List
-  the callees of a callback too: a lock taken in a callee is still a lock in
-  the callback. A missing file or function is an error, never a pass.
+  allocation or logging), `debt` to check for file reads only and report them
+  without failing, or `hard-except-reads` to apply every callback rule and
+  report file reads as tracked debt. List the callees of a callback too: a lock
+  taken in a callee is still a lock in the callback. A missing file or function
+  is an error, never a pass.
 
 ## Resolved Architecture Debt
 

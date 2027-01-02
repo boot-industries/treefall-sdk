@@ -6,6 +6,7 @@
 #include <orpheus/audio_file_reader.h>
 
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -46,6 +47,13 @@ namespace audio_io {
 /// open decoder on success.
 Result<AudioFileMetadata> openAudioDecoder(const std::string& file_path, DecoderOpenMode mode,
                                            std::unique_ptr<IAudioDecoder>& decoder);
+
+/// Test seam: DecodingAudioFileReader opens and whole-file hashes in this process so far.
+struct ReaderOpenCounts {
+  uint64_t opens{0};
+  uint64_t hashes{0};
+};
+ReaderOpenCounts readerOpenCountsForTesting() noexcept;
 
 } // namespace audio_io
 } // namespace orpheus

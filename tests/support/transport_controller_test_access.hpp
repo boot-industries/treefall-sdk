@@ -27,33 +27,33 @@ public:
   }
 
   static std::shared_ptr<StreamingClipSource> source(TransportController& t, ClipHandle handle) {
-    std::lock_guard lock(t.m_sourceRegistry.mutex());
-    return std::dynamic_pointer_cast<StreamingClipSource>(
-        t.m_sourceRegistry.entries().at(handle).source);
+    return std::dynamic_pointer_cast<StreamingClipSource>(playbackSource(t, handle));
   }
 
   static std::shared_ptr<IClipSource> playbackSource(TransportController& t, ClipHandle handle) {
-    std::lock_guard lock(t.m_sourceRegistry.mutex());
-    return t.m_sourceRegistry.entries().at(handle).source;
+    const auto entry = t.m_sourceRegistry.lockEntry(handle);
+    assert(entry);
+    return entry->source;
   }
 
   // Called before Start captures the registered source into its command context and before any
   // test thread runs. No public source-injection API.
   static void replaceSource(TransportController& t, ClipHandle handle,
                             std::shared_ptr<IClipSource> source) {
-    std::lock_guard lock(t.m_sourceRegistry.mutex());
-    t.m_sourceRegistry.entries().at(handle).source = std::move(source);
+    const auto entry = t.m_sourceRegistry.lockEntry(handle);
+    assert(entry);
+    entry->source = std::move(source);
   }
 
   static void replaceUnpreparedReader(TransportController& t, ClipHandle handle,
                                       std::shared_ptr<IAudioFileReader> reader,
                                       const AudioFileMetadata& metadata) {
-    std::lock_guard lock(t.m_sourceRegistry.mutex());
-    auto& entry = t.m_sourceRegistry.entries().at(handle);
-    assert(!entry.source);
-    entry.reader = std::move(reader);
-    entry.metadata = metadata;
-    entry.trimOutSamples = metadata.duration_samples;
+    const auto entry = t.m_sourceRegistry.lockEntry(handle);
+    assert(entry);
+    assert(!entry->source);
+    entry->reader = std::move(reader);
+    entry->metadata = metadata;
+    entry->trimOutSamples = metadata.duration_samples;
   }
 
   static void consumeCommands(TransportController& t) {
@@ -62,13 +62,14 @@ public:
 
   static SessionGraphError rejectPreparedLoopTransition(TransportController& t, ClipHandle handle,
                                                         int64_t trimIn, size_t& replacementIndex) {
-    std::lock_guard lock(t.m_sourceRegistry.mutex());
+    const auto locked = t.m_sourceRegistry.lockEntry(handle);
+    assert(locked);
     const uint32_t index = t.acquireCommandNode();
     if (index == UINT32_MAX) {
       return SessionGraphError::NotReady;
     }
     TransportController::CommandReservation reservation(t, index);
-    auto& entry = t.m_sourceRegistry.entries().at(handle);
+    auto& entry = *locked;
     auto* streaming = dynamic_cast<StreamingClipSource*>(entry.source.get());
     if (streaming == nullptr || !entry.commandLifetime) {
       return SessionGraphError::NotReady;

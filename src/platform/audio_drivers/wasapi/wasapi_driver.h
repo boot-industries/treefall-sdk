@@ -23,6 +23,7 @@
 #include <orpheus/audio_driver.h>
 #include <orpheus/realtime_diagnostics.h>
 
+#include "../../../core/common/device_service_log.h"
 #include "../../../core/common/realtime_borrowed_target.h"
 #include "wasapi_format_validation.h"
 #include "wasapi_owner_thread.h"
@@ -186,7 +187,10 @@ bool buildWASAPIRequestDescriptor(const void* mix_descriptor, size_t mix_bytes,
 /// queued before the first block included). `host_time_nanoseconds` is the
 /// QueryPerformanceCounter-domain time at which the endpoint's device clock
 /// reaches that frame, extrapolated from IAudioClock; zero when the clock
-/// gave no reading on that wake.
+/// gave no reading on that wake. After a starved buffer the position is
+/// re-based on the device clock when that has run past the frames written: it
+/// jumps by the length of the gap on the block that carries `discontinuity`,
+/// and host times follow the device again from that block on.
 class WASAPIAudioDriver final : public IAudioDriver {
 public:
   WASAPIAudioDriver();
@@ -206,6 +210,8 @@ public:
   SessionGraphError initializeAudioOutput(const AudioOutputRouteRequest& request) override;
   AudioIoRouteState getAudioIoRouteState() const override;
   void setPerformanceMonitor(IPerformanceMonitor* monitor) override;
+  AudioDeviceStreamState getDeviceStreamState() const noexcept override;
+  size_t readDeviceWakeRecords(AudioDeviceWakeRecord* records, size_t capacity) noexcept override;
 
 private:
   SessionGraphError initializeOnOwner(const AudioDriverConfig& requested) noexcept;
@@ -220,6 +226,9 @@ private:
   void markTerminalFailure(detail::WASAPIRenderStatus status,
                            bool backend_reported = true) noexcept;
   void recordOutputDiscontinuity() noexcept;
+  /// Logs a wake that wrote nothing because the device still held
+  /// `queued_frames`.
+  void noteIdleWake(uint64_t wake_ns, uint32_t queued_frames) noexcept;
   void clearCallback() noexcept;
   void cleanup() noexcept;
   bool hasResources() const noexcept;
@@ -240,9 +249,11 @@ private:
   /// buffer, or two engine periods on a low-latency stream, whose endpoint
   /// buffer is far longer than the latency it was opened for.
   uint32_t fill_frames_{0};
-  /// Frames written to the stream since start(). Set by start() before the
-  /// worker launches, then owned by the worker.
+  /// Stream position of the next frame to write: the frames written since
+  /// start(), moved on to the device clock after a starved buffer. Set by
+  /// start() before the worker launches, then owned by the worker.
   uint64_t frames_written_{0};
+  detail::DeviceServiceLog service_log_;
   detail::RealtimeBorrowedTarget<IAudioCallback> callback_target_;
   detail::RealtimeBorrowedTarget<IPerformanceMonitor> performance_monitor_target_;
   std::atomic<bool> running_{false};

@@ -5,6 +5,7 @@
 #include "../support/recording_transport_callback.hpp"
 #include "../support/unique_temp_dir.hpp"
 #include "../support/wav_write.hpp"
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <orpheus/audio_file_reader.h>
@@ -103,25 +104,92 @@ TEST_F(OutPointEnforcementTest, OutPointWithFadeOut) {
   buffers[0] = leftBuffer.data();
   buffers[1] = rightBuffer.data();
 
-  // Process to just before OUT point
-  for (int i = 0; i < 47; ++i) {
+  // 46 blocks end at frame 23552, inside the fade-out.
+  for (int i = 0; i < 46; ++i) {
     m_transport->processAudio(buffers, 2, 512);
   }
+  EXPECT_EQ(m_transport->getClipState(handle), PlaybackState::Playing);
 
-  // Clip should still be playing (just reached OUT point, fade-out starting)
-  auto state = m_transport->getClipState(handle);
-  EXPECT_TRUE(state == PlaybackState::Playing || state == PlaybackState::Stopping);
+  // The next block holds OUT, where the fade-out is complete.
+  m_transport->processAudio(buffers, 2, 512);
+  EXPECT_EQ(m_transport->getClipState(handle), PlaybackState::Stopped);
+}
 
-  // Process fade-out buffers (4800 samples / 512 = ~10 buffers)
-  // Need to process enough buffers for fade-out to complete
-  for (int i = 0; i < 20; ++i) {
-    m_transport->processAudio(buffers, 2, 512);
+// A host that plays a clip again when it has stopped hears the clip again at once. The natural-END
+// fade lies inside the clip and is silent at OUT, so the voice has nothing left to render there.
+TEST_F(OutPointEnforcementTest, RepeatOnStoppedCallbackFollowsTheFadeWithoutAGap) {
+  constexpr int64_t kOut = 24000;
+  const std::string path = orpheus::tests::support::UniqueTempPath("test_repeat", ".wav").string();
+  orpheus::tests::support::WritePcm16Wav(path, 48000, 2, 48000,
+                                         [](uint64_t, uint16_t) { return 0.5f; });
+
+  struct RepeatHost : orpheus::tests::support::LastEventTransportCallback {
+    void onClipStopped(ClipHandle handle, StartRequestTag tag, uint32_t voiceId,
+                       TransportPosition position) override {
+      LastEventTransportCallback::onClipStopped(handle, tag, voiceId, position);
+      if (!repeated) {
+        repeated = true;
+        EXPECT_EQ(transport->startClip(handle), SessionGraphError::OK);
+      }
+    }
+    TransportController* transport{nullptr};
+    bool repeated{false};
+  };
+
+  for (const double fadeSeconds : {0.005, 0.1, 0.4}) {
+    for (const size_t block : {size_t{64}, size_t{480}, size_t{512}}) {
+      for (const FadeCurve curve :
+           {FadeCurve::Linear, FadeCurve::EqualPower, FadeCurve::Exponential}) {
+        for (const bool segmented : {false, true}) {
+          SCOPED_TRACE(::testing::Message()
+                       << "fade " << fadeSeconds << " s, block " << block << ", curve "
+                       << static_cast<int>(curve) << ", segmented " << segmented);
+          TransportController transport(nullptr, TransportConfig{.sampleRate = 48000});
+          RepeatHost host;
+          host.transport = &transport;
+          transport.setCallback(&host);
+          ASSERT_EQ(transport.registerClipAudio(1, path), SessionGraphError::OK);
+          auto metadata = transport.getClipMetadata(1);
+          ASSERT_TRUE(metadata.has_value());
+          metadata->trimOutSamples = kOut;
+          metadata->fadeOutSeconds = fadeSeconds;
+          metadata->fadeOutCurve = curve;
+          metadata->voiceMode = VoiceMode::MonoWithFadeOverlap;
+          if (segmented) {
+            metadata->segmentCount = 2;
+            metadata->segments[0] = {0, kOut / 2, 1};
+            metadata->segments[1] = {kOut / 2, kOut, 1};
+          }
+          ASSERT_EQ(transport.updateClipMetadata(1, *metadata), SessionGraphError::OK);
+          ASSERT_EQ(transport.startClip(1), SessionGraphError::OK);
+
+          std::vector<float> left(block);
+          std::vector<float> right(block);
+          float* buffers[2] = {left.data(), right.data()};
+          int64_t rendered = 0;
+          int64_t repeatAt = -1;
+          while (repeatAt < 0 && rendered < 3 * kOut) {
+            std::fill(left.begin(), left.end(), 0.0f);
+            std::fill(right.begin(), right.end(), 0.0f);
+            transport.processAudio(buffers, 2, block);
+            for (size_t frame = 0; frame < block; ++frame) {
+              if (rendered + static_cast<int64_t>(frame) >= kOut && left[frame] != 0.0f) {
+                repeatAt = rendered + static_cast<int64_t>(frame);
+                break;
+              }
+            }
+            rendered += static_cast<int64_t>(block);
+            transport.processCallbacks();
+          }
+          ASSERT_GE(repeatAt, 0) << "the clip never played again";
+          // The host hears of the end after the block that holds it, and starts with the next one.
+          EXPECT_LT(repeatAt - kOut, static_cast<int64_t>(block)) << "silent frames after OUT";
+          transport.setCallback(nullptr);
+        }
+      }
+    }
   }
-
-  // Clip should now be stopped (fade-out complete)
-  auto finalState = m_transport->getClipState(handle);
-  EXPECT_TRUE(finalState == PlaybackState::Stopped || finalState == PlaybackState::Stopping)
-      << "Expected Stopped or Stopping, got " << static_cast<int>(finalState);
+  std::filesystem::remove(path);
 }
 
 TEST_F(OutPointEnforcementTest, OutPointWithZeroLengthFade) {

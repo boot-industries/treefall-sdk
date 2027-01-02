@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <type_traits>
 #include <vector>
 
@@ -32,6 +33,11 @@ static_assert(std::is_trivially_copyable_v<orpheus::RoutingMeterTelemetry>);
 static_assert(std::is_standard_layout_v<orpheus::RoutingMeterTelemetry>);
 static_assert(std::is_trivially_copyable_v<orpheus::RealtimeTelemetrySnapshot>);
 static_assert(std::is_standard_layout_v<orpheus::RealtimeTelemetrySnapshot>);
+static_assert(std::is_trivially_copyable_v<orpheus::ClipLevelTelemetry>);
+static_assert(std::is_standard_layout_v<orpheus::ClipLevelTelemetry>);
+static_assert(orpheus::kClipLevelMaxTargets == 8);
+static_assert(static_cast<uint8_t>(orpheus::SessionGraphError::PreparationSuperseded) == 21);
+static_assert(static_cast<uint8_t>(orpheus::SessionGraphError::CapacityExceeded) == 22);
 
 namespace {
 
@@ -40,6 +46,41 @@ std::filesystem::path writeFixtureWav() {
       orpheus::tests::support::UniqueTempPath("orpheus-find-package-transport", ".wav");
   orpheus::tests::support::WriteSilentPcm16Wav(path, 48000, 2, 128);
   return path;
+}
+
+// Prepares a clip off the control path, commits it, and reads its level from the telemetry.
+bool preparedClipReportsItsLevel() {
+  orpheus::TransportConfig config;
+  config.sampleRate = 48000;
+  config.outputChannels = 2;
+  config.maxBlockFrames = 64;
+  const auto transport = orpheus::createTransportController(nullptr, config);
+  const auto wav = writeFixtureWav();
+  constexpr orpheus::ClipHandle handle = 5;
+  orpheus::ClipPreparationTicket ticket;
+  std::shared_ptr<orpheus::PreparedClipMedia> prepared;
+  const bool ready =
+      transport->beginClipPreparation(handle, ticket) == orpheus::SessionGraphError::OK &&
+      transport->prepareClipMedia(ticket, wav.string(), nullptr, prepared) ==
+          orpheus::SessionGraphError::OK &&
+      transport->commitPreparedClip(prepared) == orpheus::SessionGraphError::OK &&
+      transport->setClipLevelTargets(&handle, 1) == orpheus::SessionGraphError::OK &&
+      transport->startClip(handle) == orpheus::SessionGraphError::OK;
+  std::error_code ignored;
+  std::filesystem::remove(wav, ignored);
+  if (!ready) {
+    return false;
+  }
+  std::array<float, 64> left{};
+  std::array<float, 64> right{};
+  float* outputs[2] = {left.data(), right.data()};
+  transport->processAudio(outputs, 2, left.size());
+  const auto snapshot = std::make_unique<orpheus::RealtimeTelemetrySnapshot>();
+  const orpheus::ClipLevelReading* reading = nullptr;
+  return transport->getRealtimeTelemetry()->tryRead(*snapshot) &&
+         orpheus::findClipLevel(snapshot->clip_levels, handle, &reading) ==
+             orpheus::ClipLevelStatus::Measured &&
+         reading != nullptr && reading->lane_count == 2 && reading->live_voice_count == 1;
 }
 
 } // namespace
@@ -286,6 +327,10 @@ int main() {
       transport->setClippingProtection(true) != orpheus::SessionGraphError::OK ||
       !transport->isClippingProtectionEnabled()) {
     return 21;
+  }
+
+  if (!preparedClipReportsItsLevel()) {
+    return 23;
   }
 
   auto manager = orpheus::createAudioDriverManager();
