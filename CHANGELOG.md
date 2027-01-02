@@ -24,6 +24,11 @@ signature changes. The C ABI is unchanged.
   the true-peak meter that routing uses, now public. One instance measures one channel;
   `process()` and `processBuffer()` never allocate and are safe in an audio callback.
 
+### Changed
+
+- **Copyright owner.** `LICENSE` names Chris Lyons instead of "Orpheus SDK Contributors". The
+  licence is still MIT.
+
 ### Fixed
 
 - **True-peak readings.** The interpolation filter did not match ITU-R BS.1770-4, Annex 2.
