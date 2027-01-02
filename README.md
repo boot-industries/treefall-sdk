@@ -139,7 +139,7 @@ target_link_libraries(my_app PRIVATE Treefall::diagnostics Treefall::audio_utils
 ```
 
 - `Treefall::diagnostics` exposes
-  `performance_monitor.h` and `loudness_meter.h`. Use
+  `performance_monitor.h`, `loudness_meter.h` and `true_peak_meter.h`. Use
   `createStandalonePerformanceMonitor()` when no `SessionGraph` is involved.
   `latencyMs` is estimated callback-buffer duration, not measured route latency;
   use complete directional route data for measured terms. Metrics are independent
@@ -504,8 +504,8 @@ The Treefall SDK provides deterministic session/transport control for profession
 
 - **Performance monitoring** – Real-time CPU/latency/underrun tracking
 - **Routing-level metering** – Sample/RMS/SDK true-peak lanes plus the
-  retained legacy routing LUFS proxy; standalone K-weighted loudness analysis
-  is a separate control/offline facility
+  retained legacy routing LUFS proxy. Standalone K-weighted loudness analysis
+  is separate, with fixed memory and a constant cost per block
 - **Callback timing histogram** – Opt-in jitter profiling; disabled by default
   (`TREEFALL_ENABLE_AUDIO_CALLBACK_TIMING=OFF`) and active only with an attached
   performance monitor

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include <treefall/performance_monitor.h>
 #include <treefall/realtime_diagnostics.h>
+#include <treefall/true_peak_meter.h>
 
 #include <cmath>
 #include <type_traits>
@@ -43,6 +44,17 @@ int main() {
   if (metrics.totalSamplesProcessed != 512 + 2048 || metrics.hostProcessingCount != 1 ||
       metrics.hostDeadlineMissCount != 1 || std::fabs(metrics.latencyMs - 10.666667f) > 0.00001f) {
     return 6;
+  }
+
+  // A full-scale sine at a quarter of the sample rate, sampled 45 degrees off its
+  // peaks: the samples stay at 0.7071, the peak between them is 1.
+  treefall::TruePeakMeter truePeak;
+  float peak = 0.0f;
+  for (int index = 0; index < 64; ++index) {
+    peak = std::fmax(peak, truePeak.process(index % 4 < 2 ? 0.70710678f : -0.70710678f));
+  }
+  if (peak < 0.95f || peak > 1.2f) {
+    return 7;
   }
   return 0;
 }

@@ -9,10 +9,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+**Meter readings change.** True-peak and loudness readings now follow the published
+filters, so the same audio reads differently than in 0.9.9. Review stored readings,
+thresholds and alarms that were set against the old values. Audio passing through the SDK
+is unchanged; only tones made by `dsp::Oscillator` differ.
+
+Rebuild every C++ consumer against matching headers and libraries: `LoudnessMeter` grows
+to about 15 KB, and the oscillator table is compiled from a public header. No function
+signature changes. The C ABI is unchanged.
+
+### Added
+
+- **`TruePeakMeter`** (`treefall/true_peak_meter.h`, target `Treefall::diagnostics`) is
+  the true-peak meter that routing uses, now public. One instance measures one channel;
+  `process()` and `processBuffer()` never allocate and are safe in an audio callback.
+
 ### Changed
 
 - **Copyright owner.** `LICENSE` names Chris Lyons instead of "Orpheus SDK Contributors". The
   licence is still MIT.
+
+### Fixed
+
+- **True-peak readings.** The interpolation filter did not match ITU-R BS.1770-4, Annex 2.
+  Peaks between samples were missed: a sine at a quarter of the sample rate could read
+  3.01 dB low. Low frequencies read up to 0.67 dB high. The meter now uses the published
+  coefficients, and steady sines up to 0.45 of the sample rate read within 0.3 dB of
+  their continuous peak. This affects `MeteringMode::TruePeak`, the output meters, which
+  always use the true-peak estimator, and the clip counts that follow from either.
+- **Loudness weighting.** `LoudnessMeter` and `integratedLufs()` read between 0.04 and
+  0.49 LU low, depending on frequency; the 997 Hz reference tone read -3.27 instead of
+  -3.01 LUFS. Both K-weighting filters now match ITU-R BS.1770-4 at every sample rate.
+- **Loudness meter memory.** `LoudnessMeter` kept every gating block, so it allocated
+  while processing and each block cost more as the programme went on. It now gates from a
+  fixed table of 0.1 LU steps: processing and `reset()` never allocate, and the cost per
+  block is constant. The realtime audit covers it.
+- **Oscillator sine purity.** The sine table was up to 0.7% of full scale off, which put
+  distortion at -54 dB. Distortion and noise are now below -110 dB. The sub-oscillator
+  uses the same table.
 
 ## [0.9.9] - 2026-12-29
 

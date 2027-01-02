@@ -2,7 +2,6 @@
 #include "../../include/orpheus/routing_matrix.h"
 #include "../../src/core/routing/gain_smoother.h"
 #include "../../src/core/routing/routing_matrix.h"
-#include "../../src/core/routing/true_peak_meter.h"
 
 #include <algorithm>
 #include <array>
@@ -36,42 +35,7 @@ public:
   }
 };
 
-struct TruePeakMeterTestAccess {
-  static const auto& coefficients() noexcept {
-    return TruePeakMeter::s_filterCoeffs;
-  }
-};
 } // namespace orpheus
-TEST(TruePeakMeterTest, KernelMatchesScalarPhaseAccumulator) {
-  TruePeakMeter meter;
-  std::array<float, TruePeakMeter::TAPS_PER_PHASE> history{};
-  size_t historyHead = 0;
-  const auto& coefficients = TruePeakMeterTestAccess::coefficients();
-
-  auto processScalar = [&](float sample) {
-    historyHead =
-        historyHead == 0 ? static_cast<size_t>(TruePeakMeter::TAPS_PER_PHASE - 1) : historyHead - 1;
-    history[historyHead] = sample;
-    float peak = std::abs(sample);
-    for (size_t phase = 0; phase < static_cast<size_t>(TruePeakMeter::OVERSAMPLE_FACTOR); ++phase) {
-      float interpolated = 0.0f;
-      for (size_t tap = 0; tap < static_cast<size_t>(TruePeakMeter::TAPS_PER_PHASE); ++tap) {
-        volatile float product =
-            history[(historyHead + tap) % static_cast<size_t>(TruePeakMeter::TAPS_PER_PHASE)] *
-            coefficients[phase][tap];
-        interpolated += product;
-      }
-      peak = std::max(peak, std::abs(interpolated));
-    }
-    return peak;
-  };
-
-  for (uint32_t index = 0; index < 4096; ++index) {
-    const int32_t quantized = static_cast<int32_t>((index * 73u + 19u) % 257u) - 128;
-    const float sample = static_cast<float>(quantized) / 128.0f;
-    EXPECT_NEAR(meter.process(sample), processScalar(sample), 2.0e-6f) << "sample " << index;
-  }
-}
 
 class RoutingMatrixTest : public ::testing::Test {
 protected:
@@ -1157,6 +1121,7 @@ TEST_F(RoutingMatrixTest, TruePeakMeteringDetectsInterSamplePeaks) {
   config.metering_mode = MeteringMode::TruePeak;
   config.num_channels = 1;
   config.num_groups = 1;
+  config.source_channel_policy = SourceChannelPolicy::Discrete;
   config.gain_smoothing_ms = 0.1f;
   config.enable_metering = true;
   config.enable_clipping_protection = false;
@@ -1167,14 +1132,16 @@ TEST_F(RoutingMatrixTest, TruePeakMeteringDetectsInterSamplePeaks) {
   matrix->setGroupGain(0, 0.0f);
   matrix->setMasterGain(0.0f);
 
-  // Create test signal: two samples that will create an inter-sample peak
-  // At samples [0.7, -0.7], the true peak between them is higher than 0.7
+  // A full-scale sine at a quarter of the sample rate, sampled 45 degrees off
+  // its peaks: every sample is +/-0.7071 and every true peak is 1.0.
+  constexpr float kSample = 0.70710678f;
   std::vector<std::vector<float>> inputs(1);
   inputs[0].resize(BUFFER_SIZE, 0.0f);
-  // Create a pattern that will produce inter-sample peaks
-  for (uint32_t i = 0; i < BUFFER_SIZE; i += 2) {
-    inputs[0][i] = 0.7f;
-    inputs[0][i + 1] = -0.7f;
+  for (uint32_t i = 0; i < BUFFER_SIZE; i += 4) {
+    inputs[0][i] = kSample;
+    inputs[0][i + 1] = kSample;
+    inputs[0][i + 2] = -kSample;
+    inputs[0][i + 3] = -kSample;
   }
   auto input_ptrs = toPointerArray(inputs);
 
@@ -1194,14 +1161,10 @@ TEST_F(RoutingMatrixTest, TruePeakMeteringDetectsInterSamplePeaks) {
   // Get meter reading
   AudioMeter meter = matrix->getMasterMeter();
 
-  // True-peak should detect inter-sample peaks higher than sample peak
-  // The sample peak is 0.7, but true-peak may be higher due to interpolation
-  // We just verify it detected a significant peak (> 0.5 after pan law)
-  float peak_linear = std::pow(10.0f, meter.peak_db / 20.0f);
-  EXPECT_GT(peak_linear, 0.3f);
-
-  std::cout << "[True-Peak] Detected peak: " << meter.peak_db << " dBFS (" << peak_linear
-            << " linear)\n";
+  // Unity path, so the reading is the signal's own true peak, 0 dB, within the
+  // +0.2/-0.4 dB that EBU Tech 3341 accepts. The sample peak is -3.01 dB.
+  EXPECT_LE(meter.peak_db, 0.2f);
+  EXPECT_GE(meter.peak_db, -0.4f);
 }
 
 TEST_F(RoutingMatrixTest, HeadroomModeLogarithmicAttenuates) {

@@ -2,10 +2,10 @@
 #pragma once
 
 #include <orpheus/routing_matrix.h>
+#include <orpheus/true_peak_meter.h>
 
 #include "gain_smoother.h"
 #include "routing_meter_state.h"
-#include "true_peak_meter.h"
 
 #include <array>
 #include <atomic>

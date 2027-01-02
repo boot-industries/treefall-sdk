@@ -352,6 +352,8 @@ and support matrix are the active contract.
 | Routing matrix | `include/orpheus/routing_matrix.h` |
 | Device manager | `include/orpheus/audio_driver_manager.h` |
 | Performance monitor | `include/orpheus/performance_monitor.h` |
+| Loudness meter | `include/orpheus/loudness_meter.h` |
+| True-peak meter | `include/orpheus/true_peak_meter.h` |
 | Waveform extraction | `include/orpheus/audio_file_reader_extended.h` |
 | Scene manager | `include/orpheus/scene_manager.h` |
 | Cue points | `include/orpheus/transport_controller.h` |
